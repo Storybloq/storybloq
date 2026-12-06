@@ -1,5 +1,6 @@
 import { ledgerOptions, ledgerState, withLedgerState } from "../../core/ledger-state.js";
 import { stat } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   withProjectLock,
@@ -439,13 +440,24 @@ function isServedByRoot(output: string, format: OutputFormat): boolean {
   return output.startsWith("Board: root (");
 }
 
+/** The raw config of another board, for its ledger options; undefined when unreadable. */
+function readBoardConfig(board: string): unknown {
+  try {
+    return JSON.parse(readFileSync(join(board, ".story", "config.json"), "utf-8"));
+  } catch {
+    return undefined;
+  }
+}
+
 export async function handleRulingGetWithLedger(id: string, ctx: CommandContext): Promise<CommandResult> {
   const result = handleRulingGet(id, ctx);
   if (result.exitCode !== undefined || result.errorCode !== undefined) return result;
   // ISS-1429: a root-served ruling's ledger state is the root board's.
   const pointer = isServedByRoot(result.output, ctx.format) ? resolveOrchestratorRoot(ctx.root) : undefined;
   const board = pointer?.ok ? pointer.root : ctx.root;
-  const s = await ledgerState(board, join(board, ".story", "rulings", `${id}.json`), ledgerOptions(ctx.state.config));
+  // The serving board's own default branch: the root's may differ from the node's.
+  const config = board === ctx.root ? ctx.state.config : readBoardConfig(board);
+  const s = await ledgerState(board, join(board, ".story", "rulings", `${id}.json`), ledgerOptions(config));
   return { ...result, output: withLedgerState(result.output, ctx.format, s) };
 }
 

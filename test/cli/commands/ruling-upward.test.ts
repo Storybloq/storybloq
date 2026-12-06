@@ -63,7 +63,7 @@ async function mcp(root: string): Promise<Client> {
   await Promise.all([server.connect(b), client.connect(a)]);
   return client;
 }
-const text = (r: { content: unknown }) => (r.content as Array<{ text: string }>).map((c) => c.text).join("\n");
+const text = (r: unknown) => ((r as { content: unknown }).content as Array<{ text: string }>).map((c) => c.text).join("\n");
 
 describe("ISS-1429 commit 1: ruling get and list from a linked node", () => {
   it("get falls back to the root board and says so, on the CLI and over MCP", async () => {
@@ -131,6 +131,79 @@ describe("ISS-1429 commit 1: item reads on a node render a cited root ruling res
     }
     const t = json(node, "ticket", "get", "T-001").data;
     expect(JSON.stringify(t)).toContain('"status":"resolved"');
+  });
+
+  it("phase tickets and ticket blocked, each with a cited ticket in its scope", async () => {
+    const { node, rid } = await federation();
+    ok(node, "phase", "create", "--id", "cache", "--name", "Cache", "--label", "PHASE 1", "--description", "x", "--at-start");
+    ok(node, "ticket", "create", "--title", "Phased", "--type", "task", "--description", "x", "--phase", "cache", "--cites-ruling", rid);
+    ok(node, "ticket", "create", "--title", "Blocked", "--type", "task", "--description", "x", "--blocked-by", "T-001", "--cites-ruling", rid);
+    for (const args of [["phase", "tickets", "--phase", "cache"], ["ticket", "blocked"]]) {
+      const out = ok(node, ...args);
+      expect(out, args.join(" ")).toContain(rid);
+      expect(out, args.join(" ")).not.toContain("not found");
+    }
+  });
+
+  it("the autonomous PLAN instruction from pick-ticket carries the root ruling's text", async () => {
+    const { node, rid } = await federation();
+    const { PickTicketStage } = await import("../../../src/autonomous/stages/pick-ticket.js");
+    const { StageContext } = await import("../../../src/autonomous/stages/types.js");
+    const now = new Date().toISOString();
+    const state = {
+      schemaVersion: 1, sessionId: "00000000-0000-0000-0000-000000001429", recipe: "coding", state: "PICK_TICKET", revision: 1, status: "active",
+      reviews: { plan: [], code: [] }, completedTickets: [], finalizeCheckpoint: null,
+      git: { branch: "main", mergeBase: "abc123", expectedHead: "abc123" },
+      lease: { workspaceId: "test", lastHeartbeat: now, expiresAt: now },
+      contextPressure: { level: "low", guideCallCount: 0, ticketsCompleted: 0, compactionCount: 0, eventsLogBytes: 0 },
+      pendingProjectMutation: null, resumeFromRevision: null, preCompactState: null, compactPending: false, compactPreparedAt: null,
+      resumeBlocked: false, terminationReason: null, waitingForRetry: false, lastGuideCall: now, startedAt: now, guideCallCount: 1,
+      config: { maxTicketsPerSession: 0, compactThreshold: "high", reviewBackends: ["codex", "agent"] },
+      filedDeferrals: [], pendingDeferrals: [], deferralsUnfiled: false,
+    };
+    const recipe = {
+      id: "coding", pipeline: ["PICK_TICKET", "PLAN", "PLAN_REVIEW", "IMPLEMENT", "CODE_REVIEW", "FINALIZE", "COMPLETE"],
+      postComplete: [], stages: {}, dirtyFileHandling: "block",
+      defaults: { maxTicketsPerSession: 0, compactThreshold: "high", reviewBackends: ["codex", "agent"] },
+    };
+    const git = (...a: string[]) => spawnSync("git", ["-c", "user.email=t@t.t", "-c", "user.name=t", ...a], { cwd: node, encoding: "utf-8" });
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    const sessionDir = join(node, ".story", "sessions", "s");
+    const ctx = new StageContext(node, sessionDir, state as never, recipe as never);
+    const result = await new PickTicketStage().report(ctx, { completedAction: "ticket_picked", ticketId: "T-001" });
+    const instruction = JSON.stringify(result);
+    expect(instruction).toContain("Cited Rulings");
+    expect(instruction).toContain("Use the shared cache for both apps.");
+    expect(instruction).toContain(rid);
+    expect(instruction).not.toContain("not found");
+  });
+});
+
+describe("ISS-1429 fixup: a root-served ruling's ledger state reads the ROOT's default branch", () => {
+  it("node says main, root says trunk: the remote relation is against origin/trunk", async () => {
+    const { root, node, rid } = await federation();
+    const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.email=t@t.t", "-c", "user.name=t", ...a], { cwd, encoding: "utf-8" });
+    const setBranch = async (board: string, b: string) => {
+      const path = join(board, ".story", "config.json");
+      const config = JSON.parse(await readFile(path, "utf-8"));
+      config.gitState = { ...(config.gitState ?? {}), defaultBranch: b };
+      await writeFile(path, JSON.stringify(config, null, 2) + "\n");
+    };
+    await setBranch(root, "trunk");
+    await setBranch(node, "main");
+    const origin = await dir("iss1429-origin-");
+    git(origin, "init", "-q", "--bare");
+    git(root, "init", "-q", "-b", "trunk");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "root");
+    git(root, "remote", "add", "origin", origin);
+    expect(git(root, "push", "-q", "origin", "trunk").status).toBe(0);
+    git(root, "fetch", "-q", "origin");
+    const ledger = JSON.stringify(json(node, "ruling", "get", rid).data.ledgerState);
+    expect(ledger).toContain("origin/trunk");
+    expect(ledger).toContain('"relation":"contains"');
   });
 });
 

@@ -130,7 +130,7 @@ export interface LandOptions {
 }
 
 export const LAND_MAX_BUFFER = 10 * 1024 * 1024;
-const LOCAL_TIMEOUT_MS = 10_000;
+export const LOCAL_TIMEOUT_MS = 10_000;
 const NETWORK_TIMEOUT_MS = 30_000;
 const GITLEAKS_TIMEOUT_MS = 120_000;
 

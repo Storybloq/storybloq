@@ -10,9 +10,8 @@
  * send a receipt to the server's own board. As on the CLI, a board is only
  * looked for when an item is named.
  */
-import { landEnv, type LandOptions } from "../core/land.js";
-import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { LOCAL_TIMEOUT_MS, defaultRunner, landEnv, type LandOptions, type Runner } from "../core/land.js";
+import { realpath } from "node:fs/promises";
 import { sep } from "node:path";
 import { discoverProjectRoot } from "../core/project-root-discovery.js";
 
@@ -32,6 +31,9 @@ export interface LandToolDeps {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly gitleaksPath?: string;
   readonly clock?: () => Date;
+  /** The board check's git call; land's own bounded runner by default. */
+  readonly runner?: Runner;
+  readonly discoveryTimeoutMs?: number;
 }
 
 /** The core options and git environment for one storybloq_land call. */
@@ -40,14 +42,17 @@ export interface LandToolCall {
   readonly gitEnv: NodeJS.ProcessEnv;
 }
 
-export function landToolCall(projectRoot: string, args: LandToolArgs, deps: LandToolDeps = {}): LandToolCall {
+export async function landToolCall(projectRoot: string, args: LandToolArgs, deps: LandToolDeps = {}): Promise<LandToolCall> {
   const repo = args.repo ?? projectRoot;
   const baseEnv = deps.baseEnv ?? process.env;
   let boardRoot: string | null = null;
   let boardError: string | undefined;
   if (args.item !== undefined) {
     try {
-      boardRoot = boardInsideRepo(discoverProjectRoot(repo, { ignoreEnv: true }), repo, landEnv(baseEnv));
+      boardRoot = await boardInsideRepo(
+        discoverProjectRoot(repo, { ignoreEnv: true }), repo, landEnv(baseEnv),
+        deps.runner ?? defaultRunner, deps.discoveryTimeoutMs ?? LOCAL_TIMEOUT_MS,
+      );
     } catch (err) {
       boardError = err instanceof Error ? err.message : String(err);
     }
@@ -77,15 +82,24 @@ export function landToolCall(projectRoot: string, args: LandToolArgs, deps: Land
  * for a commit in one repository would land on an unrelated item. The board
  * must sit inside the selected repository's git root; otherwise the landing
  * holds at preflight (land turns a board error into its own hold) before any
- * push.
+ * push. The git call goes through land's asynchronous runner with its local
+ * timeout and the sanitised land environment, so a stalled git never blocks
+ * the server's event loop; a failure or timeout is a board error too.
  */
-function boardInsideRepo(board: string | null, repo: string, env: NodeJS.ProcessEnv): string | null {
+async function boardInsideRepo(
+  board: string | null, repo: string, env: NodeJS.ProcessEnv, runner: Runner, timeoutMs: number,
+): Promise<string | null> {
   // No board found is land's own case (it holds with its no-board reason).
   if (board === null) return null;
-  const top = spawnSync("git", ["-C", repo, "rev-parse", "--show-toplevel"], { env, encoding: "utf-8" });
-  if (top.status !== 0) throw new Error(`repository root unknown for ${repo}`);
-  const root = realpathSync(top.stdout.trim());
-  const real = realpathSync(board);
+  const top = await runner({ cmd: "git", args: ["rev-parse", "--show-toplevel"], cwd: repo, env, timeoutMs });
+  if (top.kind === "failed") {
+    throw new Error(top.reason === "timeout"
+      ? `board check: repository discovery timed out after ${timeoutMs} ms`
+      : `board check: repository discovery failed (${top.reason})`);
+  }
+  if (top.code !== 0) throw new Error(`board check: repository root unknown for ${repo}`);
+  const root = await realpath(top.stdout.toString("utf-8").trim());
+  const real = await realpath(board);
   if (real !== root && !real.startsWith(root + sep)) {
     throw new Error(`board ${real} is outside the repository ${root}`);
   }

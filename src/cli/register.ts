@@ -4585,7 +4585,7 @@ export function registerGateAckCommand(yargs: Argv): Argv {
 export function registerLandCommand(yargs: Argv): Argv {
   return yargs.command(
     "land <sha>",
-    "Push exactly one reviewed commit onto a remote branch after trailer, hygiene and secrets checks (CLI-only; no MCP tool)",
+    "Push exactly one reviewed commit onto a remote branch after trailer, hygiene and secrets checks (MCP: storybloq_land)",
     (y) =>
       arrayOptions(addFormatOption(
         y

@@ -12,6 +12,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { registerDegradedTools } from "../../src/mcp/index.js";
+import { landToolCall } from "../../src/mcp/land-tool.js";
+import { runLand } from "../../src/core/land-run.js";
+import { writeLandingReceipt } from "../../src/cli/commands/land.js";
 import { cleanupTempDirs, isolateGit } from "./board-git-fixtures.js";
 import { GIT_BIN_DIR, commit, fixture, g, landingsOf, remoteTip, type Fx } from "../core/land-fixtures.js";
 import { __testing as staleness } from "../../src/autonomous/binary-staleness.js";
@@ -204,6 +207,40 @@ describe("storybloq_land (ISS-1488 commit 2)", () => {
     expect(JSON.parse(thrown.text)).toEqual({ version: 1, error: { code: "io_error", message: "land exploded" } });
     expect(thrown.texts).toEqual([thrown.text, note]);
   }, 90_000);
+
+  it("E1: a stalled board discovery times out into a preflight hold without blocking the event loop", async () => {
+    const fx = await fixture();
+    useFixtureEnv(fx);
+    commit(fx, { "b.txt": "b\n" });
+    const ticket = readFileSync(fx.ticket.path, "utf-8");
+    // Only the board check asks for --show-toplevel without --git-dir; land's own discovery adds it.
+    const shim = join(fx.fake, "git");
+    writeFileSync(shim, [
+      "#!/bin/sh",
+      "top=; dir=",
+      'for a in "$@"; do case "$a" in --show-toplevel) top=1;; --git-dir) dir=1;; esac; done',
+      '[ -n "$top" ] && [ -z "$dir" ] && sleep 3',
+      `exec "${GIT_BIN_DIR}/git" "$@"`,
+      "",
+    ].join("\n"));
+    chmodSync(shim, 0o755);
+    // Another request's work: a 50 ms timer must fire on time while discovery stalls.
+    const started = Date.now();
+    let tickAt = 0;
+    const tick = new Promise<void>((r) => setTimeout(() => { tickAt = Date.now(); r(); }, 50));
+    const pending = Promise.resolve(landToolCall(fx.board, { sha: "HEAD", item: fx.ticket.display }, { discoveryTimeoutMs: 500 }));
+    await tick;
+    expect(tickAt - started).toBeLessThan(400);
+    const call = await pending;
+    expect(Date.now() - started).toBeLessThan(2_500);
+    expect(call.opts.boardRoot).toBeNull();
+    expect(call.opts.boardError).toContain("timed out");
+    const run = await runLand(call.opts, { tool: "storybloq_land", gitEnv: call.gitEnv, writeReceipt: writeLandingReceipt });
+    expect(run.result.status).toBe("held");
+    expect(run.result.held?.step).toBe("preflight");
+    expect(pushAttempts(fx)).toBe(0);
+    expect(readFileSync(fx.ticket.path, "utf-8")).toBe(ticket);
+  }, 60_000);
 
   it("M3: a credential-bearing remote is held at preflight and the credential appears nowhere in the reply", async () => {
     const fx = await fixture();

@@ -203,7 +203,7 @@ export function registerLandTool<InputArgs extends z.ZodRawShape>(
   server: McpServer,
   name: string,
   config: { title?: string; description?: string; inputSchema: InputArgs; annotations?: ToolAnnotations },
-  handler: (args: z.objectOutputType<InputArgs, z.ZodTypeAny>) => LandToolCall,
+  handler: (args: z.objectOutputType<InputArgs, z.ZodTypeAny>) => Promise<LandToolCall>,
 ): RegisteredTool {
   const wrapped = async (args: unknown): Promise<CallToolResult> => {
     const notice = (): { type: "text"; text: string }[] => {
@@ -211,7 +211,7 @@ export function registerLandTool<InputArgs extends z.ZodRawShape>(
       return note ? [{ type: "text", text: note }] : [];
     };
     try {
-      const call = handler(args as z.objectOutputType<InputArgs, z.ZodTypeAny>);
+      const call = await handler(args as z.objectOutputType<InputArgs, z.ZodTypeAny>);
       const run = await runLand(call.opts, { tool: name, gitEnv: call.gitEnv, writeReceipt: writeLandingReceipt });
       const content = [{ type: "text" as const, text: JSON.stringify(successEnvelope(landReport(run)), null, 2) }, ...notice()];
       return run.exitCode === 0 ? { content } : { content, isError: true };

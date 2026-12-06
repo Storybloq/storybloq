@@ -1163,7 +1163,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
 
   // ISS-1488: land one reviewed commit after the same gates as `storybloq land`.
   registerLandTool(server, "storybloq_land", {
-    description: "Push one reviewed commit to a git remote after checks, as storybloq land. A failed check is a hold: nothing pushed, isError, data.held names the step and reason. Never forces; never commits the receipt.",
+    description: "Push one reviewed commit to a git remote after checks, as storybloq land. A hold is isError; data.held names step and reason. held.outcomeUnknown true: the push may have landed; verify the remote before retrying. Status landed with a failed receipt: the push succeeded. Never forces; never commits the receipt.",
     inputSchema: {
       sha: z.string().describe("Commit to land"),
       remote: z.string().optional().describe("default origin"),

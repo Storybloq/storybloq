@@ -33,6 +33,9 @@ interface ContractCue {
 }
 
 const CONTRACT_CUES: readonly ContractCue[] = [
+  // ISS-1488: a hold before the push is not an unknown outcome; the caller must check the remote.
+  { tool: "storybloq_land", kind: "enum-semantic", cue: "held.outcomeUnknown true: the push may have landed; verify the remote before retrying" },
+  { tool: "storybloq_land", kind: "enum-semantic", cue: "landed with a failed receipt: the push succeeded" },
   { tool: "storybloq_arrangement_coordinate", kind: "constraint", cue: "only the bound pen may write" },
   { tool: "storybloq_arrangement_coordinate", kind: "constraint", cue: "current session/revision" },
   { tool: "nodeParam (shared param, 8 tools)", kind: "constraint", cue: "(orchestrator only)" },
@@ -464,9 +467,10 @@ describe("tool description contract (T-460)", () => {
     // rest is contract, repeated per tool because each schema stands alone.
     // Floor 91,724; this feature's trimmed cost is 7,008, so the headroom is
     // that much again per T-523's rule: 98,732, rounded up to 99,000.
-    // ISS-1488 adds storybloq_land: 90,513 at base (9e13823a), 91,414 with it
-    // (the tool is 900 bytes: eight fields, no commit, and a description that
-    // says it pushes and how a hold is reported). Ceiling unchanged.
+    // ISS-1488 adds storybloq_land: 90,513 at base (9e13823a), 91,522 with it
+    // (the tool is 1,008 bytes: eight fields, no commit, and a description that
+    // says it pushes, how a hold is reported, and that an unknown outcome or a
+    // failed receipt may follow a push that landed). Ceiling unchanged.
     expect(bytes).toBeLessThan(99_000);
   });
 

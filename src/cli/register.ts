@@ -4604,7 +4604,6 @@ export function registerLandCommand(yargs: Argv): Argv {
     async (argv) => {
       const format = parseOutputFormat(argv.format);
       const { landEnv } = await import("../core/land.js");
-      const { handleLand } = await import("./commands/land.js");
       const { runLandCommand } = await import("./run.js");
       // The board matters only for the receipt, so it is discovered only with --item,
       // and a discovery failure becomes land's own HELD 0 instead of aborting the CLI.
@@ -4618,21 +4617,18 @@ export function registerLandCommand(yargs: Argv): Argv {
         }
       }
       const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : v === undefined ? [] : [String(v)]);
-      const result = await runLandCommand(argv as BoardWriteArgv, format, landEnv(process.env), async () => handleLand(
-        {
-          sha: String(argv.sha),
-          repo: (argv.repo as string | undefined) ?? process.cwd(),
-          remote: argv.remote as string,
-          branch: argv.branch as string,
-          boardRoot,
-          ...(boardError !== undefined ? { boardError } : {}),
-          ...(argv.item !== undefined ? { item: String(argv.item) } : {}),
-          secretsScan: argv["secrets-scan"] !== false,
-          trailerPatterns: strings(argv["trailer-pattern"]),
-          hygienePatterns: strings(argv["hygiene-pattern"]),
-        },
-        format,
-      ));
+      const result = await runLandCommand(argv as BoardWriteArgv, format, landEnv(process.env), {
+        sha: String(argv.sha),
+        repo: (argv.repo as string | undefined) ?? process.cwd(),
+        remote: argv.remote as string,
+        branch: argv.branch as string,
+        boardRoot,
+        ...(boardError !== undefined ? { boardError } : {}),
+        ...(argv.item !== undefined ? { item: String(argv.item) } : {}),
+        secretsScan: argv["secrets-scan"] !== false,
+        trailerPatterns: strings(argv["trailer-pattern"]),
+        hygienePatterns: strings(argv["hygiene-pattern"]),
+      });
       writeOutput(result.output, format);
       process.exitCode = result.exitCode;
     },

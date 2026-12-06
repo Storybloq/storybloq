@@ -1,0 +1,39 @@
+exit 1
+--- stdout
+{
+  "version": 1,
+  "data": {
+    "status": "held",
+    "sha": "<SHA1>",
+    "repo": "<BASE>/repo",
+    "boardRoot": "<BASE>/repo",
+    "remote": "origin",
+    "remoteUrl": "<BASE>/origin.git",
+    "branch": "main",
+    "priorTip": null,
+    "steps": [
+      {
+        "step": "preflight",
+        "number": 0,
+        "outcome": "held",
+        "detail": "item T-999 not found"
+      }
+    ],
+    "receipt": {
+      "status": "not-attempted",
+      "item": "T-999",
+      "reason": "held at step 0 preflight"
+    },
+    "held": {
+      "step": "preflight",
+      "number": 0,
+      "reason": "item T-999 not found",
+      "outcomeUnknown": false
+    },
+    "readiness": {
+      "line": "Readiness (advisory pending ISS-1081): not computed (the prior tip is unknown)",
+      "items": []
+    }
+  }
+}
+--- stderr

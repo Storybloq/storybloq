@@ -1,0 +1,16 @@
+exit 0
+--- stdout
+land: repo <BASE>/repo board <BASE>/repo remote origin <BASE>/origin.git branch main sha <SHA1>
+0 preflight passed
+1 fast-forward passed
+2 trailers passed
+3 hygiene passed
+4 secrets passed
+5 push passed
+6 verify passed
+7 receipt passed
+LANDED <SHA1>
+Readiness (advisory pending ISS-1081): not computed (git facts unknown: missing default)
+
+Git: .story/tickets/T-001.json modified
+--- stderr

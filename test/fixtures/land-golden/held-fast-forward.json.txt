@@ -1,0 +1,42 @@
+exit 1
+--- stdout
+{
+  "version": 1,
+  "data": {
+    "status": "held",
+    "sha": "<SHA1>",
+    "repo": "<BASE>/repo",
+    "boardRoot": null,
+    "remote": "origin",
+    "remoteUrl": "<BASE>/origin.git",
+    "branch": "main",
+    "priorTip": "<SHA1>",
+    "steps": [
+      {
+        "step": "preflight",
+        "number": 0,
+        "outcome": "passed"
+      },
+      {
+        "step": "fast-forward",
+        "number": 1,
+        "outcome": "held",
+        "detail": "already on <BASE>/origin.git main"
+      }
+    ],
+    "receipt": {
+      "status": "not-requested"
+    },
+    "held": {
+      "step": "fast-forward",
+      "number": 1,
+      "reason": "already on <BASE>/origin.git main",
+      "outcomeUnknown": false
+    },
+    "readiness": {
+      "line": "Readiness (advisory pending ISS-1081): not computed (no board)",
+      "items": []
+    }
+  }
+}
+--- stderr

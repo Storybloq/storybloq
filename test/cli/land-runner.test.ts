@@ -1,5 +1,5 @@
 /**
- * ISS-1432 X2, X3: `runLandCommand` around a real landing. The board git
+ * ISS-1432 X2, X3: `runLandCommand` (core runLand since ISS-1488) around a real landing. The board git
  * report is replaced with a spy so a report failure can be injected (X2) and
  * the report proven never called for a receipt failure (X3).
  */
@@ -13,7 +13,6 @@ vi.mock("../../src/core/board-git-state.js", async (importOriginal) => {
 
 import { reportBoardWrite } from "../../src/core/board-git-state.js";
 import { runLandCommand } from "../../src/cli/run.js";
-import { handleLand } from "../../src/cli/commands/land.js";
 import { landEnv } from "../../src/core/land.js";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
 import { CLOCK, commit, fixture, remoteTip, type Fx } from "../core/land-fixtures.js";
@@ -33,7 +32,7 @@ describe("runLandCommand (ISS-1432)", () => {
     const fx = await fixture();
     const sha = commit(fx, { "b.txt": "b\n" });
     vi.mocked(reportBoardWrite).mockRejectedValueOnce(new Error("report broke"));
-    const md = await runLandCommand(argv, "md", landEnv(fx.env), async () => handleLand(opts(fx, fx.ticket.display), "md"));
+    const md = await runLandCommand(argv, "md", landEnv(fx.env), opts(fx, fx.ticket.display));
     expect(remoteTip(fx)).toBe(sha);
     expect(md.exitCode).toBe(0);
     expect(md.output).toContain(`LANDED ${sha}`);
@@ -42,7 +41,7 @@ describe("runLandCommand (ISS-1432)", () => {
     const fx2 = await fixture();
     commit(fx2, { "b.txt": "b\n" });
     vi.mocked(reportBoardWrite).mockRejectedValueOnce(new Error("report broke"));
-    const json = await runLandCommand(argv, "json", landEnv(fx2.env), async () => handleLand(opts(fx2, fx2.ticket.display), "json"));
+    const json = await runLandCommand(argv, "json", landEnv(fx2.env), opts(fx2, fx2.ticket.display));
     expect(json.exitCode).toBe(0);
     expect((JSON.parse(json.output) as { data: { gitReport?: string } }).data.gitReport).toBe("git report unavailable: report broke");
   });
@@ -52,7 +51,7 @@ describe("runLandCommand (ISS-1432)", () => {
     const raw = JSON.parse(readFileSync(fx.ticket.path, "utf-8")) as Record<string, unknown>;
     writeFileSync(fx.ticket.path, JSON.stringify({ ...raw, landings: "x" }, null, 2));
     commit(fx, { "b.txt": "b\n" });
-    const res = await runLandCommand(argv, "md", landEnv(fx.env), async () => handleLand(opts(fx, fx.ticket.display), "md"));
+    const res = await runLandCommand(argv, "md", landEnv(fx.env), opts(fx, fx.ticket.display));
     expect(res.exitCode).toBe(3);
     expect(vi.mocked(reportBoardWrite)).not.toHaveBeenCalled();
   });

@@ -1,0 +1,7 @@
+exit 1
+--- stdout
+land: repo <BASE>/repo board <BASE>/repo remote origin <BASE>/origin.git branch main sha <SHA1>
+0 preflight held: item T-999 not found
+HELD 0 preflight: item T-999 not found
+Readiness (advisory pending ISS-1081): not computed (the prior tip is unknown)
+--- stderr

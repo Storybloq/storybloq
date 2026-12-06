@@ -1,0 +1,80 @@
+/**
+ * ISS-1488 commit 1 (plan A v4, F1-golden): `storybloq land` output at the
+ * real CLI boundary, through the built binary, for the three shapes the
+ * refactor must not change: held at preflight, held at fast-forward, and
+ * landed with an item (a receipt written, with the board git report). Each
+ * shape is pinned in JSON and in text. The goldens were captured on the
+ * pre-refactor code (9e13823a) and must stay byte-identical after it, apart
+ * from the per-run values `normalise` replaces (shas, temp paths, times).
+ */
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
+import { commit, fixture, type Fx } from "../core/land-fixtures.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CLI = join(HERE, "..", "..", "dist", "cli.js");
+const GOLDEN = join(HERE, "..", "fixtures", "land-golden");
+
+let restoreGit: () => void;
+beforeAll(() => {
+  if (!existsSync(CLI)) throw new Error(`build first: ${CLI} is missing`);
+});
+beforeEach(() => { restoreGit = isolateGit(); });
+afterEach(() => { restoreGit(); cleanupTempDirs(); });
+
+function cli(fx: Fx, args: string[]): string {
+  const env: Record<string, string> = {
+    HOME: fx.home,
+    STORYBLOQ_GLOBAL_DIR: join(fx.home, "storybloq-global"),
+    PATH: fx.env.PATH!,
+    TMPDIR: process.env.TMPDIR ?? "/tmp",
+    LANG: "en_US.UTF-8",
+    TZ: "UTC",
+    CI: "1",
+  };
+  const r = spawnSync(process.execPath, [CLI, "land", ...args], { cwd: fx.board, env, encoding: "utf-8", timeout: 60_000 });
+  return `exit ${r.status}\n--- stdout\n${r.stdout}--- stderr\n${r.stderr}`;
+}
+
+/** Per-run values only: temp paths, shas (numbered by first appearance), ISO times. */
+function normalise(fx: Fx, text: string): string {
+  let out = text;
+  for (const p of [realpathSync(fx.base), fx.base]) out = out.split(p).join("<BASE>");
+  const seen = new Map<string, string>();
+  out = out.replace(/\b[0-9a-f]{40}\b/g, (h) => {
+    if (!seen.has(h)) seen.set(h, `<SHA${seen.size + 1}>`);
+    return seen.get(h)!;
+  });
+  const short = new Map<string, string>();
+  for (const [h, name] of seen) short.set(h.slice(0, 8), name.replace(">", ":8>"));
+  out = out.replace(/\b[0-9a-f]{8}\b/g, (h) => short.get(h) ?? h);
+  return out.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, "<TIME>");
+}
+
+describe("land output at the CLI boundary (ISS-1488 F1-golden)", () => {
+  for (const format of ["json", "md"] as const) {
+    it(`held at preflight (${format})`, async () => {
+      const fx = await fixture();
+      commit(fx, { "b.txt": "b\n" });
+      const out = cli(fx, ["HEAD", "--item", "T-999", "--format", format]);
+      await expect(normalise(fx, out)).toMatchFileSnapshot(join(GOLDEN, `held-preflight.${format}.txt`));
+    }, 60_000);
+
+    it(`held at fast-forward (${format})`, async () => {
+      const fx = await fixture();
+      const out = cli(fx, [fx.T, "--format", format]);
+      await expect(normalise(fx, out)).toMatchFileSnapshot(join(GOLDEN, `held-fast-forward.${format}.txt`));
+    }, 60_000);
+
+    it(`landed with an item (${format})`, async () => {
+      const fx = await fixture();
+      commit(fx, { "b.txt": "b\n" });
+      const out = cli(fx, ["HEAD", "--item", fx.ticket.display, "--format", format]);
+      await expect(normalise(fx, out)).toMatchFileSnapshot(join(GOLDEN, `landed-item.${format}.txt`));
+    }, 60_000);
+  }
+});

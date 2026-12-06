@@ -1,0 +1,110 @@
+exit 0
+--- stdout
+{
+  "version": 1,
+  "data": {
+    "status": "landed",
+    "sha": "<SHA1>",
+    "repo": "<BASE>/repo",
+    "boardRoot": "<BASE>/repo",
+    "remote": "origin",
+    "remoteUrl": "<BASE>/origin.git",
+    "branch": "main",
+    "priorTip": "<SHA2>",
+    "steps": [
+      {
+        "step": "preflight",
+        "number": 0,
+        "outcome": "passed"
+      },
+      {
+        "step": "fast-forward",
+        "number": 1,
+        "outcome": "passed"
+      },
+      {
+        "step": "trailers",
+        "number": 2,
+        "outcome": "passed"
+      },
+      {
+        "step": "hygiene",
+        "number": 3,
+        "outcome": "passed"
+      },
+      {
+        "step": "secrets",
+        "number": 4,
+        "outcome": "passed"
+      },
+      {
+        "step": "push",
+        "number": 5,
+        "outcome": "passed"
+      },
+      {
+        "step": "verify",
+        "number": 6,
+        "outcome": "passed"
+      },
+      {
+        "step": "receipt",
+        "number": 7,
+        "outcome": "passed"
+      }
+    ],
+    "receipt": {
+      "status": "written",
+      "item": "T-001",
+      "entry": {
+        "sha": "<SHA1>",
+        "remote": "origin",
+        "remoteUrl": "<BASE>/origin.git",
+        "branch": "main",
+        "priorTip": "<SHA2>",
+        "landedAt": "<TIME>",
+        "steps": [
+          {
+            "step": "preflight",
+            "outcome": "passed"
+          },
+          {
+            "step": "fast-forward",
+            "outcome": "passed"
+          },
+          {
+            "step": "trailers",
+            "outcome": "passed"
+          },
+          {
+            "step": "hygiene",
+            "outcome": "passed"
+          },
+          {
+            "step": "secrets",
+            "outcome": "passed"
+          },
+          {
+            "step": "push",
+            "outcome": "passed"
+          },
+          {
+            "step": "verify",
+            "outcome": "passed"
+          }
+        ]
+      }
+    },
+    "readiness": {
+      "line": "Readiness (advisory pending ISS-1081): not computed (git facts unknown: missing default)",
+      "items": []
+    },
+    "git": [
+      {
+        "path": ".story/tickets/T-001.json",
+        "state": "modified"
+      }
+    ]
+  }
+}
+--- stderr

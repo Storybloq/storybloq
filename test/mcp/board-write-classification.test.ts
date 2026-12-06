@@ -194,10 +194,13 @@ function functionNamed(source: string, name: string): ts.Node | null {
 }
 
 /**
- * ISS-1488: a land write is accepted only because its adapter records and
- * reports. registerLandTool must run core runLand and render through
- * landReport, and runLand must run inside the board-write recorder and call
- * reportBoardWrite.
+ * ISS-1488: a structural check only. It confirms the land adapter and core
+ * runLand still NAME the calls that record and report (registerLandTool calls
+ * runLand and landReport; runLand calls runWithBoardWriteContext and
+ * reportBoardWrite). It does not prove those calls run, or run in the right
+ * order: dead code satisfies it. The behavioural proof is
+ * test/mcp/land-tool.test.ts M1, a real landing whose reply must carry the
+ * recorded receipt path in its git report.
  */
 function classifyLandAdapter(adapterSource: string, runSource: string): string[] {
   const violations: string[] = [];

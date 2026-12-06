@@ -4,7 +4,7 @@
  * bare-origin fixture. Each row names the mutant it kills in the plan.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -13,14 +13,28 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { registerDegradedTools } from "../../src/mcp/index.js";
 import { cleanupTempDirs, isolateGit } from "./board-git-fixtures.js";
-import { commit, fixture, g, landingsOf, remoteTip, type Fx } from "../core/land-fixtures.js";
+import { GIT_BIN_DIR, commit, fixture, g, landingsOf, remoteTip, type Fx } from "../core/land-fixtures.js";
+import { __testing as staleness } from "../../src/autonomous/binary-staleness.js";
+
+// D3: a switch that makes core runLand throw, for the thrown-outcome row.
+const boom = vi.hoisted(() => ({ on: false }));
+vi.mock("../../src/core/land-run.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/core/land-run.js")>();
+  return {
+    ...actual,
+    runLand: (async (...a: Parameters<typeof actual.runLand>) => {
+      if (boom.on) throw new Error("land exploded");
+      return actual.runLand(...a);
+    }) as typeof actual.runLand,
+  };
+});
 
 const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "land-golden");
 const SENTINEL = "SENTINEL-1488c2";
 
 let restoreGit: () => void;
 beforeEach(() => { restoreGit = isolateGit(); });
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); restoreGit(); cleanupTempDirs(); });
+afterEach(() => { boom.on = false; staleness.reset(); vi.unstubAllEnvs(); vi.restoreAllMocks(); restoreGit(); cleanupTempDirs(); });
 
 async function connect(register: (s: McpServer) => void): Promise<Client> {
   const server = new McpServer({ name: "storybloq", version: "0.0.0" });
@@ -31,20 +45,39 @@ async function connect(register: (s: McpServer) => void): Promise<Client> {
   return client;
 }
 
-/** The fixture's fake gitleaks comes first on PATH, as in the e2e rows. */
+/**
+ * The fixture's fake gitleaks comes first on PATH, as in the e2e rows, and a
+ * git shim beside it logs every push attempt before running the real git, so
+ * "no push" means no attempt, not only an unchanged remote.
+ */
 function useFixtureEnv(fx: Fx): void {
+  const shim = join(fx.fake, "git");
+  writeFileSync(shim, `#!/bin/sh\nfor a in "$@"; do [ "$a" = push ] && echo push >> "${pushLog(fx)}"; done\nexec "${GIT_BIN_DIR}/git" "$@"\n`);
+  chmodSync(shim, 0o755);
   vi.stubEnv("PATH", fx.env.PATH!);
   vi.stubEnv("HOME", fx.home);
 }
 
-interface Reply { isError: boolean; text: string; data: Record<string, unknown> & { status?: string; held?: { step: string; reason: string }; receipt?: { status: string } } }
+const pushLog = (fx: Fx): string => join(fx.base, "push-attempts.log");
+const pushAttempts = (fx: Fx): number =>
+  existsSync(pushLog(fx)) ? readFileSync(pushLog(fx), "utf-8").split("\n").filter(Boolean).length : 0;
+
+interface Reply {
+  isError: boolean;
+  text: string;
+  /** Every content block, the JSON envelope first. */
+  texts: string[];
+  /** The whole callTool result. */
+  raw: unknown;
+  data: Record<string, unknown> & { status?: string; held?: { step: string; reason: string }; receipt?: { status: string }; git?: { path: string; state: string }[] };
+}
 
 async function land(client: Client, args: Record<string, unknown>): Promise<Reply> {
   const r = await client.callTool({ name: "storybloq_land", arguments: args });
-  const text = (r.content as { type: string; text: string }[])[0]!.text;
+  const texts = (r.content as { type: string; text: string }[]).map((c) => c.text);
   let data: Reply["data"] = {};
-  try { data = (JSON.parse(text) as { data: Reply["data"] }).data; } catch { /* a refusal is plain text */ }
-  return { isError: r.isError === true, text, data };
+  try { data = (JSON.parse(texts[0]!) as { data: Reply["data"] }).data; } catch { /* a refusal is plain text */ }
+  return { isError: r.isError === true, text: texts[0]!, texts, raw: r, data };
 }
 
 function normalise(fx: Fx, text: string): string {
@@ -69,28 +102,108 @@ describe("storybloq_land (ISS-1488 commit 2)", () => {
     const client = await connect((s) => registerAllTools(s, fx.board));
     const r = await land(client, { sha: "HEAD", item: fx.ticket.display });
     expect(r.isError).toBe(false);
+    expect(r.texts).toHaveLength(1);
     expect(r.data.status).toBe("landed");
     expect(landingsOf(fx.ticket.path)).toHaveLength(1);
+    expect(pushAttempts(fx)).toBe(1);
+    // D5: the recorded receipt write reaches the reply's git report.
+    expect(r.data.git).toEqual([{ path: fx.ticket.path.slice(fx.board.length + 1), state: "modified" }]);
     const golden = readFileSync(join(GOLDEN, "landed-item.json.txt"), "utf-8");
     const cliJson = golden.slice(golden.indexOf("--- stdout\n") + 11, golden.indexOf("--- stderr"));
     expect(JSON.parse(normalise(fx, r.text))).toEqual(JSON.parse(cliJson));
   }, 60_000);
 
-  it("M2: a sha behind origin is held at fast-forward with no network push", async () => {
+  it("M2: a sha behind origin is held at fast-forward with no push attempt, as an MCP error with the full result", async () => {
     const fx = await fixture();
     useFixtureEnv(fx);
-    const before = g(fx.origin, "rev-parse", "main");
-    // Server-side receive log: a hold before the push must leave it empty.
-    const log = join(fx.base, "receives.log");
-    writeFileSync(join(fx.origin, "hooks", "pre-receive"), `#!/bin/sh\necho receive >> "${log}"\nexit 0\n`);
-    chmodSync(join(fx.origin, "hooks", "pre-receive"), 0o755);
+    const behind = g(fx.repo, "rev-parse", `${fx.T}^`).trim();
     const client = await connect((s) => registerAllTools(s, fx.board));
-    const r = await land(client, { sha: fx.T });
+    const r = await land(client, { sha: behind });
+    expect(r.isError).toBe(true);
     expect(r.data.status).toBe("held");
     expect(r.data.held?.step).toBe("fast-forward");
-    expect(g(fx.origin, "rev-parse", "main")).toBe(before);
-    expect(existsSync(log)).toBe(false);
+    expect(pushAttempts(fx)).toBe(0);
+    expect(remoteTip(fx)).toBe(fx.T);
   }, 60_000);
+
+  it("M2b: a sha already at the remote tip is held at fast-forward with no push attempt", async () => {
+    const fx = await fixture();
+    useFixtureEnv(fx);
+    const client = await connect((s) => registerAllTools(s, fx.board));
+    const r = await land(client, { sha: fx.T });
+    expect(r.isError).toBe(true);
+    expect(r.data.held?.step).toBe("fast-forward");
+    expect(pushAttempts(fx)).toBe(0);
+    expect(remoteTip(fx)).toBe(fx.T);
+  }, 60_000);
+
+  it("D1: a landing whose receipt failed is an MCP error that still says landed", async () => {
+    const fx = await fixture();
+    useFixtureEnv(fx);
+    const raw = JSON.parse(readFileSync(fx.ticket.path, "utf-8")) as Record<string, unknown>;
+    writeFileSync(fx.ticket.path, JSON.stringify({ ...raw, landings: "x" }, null, 2));
+    const sha = commit(fx, { "b.txt": "b\n" });
+    const client = await connect((s) => registerAllTools(s, fx.board));
+    const r = await land(client, { sha: "HEAD", item: fx.ticket.display });
+    expect(r.isError).toBe(true);
+    expect(r.data.status).toBe("landed");
+    expect(r.data.receipt?.status).toBe("failed");
+    expect(remoteTip(fx)).toBe(sha);
+  }, 60_000);
+
+  it("D2: a nested repo with no board of its own never borrows the enclosing project's board", async () => {
+    const outer = await fixture();
+    useFixtureEnv(outer);
+    // A second repository inside the outer project's tree, with its own remote and no .story/.
+    const inner = join(outer.board, "vendor", "inner");
+    mkdirSync(inner, { recursive: true });
+    const innerOrigin = join(outer.base, "inner-origin.git");
+    g(outer.base, "init", "-q", "--bare", "-b", "main", innerOrigin);
+    g(inner, "init", "-q", "-b", "main");
+    writeFileSync(join(inner, "x.txt"), "x\n");
+    g(inner, "add", "-A");
+    g(inner, "commit", "-q", "-m", "x");
+    g(inner, "remote", "add", "origin", innerOrigin);
+    g(inner, "push", "-q", "origin", "main");
+    const tip = g(innerOrigin, "rev-parse", "main").trim();
+    writeFileSync(join(inner, "y.txt"), "y\n");
+    g(inner, "add", "-A");
+    g(inner, "commit", "-q", "-m", "y");
+    const ticket = readFileSync(outer.ticket.path, "utf-8");
+    const before = pushAttempts(outer);
+    const client = await connect((s) => registerAllTools(s, outer.board));
+    const r = await land(client, { sha: "HEAD", repo: inner, item: outer.ticket.display });
+    expect(r.isError).toBe(true);
+    expect(r.data.held?.step).toBe("preflight");
+    expect(r.data.held?.reason).toContain("outside the repository");
+    expect(pushAttempts(outer)).toBe(before);
+    expect(g(innerOrigin, "rev-parse", "main").trim()).toBe(tip);
+    expect(readFileSync(outer.ticket.path, "utf-8")).toBe(ticket);
+  }, 60_000);
+
+  it("D3: a stale server binary adds its notice as a separate block on landed, held and thrown outcomes", async () => {
+    staleness.setStartupFingerprint({ sha256: "old" });
+    staleness.setStatProbe(() => null);
+    staleness.setDiskProbe(() => ({ sha256: "new" }));
+    const note = "Server binary is stale (fingerprint mismatch); restart the client.";
+    const fx = await fixture();
+    useFixtureEnv(fx);
+    commit(fx, { "b.txt": "b\n" });
+    const client = await connect((s) => registerAllTools(s, fx.board));
+    const held = await land(client, { sha: fx.T });
+    expect(held.isError).toBe(true);
+    expect(held.data.status).toBe("held");
+    expect(held.texts).toEqual([held.text, note]);
+    const landed = await land(client, { sha: "HEAD" });
+    expect(landed.isError).toBe(false);
+    expect(landed.data.status).toBe("landed");
+    expect(landed.texts).toEqual([landed.text, note]);
+    boom.on = true;
+    const thrown = await land(client, { sha: "HEAD" });
+    expect(thrown.isError).toBe(true);
+    expect(JSON.parse(thrown.text)).toEqual({ version: 1, error: { code: "io_error", message: "land exploded" } });
+    expect(thrown.texts).toEqual([thrown.text, note]);
+  }, 90_000);
 
   it("M3: a credential-bearing remote is held at preflight and the credential appears nowhere in the reply", async () => {
     const fx = await fixture();
@@ -100,7 +213,7 @@ describe("storybloq_land (ISS-1488 commit 2)", () => {
     const client = await connect((s) => registerAllTools(s, fx.board));
     const r = await land(client, { sha: "HEAD", item: fx.ticket.display });
     expect(r.data.held?.step).toBe("preflight");
-    expect(r.text).not.toContain(SENTINEL);
+    expect(JSON.stringify(r.raw)).not.toContain(SENTINEL);
   }, 60_000);
 
   it("M4: an unknown key is refused, and there is no commit argument", async () => {

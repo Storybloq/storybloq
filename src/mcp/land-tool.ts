@@ -11,6 +11,9 @@
  * looked for when an item is named.
  */
 import { landEnv, type LandOptions } from "../core/land.js";
+import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { sep } from "node:path";
 import { discoverProjectRoot } from "../core/project-root-discovery.js";
 
 export interface LandToolArgs {
@@ -39,16 +42,16 @@ export interface LandToolCall {
 
 export function landToolCall(projectRoot: string, args: LandToolArgs, deps: LandToolDeps = {}): LandToolCall {
   const repo = args.repo ?? projectRoot;
+  const baseEnv = deps.baseEnv ?? process.env;
   let boardRoot: string | null = null;
   let boardError: string | undefined;
   if (args.item !== undefined) {
     try {
-      boardRoot = discoverProjectRoot(repo, { ignoreEnv: true });
+      boardRoot = boardInsideRepo(discoverProjectRoot(repo, { ignoreEnv: true }), repo, landEnv(baseEnv));
     } catch (err) {
       boardError = err instanceof Error ? err.message : String(err);
     }
   }
-  const baseEnv = deps.baseEnv ?? process.env;
   const opts: LandOptions = {
     sha: args.sha,
     repo,
@@ -66,4 +69,25 @@ export function landToolCall(projectRoot: string, args: LandToolArgs, deps: Land
     ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
   };
   return { opts, gitEnv: landEnv(baseEnv) };
+}
+
+/**
+ * Discovery walks upward past the repository, so a nested repository with no
+ * board of its own would find an enclosing project's board, and a receipt
+ * for a commit in one repository would land on an unrelated item. The board
+ * must sit inside the selected repository's git root; otherwise the landing
+ * holds at preflight (land turns a board error into its own hold) before any
+ * push.
+ */
+function boardInsideRepo(board: string | null, repo: string, env: NodeJS.ProcessEnv): string | null {
+  // No board found is land's own case (it holds with its no-board reason).
+  if (board === null) return null;
+  const top = spawnSync("git", ["-C", repo, "rev-parse", "--show-toplevel"], { env, encoding: "utf-8" });
+  if (top.status !== 0) throw new Error(`repository root unknown for ${repo}`);
+  const root = realpathSync(top.stdout.trim());
+  const real = realpathSync(board);
+  if (real !== root && !real.startsWith(root + sep)) {
+    throw new Error(`board ${real} is outside the repository ${root}`);
+  }
+  return board;
 }

@@ -10,6 +10,7 @@ import { landReport, runLand } from "../core/land-run.js";
 import { writeLandingReceipt } from "../cli/commands/land.js";
 import type { LandToolCall } from "./land-tool.js";
 import { successEnvelope } from "../core/output-formatter.js";
+import { describeBinaryStaleness } from "../autonomous/binary-staleness.js";
 
 export { COMMIT_PARAM_DESCRIPTION, MCP_COMMIT_PARAM_DESCRIPTION };
 
@@ -185,12 +186,18 @@ export function registerWriteTool<InputArgs extends undefined | z.ZodRawShape = 
 /**
  * ISS-1488: registers a land tool. Unlike `registerWriteTool` it adds no
  * `commit` argument (a landing never commits the receipt it writes) and it
- * renders no Markdown: the reply is the JSON envelope the CLI prints with
- * `--format json`. The handler only builds the options; this adapter runs
- * core runLand, which records the receipt write in the board-write recorder
- * and reports it, and renders through the same `landReport` as the CLI. The
- * classification test checks this function's source calls both. A held
- * landing is still a result, not a tool error: its data says why.
+ * renders no Markdown: the first content block is the JSON envelope the CLI
+ * prints with `--format json`. The handler only builds the options; this
+ * adapter runs core runLand, which records the receipt write in the
+ * board-write recorder and reports it, and renders through the same
+ * `landReport` as the CLI.
+ *
+ * A nonzero exit code (a hold, or a landing whose receipt was not written) is
+ * an MCP error, as for every other write tool, but it still carries the whole
+ * landing result: a receipt failure says `landed`, so a caller does not push
+ * again. A throw is an MCP error with the JSON error envelope. The server's
+ * stale-binary notice (ISS-1214) follows as a separate content block on every
+ * outcome, so the envelope always parses.
  */
 export function registerLandTool<InputArgs extends z.ZodRawShape>(
   server: McpServer,
@@ -199,9 +206,20 @@ export function registerLandTool<InputArgs extends z.ZodRawShape>(
   handler: (args: z.objectOutputType<InputArgs, z.ZodTypeAny>) => LandToolCall,
 ): RegisteredTool {
   const wrapped = async (args: unknown): Promise<CallToolResult> => {
-    const call = handler(args as z.objectOutputType<InputArgs, z.ZodTypeAny>);
-    const run = await runLand(call.opts, { tool: name, gitEnv: call.gitEnv, writeReceipt: writeLandingReceipt });
-    return { content: [{ type: "text", text: JSON.stringify(successEnvelope(landReport(run)), null, 2) }] };
+    const notice = (): { type: "text"; text: string }[] => {
+      const note = describeBinaryStaleness();
+      return note ? [{ type: "text", text: note }] : [];
+    };
+    try {
+      const call = handler(args as z.objectOutputType<InputArgs, z.ZodTypeAny>);
+      const run = await runLand(call.opts, { tool: name, gitEnv: call.gitEnv, writeReceipt: writeLandingReceipt });
+      const content = [{ type: "text" as const, text: JSON.stringify(successEnvelope(landReport(run)), null, 2) }, ...notice()];
+      return run.exitCode === 0 ? { content } : { content, isError: true };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      const text = JSON.stringify({ version: 1, error: { code: "io_error", message } }, null, 2);
+      return { content: [{ type: "text", text }, ...notice()], isError: true };
+    }
   };
   return server.registerTool(name, config, wrapped as never);
 }

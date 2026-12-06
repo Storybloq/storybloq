@@ -464,8 +464,9 @@ describe("tool description contract (T-460)", () => {
     // rest is contract, repeated per tool because each schema stands alone.
     // Floor 91,724; this feature's trimmed cost is 7,008, so the headroom is
     // that much again per T-523's rule: 98,732, rounded up to 99,000.
-    // ISS-1488 adds storybloq_land: 90,513 at base (9e13823a), 91,310 with it
-    // (the tool is 796 bytes: eight fields, no commit). Ceiling unchanged.
+    // ISS-1488 adds storybloq_land: 90,513 at base (9e13823a), 91,414 with it
+    // (the tool is 900 bytes: eight fields, no commit, and a description that
+    // says it pushes and how a hold is reported). Ceiling unchanged.
     expect(bytes).toBeLessThan(99_000);
   });
 

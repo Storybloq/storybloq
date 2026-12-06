@@ -617,7 +617,8 @@ async function writeChanged(ticket: Ticket, cp: OwnerCheckpoint, content: Checkp
   assertWellFormed(content);
   const next = contentOf(content, guidanceOf(content, cp, new Date()));
   const digest = checkpointDigest(next);
-  if (digest === cp.digest && checkpointDigest(cp) === cp.digest) {
+  // ISS-1436 J1: restating identical content is the repair for a stamp out of step with the guidance.
+  if (digest === cp.digest && checkpointDigest(cp) === cp.digest && !guidanceStampMismatch(ticket)) {
     throw new CliValidationError("invalid_input", `${displayIdOf(ticket)}: the content is unchanged`);
   }
   const at = new Date().toISOString();

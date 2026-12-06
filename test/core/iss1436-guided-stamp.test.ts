@@ -224,6 +224,40 @@ describe("guidance and stamp out of step", () => {
   });
 });
 
+describe("J1: restating identical content repairs a stamp out of step", () => {
+  for (const [label, content, edit] of [
+    ["guidance without the stamp", GUIDED, (raw: Record<string, unknown>) => { delete raw[EVIDENCE_MODE_FIELD]; }],
+    ["the stamp without guidance", PLAIN, (raw: Record<string, unknown>) => { raw[EVIDENCE_MODE_FIELD] = "guided"; }],
+  ] as const) {
+    it(`J1: ${label}: an identical change is accepted, repairs the stamp, advances the counters and clears the prior approval`, async () => {
+      const dir = await project();
+      let t = await newCheckpoint(dir, content);
+      ({ ticket: t } = await resolveCheckpoint(dir, t.id, expectedOf(t), { response: "Yes", actor: ACTOR }));
+      await rewrite(dir, t.id, edit);
+      const bad = await loaded(dir, t.id);
+      expect(checkpointSummary(bad)?.notice).toBe(GUIDANCE_STAMP_MISMATCH);
+      expect(GUIDANCE_STAMP_MISMATCH).toContain("restate it with checkpoint change");
+      const before = checkpointOf(bad);
+      const changed = await changeCheckpoint(dir, t.id, expectedOf(bad), content, ACTOR);
+      const cp = checkpointOf(await ticketOnDisk(dir, t.id));
+      expect(cp.revision).toBe(before.revision + 1);
+      expect(cp.generation).toBe(before.generation + 1);
+      expect(cp.resolution).toBeUndefined();
+      expect((await ticketOnDisk(dir, t.id)).status).toBe("open");
+      expect(checkpointSummary(await loaded(dir, t.id))?.notice).toBeUndefined();
+      expect(parseEvidenceMode(await ticketOnDisk(dir, t.id))).toMatchObject({ guided: content === GUIDED });
+      await resolveCheckpoint(dir, t.id, expectedOf(changed), { response: "Yes", actor: ACTOR });
+      expect(checkpointState(await loaded(dir, t.id))).toBe("approved");
+    });
+  }
+
+  it("J1: a consistent checkpoint restated identically is still refused as unchanged", async () => {
+    const dir = await project();
+    const t = await newCheckpoint(dir);
+    await expect(changeCheckpoint(dir, t.id, expectedOf(t), GUIDED, ACTOR)).rejects.toThrow("the content is unchanged");
+  });
+});
+
 describe("option 3: guidance an older CLI left out of the digest", () => {
   /** What 1.16.0's change writes: the fields kept, the digest over the content without them. */
   async function oldChange(dir: string, id: string, question: string): Promise<void> {
@@ -259,6 +293,8 @@ describe("option 3: guidance an older CLI left out of the digest", () => {
     const fresh = await project();
     const f = await newCheckpoint(fresh);
     await oldChange(fresh, f.id, "Ship the old onboarding?");
+    expect(GUIDANCE_STRIPPED).toContain("restate it with checkpoint change");
+    // An identical restatement of what the checkpoint now holds (the older CLI's question, the kept guidance) repairs it.
     const restated = await changeCheckpoint(fresh, f.id, expectedOf(await loaded(fresh, f.id)), { ...GUIDED, question: "Ship the old onboarding?" }, ACTOR);
     expect(checkpointSummary(await loaded(fresh, f.id))?.notice).toBeUndefined();
     await resolveCheckpoint(fresh, f.id, expectedOf(restated), { response: "Yes", actor: ACTOR });

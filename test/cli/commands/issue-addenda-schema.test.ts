@@ -132,6 +132,26 @@ describe("ISS-1509: get and export", () => {
     expect(json.data.addenda).toEqual(stored);
   });
 
+  it("a lone surrogate in an entry's text or a passthrough member never breaks get or matching", async () => {
+    const odd = [
+      ...Array.from({ length: 11 }, (_, i) => entry(`k${i}`, "2026-12-01", `plain ${i}`)),
+      entry("s1", "2026-11-01", "lone \ud800 surrogate"),
+      { ...entry("s2", "2026-11-02", "member"), note: "\udc00" },
+    ];
+    const { dir, file } = await board();
+    // Written as escaped JSON text, as a valid file holds it.
+    const rec = JSON.parse(await readFile(file, "utf-8"));
+    rec.addenda = odd;
+    rec.location = ["src/core/cache.ts"];
+    await writeFile(file, JSON.stringify(rec, null, 2) + "\n", "utf-8");
+    const md = handleIssueGet("ISS-001", await ctx(dir, "md")).output;
+    expect(md).toContain("### 2026-11-01 s1");
+    expect(md).toContain("### 2026-11-02 s2");
+    const { state } = await loadProject(dir);
+    const { matchIssues } = await import("../../../src/core/issue-match.js");
+    expect(() => matchIssues(state.issues, { title: "plain words", locations: ["src/core/cache.ts"] }, "2026-12-06")).not.toThrow();
+  });
+
   it("get on a malformed container names it; on no addenda adds nothing", async () => {
     const bad = await board(42);
     expect(handleIssueGet("ISS-001", await ctx(bad.dir, "md")).output).toContain("not an array");

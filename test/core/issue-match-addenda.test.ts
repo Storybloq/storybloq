@@ -106,6 +106,13 @@ describe("ISS-1509: matching addenda", () => {
     expect(addendaWindow([...newer, hit, miss]).map((e) => e.text)).toEqual(addendaWindow([miss, hit, ...newer]).map((e) => e.text));
   });
 
+  it("a date and id tie where one body holds a lone surrogate still orders, deterministically", () => {
+    const x = entry("dup", "2026-11-01", "lone \ud800 here");
+    const y = entry("dup", "2026-11-01", "plain");
+    expect(() => addendaWindow([x, y])).not.toThrow();
+    expect(addendaWindow([x, y]).map((e) => e.text)).toEqual(addendaWindow([y, x]).map((e) => e.text));
+  });
+
   it("an exact tie between the issue's own score and an addendum's keeps the issue", () => {
     // Own: 3 + 0 + 4 x 0.5 + 4 x 0.5 = 7; addendum: 3 + 0 + 4 x 1 = 7.
     const target = issue(8, { title: "alpha beta", location: ["src/x.ts"], addenda: [entry("t", "2026-12-01", "alpha beta gamma delta")] });

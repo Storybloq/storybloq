@@ -6,7 +6,6 @@
  * by readers and kept by every writer.
  */
 import { z } from "zod";
-import { canonicalJson } from "./canonical-json.js";
 
 /** The newest entries the matcher reads per issue. */
 export const ADDENDA_WINDOW = 10;
@@ -72,11 +71,23 @@ export function addendaWindow(entries: readonly Addendum[]): Addendum[] {
   return addendaNewestFirst(entries).slice(0, ADDENDA_WINDOW);
 }
 
-/** Every entry in the window's order: date, id, then canonical content, all descending. */
+/**
+ * Every entry in the window's order: date, id, then content, all descending.
+ * The content key is computed only when date and id tie, and is total over
+ * anything the schema accepts (lone surrogates included), so an odd entry is
+ * still ordered and still read, never a throw.
+ */
 export function addendaNewestFirst(entries: readonly Addendum[]): Addendum[] {
   const desc = (a: string, b: string) => (a === b ? 0 : a < b ? 1 : -1);
-  return entries
-    .map((e) => ({ e, c: canonicalJson(e) }))
-    .sort((a, b) => desc(a.e.date, b.e.date) || desc(a.e.id, b.e.id) || desc(a.c, b.c))
-    .map((x) => x.e);
+  return [...entries].sort((a, b) => desc(a.date, b.date) || desc(a.id, b.id) || desc(stableKey(a), stableKey(b)));
+}
+
+/** A deterministic text for any JSON value: object keys sorted, strings as JSON.stringify writes them. */
+export function stableKey(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableKey).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o).sort().filter((k) => o[k] !== undefined).map((k) => `${JSON.stringify(k)}:${stableKey(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }

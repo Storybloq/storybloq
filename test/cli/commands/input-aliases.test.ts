@@ -75,6 +75,16 @@ describe("ISS-1482: the table", () => {
     expect(enumError("issue", "severity", "urgent")).toBe('Unknown issue severity "urgent": must be one of critical, high, medium, low');
   });
 
+  it("A1: inherited names are never aliases: constructor and __proto__ stay unchanged, with no note, and the refusal names the original", async () => {
+    for (const word of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      expect(normaliseEnum("ticket", "status", word)).toEqual({ value: word });
+      expect(normaliseEnum("issue", "severity", word)).toEqual({ value: word });
+      expect(() => checkEnum("issue", "severity", word)).toThrow(`Unknown issue severity "${word}": must be one of critical, high, medium, low`);
+    }
+    const base = { title: "Cache drops records", impact: "x", components: [], relatedTickets: [], location: [] };
+    await expect(handleIssueCreate({ ...base, severity: "constructor" } as never, "json", await board())).rejects.toThrow('Unknown issue severity "constructor": must be one of critical, high, medium, low');
+  });
+
   it("field aliases move a string to the canonical field, refuse both, and leave non-strings alone", () => {
     expect(applyFieldAliases("issue", { description: "d", title: "t" })).toEqual({ args: { impact: "d", title: "t" }, notes: ["description read as impact"] });
     expect(() => applyFieldAliases("issue", { description: "d", impact: "i" })).toThrow("Both impact and description were given; issues store the text in impact, so send only impact.");

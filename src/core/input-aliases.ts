@@ -35,7 +35,10 @@ export function normaliseEnum(entity: AliasEntity, field: string, raw: unknown):
   // case or whitespace folding (their replies carry no notes channel).
   if (spec.values.includes(raw) || !FOLDING_ENTITIES.has(entity)) return { value: raw };
   const key = raw.trim().toLowerCase();
-  const canonical = spec.values.includes(key) ? key : spec.aliases[key];
+  // Own keys only: "constructor" or "__proto__" must never read as an alias.
+  const canonical = spec.values.includes(key)
+    ? key
+    : Object.prototype.hasOwnProperty.call(spec.aliases, key) ? spec.aliases[key] : undefined;
   if (canonical === undefined) return { value: raw };
   return { value: canonical, note: `${field} "${raw}" read as "${canonical}"` };
 }

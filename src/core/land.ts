@@ -19,6 +19,7 @@
  * runner under a sanitised environment, so the parent environment can never
  * select the repository or redirect the push.
  */
+import { CloseRefusal, closePreconditions, closeUnderLock, type ClosePlan, type LandCloseOptions } from "./land-close.js";
 import { execFile } from "node:child_process";
 import { access, constants as fsConstants, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
@@ -26,10 +27,10 @@ import { issueFilePath, loadProjectNoRecover, ticketFilePath, transactionJournal
 import { resolveAndNormalizeIssueRef, resolveAndNormalizeTicketRef, RefResolutionError } from "./ref-normalization.js";
 import { displayIdOf } from "./resolver.js";
 
-export type LandStep = "preflight" | "fast-forward" | "trailers" | "hygiene" | "secrets" | "push" | "verify" | "receipt";
+export type LandStep = "preflight" | "fast-forward" | "trailers" | "hygiene" | "secrets" | "close" | "push" | "verify" | "receipt";
 export type LandStepOutcome = "passed" | "skipped" | "held";
 
-export const LAND_STEPS: readonly LandStep[] = ["preflight", "fast-forward", "trailers", "hygiene", "secrets", "push", "verify", "receipt"];
+export const LAND_STEPS: readonly LandStep[] = ["preflight", "fast-forward", "trailers", "hygiene", "secrets", "close", "push", "verify", "receipt"];
 
 export interface LandStepRecord {
   readonly step: LandStep;
@@ -127,6 +128,8 @@ export interface LandOptions {
   readonly runner?: Runner;
   readonly writeReceipt?: ReceiptWriter;
   readonly hooks?: LandHooks;
+  /** T-576, internal: close the item's ticket in the same push. No CLI or MCP surface yet. */
+  readonly close?: LandCloseOptions;
 }
 
 export const LAND_MAX_BUFFER = 10 * 1024 * 1024;
@@ -200,7 +203,7 @@ class Held extends Error {
 }
 
 const STEP_NUMBER: Record<LandStep, number> = {
-  preflight: 0, "fast-forward": 1, trailers: 2, hygiene: 3, secrets: 4, push: 5, verify: 6, receipt: 7,
+  preflight: 0, "fast-forward": 1, trailers: 2, hygiene: 3, secrets: 4, close: 4.5, push: 5, verify: 6, receipt: 7,
 };
 
 /** Default trailer patterns: any co-author and the Claude session marker. */
@@ -401,11 +404,25 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     }
     return res;
   };
+  const gitText = async (args: readonly string[]): Promise<{ code: number; stdout: string }> => {
+    const r = await need(`git ${args[0]}`, git(args), [0, 1, 128]);
+    return { code: r.code, stdout: r.stdout.toString("utf-8") };
+  };
+  /** Runs a close step, turning its refusal into a hold at step `close`. */
+  const closeStep = async <T>(f: () => Promise<T>): Promise<T> => {
+    try {
+      return await f();
+    } catch (err) {
+      if (err instanceof CloseRefusal) throw new Held("close", err.reason);
+      throw err;
+    }
+  };
   const pass = (step: LandStep, outcome: LandStepOutcome = "passed", detail?: string) => {
     steps.push({ step, number: STEP_NUMBER[step], outcome, ...(detail ? { detail } : {}) });
   };
 
   let target: LandItemTarget | null = null;
+  let closePlan: ClosePlan | null = null;
   let tip = "";
   let destination = "";
 
@@ -591,7 +608,17 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         displayId: displayIdOf(record),
         path: kind === "ticket" ? ticketFilePath(opts.boardRoot, record.id) : issueFilePath(opts.boardRoot, record.id),
       };
+      if (opts.close !== undefined) {
+        closePlan = await closeStep(() => closePreconditions({
+          top,
+          boardRoot: opts.boardRoot,
+          item: { kind, path: target!.path, status: String((record as { status?: unknown }).status) },
+          head: result.sha,
+          git: gitText,
+        }));
+      }
     }
+    if (opts.close !== undefined && target === null) throw new Held("close", "close needs an item");
     pass("preflight");
     await opts.hooks?.afterPreflight?.();
 
@@ -737,6 +764,14 @@ export async function land(opts: LandOptions): Promise<LandResult> {
       }
       if (scan.code !== 0) throw new Held("secrets", `gitleaks failed: ${firstLine(scan.stderr) || `exit ${scan.code}`}`);
       pass("secrets");
+    }
+
+    // ---- step 4.5: close (T-576) ---------------------------------------------
+    if (opts.close !== undefined && closePlan !== null) {
+      current = "close";
+      const plan = closePlan;
+      await closeStep(() => closeUnderLock({ plan, head: result.sha, env, snapshotTimeoutMs: LOCAL_TIMEOUT_MS, options: opts.close! }));
+      pass("close");
     }
 
     // ---- step 5: push ------------------------------------------------------

@@ -35,6 +35,7 @@ export const BOARD_WRITE_TOOLS: readonly string[] = [
   "storybloq_receipt_add",
   "storybloq_issue_create",
   "storybloq_issue_update",
+  "storybloq_issue_append",
   "storybloq_issue_meta_set",
   "storybloq_issue_meta_unset",
   "storybloq_note_create",

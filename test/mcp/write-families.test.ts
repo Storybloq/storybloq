@@ -221,7 +221,8 @@ describe("write families (1.20 commit 0)", () => {
     // Tools added after commit 0 with no former name to fall back to (C-v4.1 commit 3: `storybloq receipt add`;
     // ISS-1488: `storybloq_land`). An older server lacks them, so a skill line naming one names a new capability,
     // not a renamed one. T-567 commit 6 adds storybloq_ruling_current, a new read with no former name.
-    const before = new Set([...BEFORE.names, "storybloq_receipt_add", "storybloq_land", "storybloq_ruling_current"]);
+    // ISS-1509 adds storybloq_issue_append, a new write with no former name.
+    const before = new Set([...BEFORE.names, "storybloq_receipt_add", "storybloq_land", "storybloq_ruling_current", "storybloq_issue_append"]);
     for (const { path, text } of skillFiles()) {
       for (const name of new Set(text.match(/storybloq_[a-z0-9_]*[a-z0-9]/g) ?? [])) {
         if (before.has(name)) continue;

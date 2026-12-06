@@ -550,6 +550,8 @@ describe("tool description contract (T-460)", () => {
     // not as listed tools, so the count stays 95 (with storybloq_land).
     // T-567 commit 6 adds storybloq_ruling_current (95 -> 96): what binds
     // now, a read an agent needs while enriching a spec.
-    expect(result.tools.length).toBe(96);
+    // ISS-1509 adds storybloq_issue_append (96 -> 97): a finding added to an
+    // issue that already exists instead of a duplicate.
+    expect(result.tools.length).toBe(97);
   });
 });

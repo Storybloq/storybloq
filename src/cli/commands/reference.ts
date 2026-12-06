@@ -162,6 +162,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--status", "--title", "--severity", "--impact", "--stdin", "--resolution", "--order", "--phase", "--keep-absent", "--clear-cites-rulings", "--components", "--related-tickets", "--location", "--source-ref", "--cites-ruling", "--resolution-kind", "--duplicate-of", "--disposition", "--reason", "--ref", "--clear-disposition", "--priority", "--waiting-on", "--format", "--commit"],
   },
   {
+    name: "issue append",
+    description: "Add a dated finding to an issue",
+    usage: "storybloq issue append <id> [--finding <text>] [--stdin] [--location <path>] [--key <value>] [--created-by <value>] [--commit] [--format <json|md>]",
+    flags: ["--finding", "--stdin", "--location", "--key", "--created-by", "--commit", "--format"],
+  },
+  {
     name: "issue meta",
     description: "Get, set, or unset custom passthrough metadata on an issue",
     usage: "storybloq issue meta <operation> <id> [path] [value] [--commit] [--format <json|md>]",
@@ -1213,6 +1219,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_issue_create", description: "Create issue; optional review provenance and retry dedupe", params: ["title","severity","impact","components?","relatedTickets?","location?","sourceRefs?","dedupeKey?","createdBy?","phase?","citesRuling?","priority?","waitingOn?","node?","commit?"] },
   { name: "storybloq_issue_update", description: "Update issue", params: ["id","status?","title?","severity?","impact?","resolution?","components?","relatedTickets?","location?","sourceRefs?","order?","phase?","citesRuling?","clearCitesRulings?","resolutionKind?","duplicateOf?","disposition?","dispositionReason?","dispositionRef?","priority?","waitingOn?","node?","commit?"] },
   { name: "storybloq_issue_meta_set", description: "Set custom passthrough metadata on an issue", params: ["id","path","value?","commit?"] },
+  { name: "storybloq_issue_append", description: "Add a dated finding to an open issue", params: ["id","finding","location?","appendKey?","createdBy?","commit?"] },
   { name: "storybloq_issue_meta_unset", description: "Unset custom passthrough metadata from an issue", params: ["id","path","commit?"] },
   { name: "storybloq_land", description: "As CLI land", params: ["sha","remote?","branch?","repo?","item?","trailerPatterns?","hygienePatterns?","noSecretsScan?"] },
   { name: "storybloq_receipt_add", description: "Append a proof receipt", params: ["target","kind","sha","result","base?","unitRef?","covers?","attestation?","supersedes?","data?","command?","evidence?","repo?","commit?"] },

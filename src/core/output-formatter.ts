@@ -3950,7 +3950,7 @@ export function formatReference(
   lines.push("");
   lines.push("### JSON output envelope");
   lines.push("");
-  lines.push('`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings` and exit 3. `--raw` emits only `data`, keeps error envelopes, drops partial-load warnings; the exit code still signals them. Exceptions: `gc`, `conflicts list/show`, `resolve`, and `team reserve` return `{"ok","data"}`; `team init/setup` return bare objects; `session list/show` have their own shapes; Bus commands use a versioned wire format. These reject `--raw` before execution. `--help` names each command\'s shape. Round-trip description/impact/content via JSON: fences grow through `update --stdin`; updates strip them and warn.');
+  lines.push('`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` emits only `data` and drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes and reject `--raw`; `--help` names each shape. Round-trip text via JSON: `update --stdin` strips render fences and warns.');
   lines.push("");
   lines.push("Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.");
   lines.push("");

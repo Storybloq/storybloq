@@ -86,7 +86,9 @@ import {
   unsetMetadata,
 } from "./metadata.js";
 import { LANDING_APPEND_AUTHORITY } from "../../core/receipts-guard.js";
-import { readAddenda } from "../../core/addenda.js";
+import { ADDENDA_LIMIT, readAddenda } from "../../core/addenda.js";
+import { normalizeLocation } from "../../core/issue-match.js";
+import { createHash } from "node:crypto";
 
 export type { IssueCreateInput };
 
@@ -855,6 +857,87 @@ export function applyResolutionKind(issue: Issue, existing: Issue, kind: IssueRe
     ...issue,
     resolutionKind: { kind, closedOn: issue.resolvedDate, resolutionDigest: resolutionDigest(issue.resolution) },
   } as Issue;
+}
+
+/** ISS-1509: the request an append carries. */
+export interface IssueAppendInput {
+  readonly finding: string;
+  readonly location?: readonly string[];
+  readonly appendKey?: string;
+  readonly createdBy?: string;
+}
+
+export const APPEND_FINDING_CHARS = 4000;
+export const APPEND_LOCATIONS = 20;
+
+/**
+ * ISS-1509: append a dated finding to an existing issue. Order inside the
+ * one lock: resolve, board safety, replay, status, limits, write. Replay
+ * comes first, so an identical retry succeeds whatever the status or count;
+ * replay protection covers only entries the issue still holds, so an
+ * explicit conflict resolution that discards an entry also discards it.
+ */
+export async function handleIssueAppend(id: string, input: IssueAppendInput, format: string, root: string): Promise<CommandResult> {
+  const finding = input.finding;
+  if (finding.trim().length === 0) throw new CliValidationError("invalid_input", "The finding is empty.");
+  const locations = [...new Set((input.location ?? []).map(normalizeLocation).filter((l) => l.length > 0))].sort();
+  let result: { issue: Issue; key: string; replayed: boolean } | undefined;
+  await withProjectLock(root, { strict: true }, async ({ state }) => {
+    let resolvedId: string;
+    try {
+      resolvedId = resolveAndNormalizeIssueRef(state, id);
+    } catch (err) {
+      rethrowIssueResolutionError(err, `Issue ${id} not found`);
+    }
+    const existing = state.issueByID(resolvedId);
+    if (!existing) throw new CliValidationError("not_found", `Issue ${id} not found`);
+    const shown = displayIdOf(existing);
+    // A record with unresolved conflicts never reaches here: the strict lock refuses the board.
+    const view = readAddenda(existing);
+    if (view.container === "malformed") {
+      throw new CliValidationError("invalid_input", `Issue ${shown}: addenda is not an array; repair it with "storybloq issue meta unset ${shown} addenda" first`);
+    }
+    const fingerprint = createHash("sha256").update(JSON.stringify([existing.id, finding, locations, input.createdBy ?? null])).digest("hex");
+    const key = input.appendKey ?? fingerprint.slice(0, 16);
+    const prior = view.entries.find((e) => e.id === key);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) {
+        throw new CliValidationError("conflict", `Append key ${key} was used for a different request on ${shown}; nothing written`);
+      }
+      result = { issue: existing, key, replayed: true };
+      return;
+    }
+    if (existing.status === "resolved") {
+      throw new CliValidationError("conflict",
+        `Issue ${shown} is resolved; nothing written. Reopen it ("storybloq issue update ${shown} --status open") or file a new issue ("storybloq issue create --title <title> --severity <severity> --impact <finding>"; append has no title or severity).`);
+    }
+    if (finding.length > APPEND_FINDING_CHARS) throw new CliValidationError("invalid_input", `The finding is ${finding.length} characters; the limit is ${APPEND_FINDING_CHARS}.`);
+    if (locations.length > APPEND_LOCATIONS) throw new CliValidationError("invalid_input", `${locations.length} locations; the limit is ${APPEND_LOCATIONS}.`);
+    if (view.total >= ADDENDA_LIMIT) {
+      throw new CliValidationError("invalid_input", `Issue ${shown} holds ${view.total} addenda, the limit is ${ADDENDA_LIMIT}; file a new issue instead.`);
+    }
+    const entry = {
+      id: key, fingerprint, date: todayISO(), text: finding,
+      ...(locations.length > 0 ? { location: locations } : {}),
+      ...(input.createdBy !== undefined ? { createdBy: input.createdBy } : {}),
+    };
+    const held = new Set(existing.location.map(normalizeLocation));
+    const added = locations.filter((l) => !held.has(l));
+    const stored = (existing as { addenda?: unknown }).addenda;
+    const issue = {
+      ...existing,
+      addenda: [...(Array.isArray(stored) ? stored : []), entry],
+      ...(added.length > 0 ? { location: [...existing.location, ...added] } : {}),
+    } as Issue;
+    validatePostWriteIssueState(issue, state, false);
+    await writeIssueUnlocked(issue, root);
+    result = { issue, key, replayed: false };
+  });
+  if (!result) throw new Error("Issue not appended");
+  if (format === "json") {
+    return { output: JSON.stringify(successEnvelope({ ...issueJsonBody(result.issue), appended: { id: result.key, replayed: result.replayed } }), null, 2) };
+  }
+  return { output: `${result.replayed ? "Already appended" : "Appended"} ${result.key} to issue ${displayIdOf(result.issue)}` };
 }
 
 export async function handleIssueMetaSet(

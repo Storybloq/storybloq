@@ -143,6 +143,7 @@ import {
   handleIssueMetaGet,
   handleIssueMetaSet,
   handleIssueMetaUnset,
+  handleIssueAppend,
 } from "../cli/commands/issue.js";
 import { handleRecap } from "../cli/commands/recap.js";
 import {
@@ -1317,6 +1318,19 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleIssueMetaSet(args.id, args.path, args.value, format, root),
+  ));
+
+  registerWriteTool(server, "storybloq_issue_append", {
+    description: "Append a dated finding to an existing open issue. Same appendKey and request: no-op success; same key, other request: conflict.",
+    inputSchema: {
+      id: IssueRefSchema.describe("Issue ID (e.g. ISS-001, i-[canonical])"),
+      finding: z.string().describe("At most 4,000 characters"),
+      location: z.array(z.string()).optional().describe("At most 20"),
+      appendKey: z.string().optional(),
+      createdBy: z.string().optional(),
+    },
+  }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
+    handleIssueAppend(args.id, { finding: args.finding, location: args.location, appendKey: args.appendKey, createdBy: args.createdBy }, format, root),
   ));
 
   registerWriteTool(server, "storybloq_issue_meta_unset", {

@@ -34,6 +34,7 @@
     "storybloq_handover_latest",
     "storybloq_handover_list",
     "storybloq_health",
+    "storybloq_issue_append",
     "storybloq_issue_create",
     "storybloq_issue_get",
     "storybloq_issue_list",

@@ -117,6 +117,7 @@ import {
   handleIssueMetaGet,
   handleIssueMetaSet,
   handleIssueMetaUnset,
+  handleIssueAppend,
   handleIssueDelete,
 } from "./commands/issue.js";
 import {
@@ -468,12 +469,13 @@ export function registerConflictsCommand(yargs: Argv): Argv {
               .option("addenda-union", { type: "boolean", describe: "Print only the union JSON of an issue's addenda conflict (for resolve --value-file)" }), 'an {"ok", "data"} object (or {"ok", "error"} on failure)'),
           async (argv) => {
             const root = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
-            if (!root) { writeOutput(noProjectFoundOutput(argv.format, "ok"), outputFormatOf(argv.format)); process.exitCode = ExitCode.USER_ERROR; return; }
-            // ISS-1509: the union export answers before any ordinary response;
-            // a failure leaves stdout empty, so a pipe into resolve writes nothing.
+            // ISS-1509: the union export answers before any ordinary response,
+            // a missing project included; a failure leaves stdout empty, so a
+            // pipe into resolve writes nothing.
             if (argv["addenda-union"] === true) {
               try {
                 if (argv.format === "json") throw new Error("--addenda-union prints the union JSON itself; it takes no --format json.");
+                if (!root) throw new Error("No .story/ project found.");
                 const { handleAddendaUnionExport } = await import("./commands/conflicts.js");
                 process.stdout.write((await handleAddendaUnionExport(argv.id as string, root)) + "\n");
               } catch (err) {
@@ -482,6 +484,7 @@ export function registerConflictsCommand(yargs: Argv): Argv {
               }
               return;
             }
+            if (!root) { writeOutput(noProjectFoundOutput(argv.format, "ok"), outputFormatOf(argv.format)); process.exitCode = ExitCode.USER_ERROR; return; }
             const { handleConflictsShow } = await import("./commands/conflicts.js");
             const result = await handleConflictsShow(argv.id as string, root, (argv.format as "md" | "json") ?? "md");
             writeOutput(result.output, outputFormatOf(argv.format));
@@ -2639,6 +2642,48 @@ export function registerIssueCommand(yargs: Argv): Argv {
               const message =
                 err instanceof Error ? err.message : String(err);
               writeOutput(formatError("io_error", message, format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+            }
+          },
+        )
+        .command(
+          "append <id>",
+          "Append a dated finding to an existing issue (ISS-1509)",
+          (y: Argv) => addCommitOption(addFormatOption(y
+            .positional("id", { type: "string", demandOption: true, describe: "Issue ID (e.g. ISS-001)" })
+            .option("finding", { type: "string", describe: "The finding (at most 4,000 characters)" })
+            .option("stdin", { type: "boolean", describe: "Read the finding from stdin" })
+            .option("location", { type: "string", array: true, describe: "File locations (at most 20)" })
+            .option("key", { type: "string", describe: "Append key: a retry with the same key and request is a no-op" })
+            .option("created-by", { type: "string", describe: "Who appends" }))),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            const root = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
+            if (!root) {
+              writeOutput(formatError("not_found", "No .story/ project found.", format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+              return;
+            }
+            try {
+              if ((argv.finding === undefined) === (argv.stdin !== true)) {
+                throw new CliValidationError("invalid_input", "Give exactly one of --finding or --stdin.");
+              }
+              const finding = argv.stdin === true ? await readStdinContent() : (argv.finding as string);
+              const result = await runBoardWrite(argv, format, async () => handleIssueAppend(parseIssueId(argv.id as string), {
+                finding,
+                location: argv.location as string[] | undefined,
+                appendKey: argv.key as string | undefined,
+                createdBy: argv["created-by"] as string | undefined,
+              }, format, root));
+              writeOutput(result.output, format);
+              process.exitCode = result.exitCode ?? ExitCode.OK;
+            } catch (err: unknown) {
+              if (err instanceof CliValidationError) {
+                writeOutput(formatError(err.code, err.message, format), format);
+                process.exitCode = ExitCode.USER_ERROR;
+                return;
+              }
+              writeOutput(formatError("io_error", err instanceof Error ? err.message : String(err), format), format);
               process.exitCode = ExitCode.USER_ERROR;
             }
           },

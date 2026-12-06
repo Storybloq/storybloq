@@ -219,7 +219,7 @@ describe("C14 opted-in half: the skill's read pair through the MCP tool, zero sl
 });
 
 describe("C7: budgets and the shipped variant", () => {
-  it("tools/list is no larger than main's 90,522 bytes, and both handover tools take clientTaskId", async () => {
+  it("both handover tools take clientTaskId (tools/list size is held by the tool-contract-cues ceiling)", async () => {
     const server = new McpServer({ name: "storybloq", version: "0.0.0" });
     registerAllTools(server, env.base);
     const client = new Client({ name: "measure", version: "0.0.0" });
@@ -227,7 +227,6 @@ describe("C7: budgets and the shipped variant", () => {
     await Promise.all([server.connect(b), client.connect(a)]);
     const { tools } = await client.listTools();
     await client.close();
-    expect(Buffer.byteLength(JSON.stringify(tools))).toBeLessThanOrEqual(90_522);
     for (const name of ["storybloq_handover_latest", "storybloq_handover_create"]) {
       const props = (tools.find((t) => t.name === name)!.inputSchema as { properties: Record<string, unknown> }).properties;
       expect(props.clientTaskId, name).toEqual({ type: "string" });

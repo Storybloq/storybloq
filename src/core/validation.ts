@@ -16,6 +16,7 @@ import { RESERVED_RESPONSE_KEYS, dispositionEvidenceView, dispositionRefForm, ef
 import { hasOwnerCheckpoint, parseEvidenceMode } from "./owner-checkpoint.js";
 import { RULING_CANONICAL_ID_REGEX } from "../models/types.js";
 import { buildLineageGraph, type LineageScan, type ScannedFile } from "./handover-lineage.js";
+import { ADDENDA_LIMIT, AddendumSchema, readAddenda } from "./addenda.js";
 
 const DEFAULT_EARMARK_STALE_THRESHOLD_HOURS = 48;
 
@@ -176,6 +177,28 @@ export function validateProject(
         message: `${displayIdOf(item)}: unrecognised ${field} ${JSON.stringify(item[field])} (one of ${allowed.join(", ")}); it reads as ${field === "priority" ? "p2" : "none"}. Run storybloq repair to unset it.`,
         entity: item.id,
       });
+    }
+  }
+
+  // ISS-1509: addenda load whatever their shape; validate names each problem.
+  for (const issue of state.issues as unknown as Array<Record<string, unknown> & { id: string }>) {
+    const view = readAddenda(issue);
+    const raw = issue.addenda;
+    if (view.container === "malformed") {
+      const shape = raw === null ? "null" : typeof raw;
+      findings.push({ level: "warning", code: "malformed_addenda", entity: issue.id,
+        message: `${displayIdOf(issue)}: addenda is ${shape}, not an array; it is ignored. Run storybloq issue meta unset ${displayIdOf(issue)} addenda to remove it.` });
+      continue;
+    }
+    for (const index of view.malformed) {
+      const r = AddendumSchema.safeParse((raw as unknown[])[index]);
+      const member = r.success ? "" : (r.error.issues[0]?.path.join(".") || "the element");
+      findings.push({ level: "warning", code: "malformed_addendum", entity: issue.id,
+        message: `${displayIdOf(issue)}: addenda[${index}] is not a valid entry (${member || "the element"}); it is kept and skipped.` });
+    }
+    if (view.total > ADDENDA_LIMIT) {
+      findings.push({ level: "warning", code: "addenda_over_limit", entity: issue.id,
+        message: `${displayIdOf(issue)}: ${view.total} addenda, over the limit of ${ADDENDA_LIMIT}; further appends refuse.` });
     }
   }
 

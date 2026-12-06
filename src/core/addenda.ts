@@ -10,6 +10,8 @@ import { canonicalJson } from "./canonical-json.js";
 
 /** The newest entries the matcher reads per issue. */
 export const ADDENDA_WINDOW = 10;
+/** The entries an issue may hold; an append past it refuses, validate warns. */
+export const ADDENDA_LIMIT = 50;
 /** The characters of an entry's text the matcher reads. */
 export const ADDENDUM_TEXT_CHARS = 1000;
 
@@ -67,10 +69,14 @@ export function readAddenda(issue: unknown, parsed?: { addendaParsed?: number })
  * the window unchanged.
  */
 export function addendaWindow(entries: readonly Addendum[]): Addendum[] {
+  return addendaNewestFirst(entries).slice(0, ADDENDA_WINDOW);
+}
+
+/** Every entry in the window's order: date, id, then canonical content, all descending. */
+export function addendaNewestFirst(entries: readonly Addendum[]): Addendum[] {
   const desc = (a: string, b: string) => (a === b ? 0 : a < b ? 1 : -1);
   return entries
     .map((e) => ({ e, c: canonicalJson(e) }))
     .sort((a, b) => desc(a.e.date, b.e.date) || desc(a.e.id, b.e.id) || desc(a.c, b.c))
-    .slice(0, ADDENDA_WINDOW)
     .map((x) => x.e);
 }

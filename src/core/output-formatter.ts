@@ -1644,6 +1644,7 @@ export function formatIssue(
     lines.push(`Related: ${display}`);
   }
   lines.push("", "## Impact", "", fencedBlock(issue.impact));
+  lines.push(...formatAddendaSection(issue));
   if (issue.resolution) {
     lines.push("", "## Resolution", "", fencedBlock(issue.resolution));
   }
@@ -3244,6 +3245,7 @@ export function formatHandoverContinue(result: ContinueResult, format: OutputFor
 // --- Snapshot / Recap / Export ---
 
 import type { RecapResult, SnapshotDiff } from "./snapshot.js";
+import { addendaNewestFirst, readAddenda } from "./addenda.js";
 
 export function formatSnapshotResult(
   result: { filename: string; retained: number; pruned: number },
@@ -3594,7 +3596,7 @@ function formatPhaseExport(
     lines.push("");
     lines.push("## Open Issues");
     for (const i of relatedIssues) {
-      lines.push(`- ${displayIdOf(i)} [${i.severity}]: ${escapeMarkdownDocument(i.title)}${exportDispositionTag(i)}`);
+      lines.push(`- ${displayIdOf(i)} [${i.severity}]: ${escapeMarkdownDocument(i.title)}${exportDispositionTag(i)}${exportAddendaTag(i)}`);
     }
   }
 
@@ -3628,6 +3630,38 @@ const EXPORT_ISSUE_KEYS = [
  * row whose record uses a reserved name is the collision body itself, the
  * untouched loaded record under `stored` beside `effective`.
  */
+/**
+ * ISS-1509: an issue's addenda in Markdown, oldest first, after the impact.
+ * Malformed elements are counted, never shown; a malformed container is named.
+ */
+function formatAddendaSection(issue: Issue): string[] {
+  const view = readAddenda(issue);
+  if (view.container === "absent" || (view.container === "array" && view.total === 0)) return [];
+  const out = ["", "## Addenda", ""];
+  if (view.container === "malformed") {
+    out.push("The stored addenda value is not an array and is ignored (see storybloq validate).");
+    return out;
+  }
+  for (const e of addendaNewestFirst(view.entries).reverse()) {
+    const where = e.location && e.location.length > 0 ? ` (${e.location.map(escapeMarkdownInline).join(", ")})` : "";
+    out.push(`### ${e.date} ${escapeMarkdownInline(e.id)}${where}`, "", fencedBlock(e.text), "");
+  }
+  if (view.malformed.length > 0) {
+    out.push(`${view.malformed.length} malformed ${view.malformed.length === 1 ? "entry" : "entries"} skipped (see storybloq validate).`);
+  }
+  while (out[out.length - 1] === "") out.pop();
+  return out;
+}
+
+/** ISS-1509: an exported issue line names how many findings were appended, and how many are malformed. */
+function exportAddendaTag(issue: Issue): string {
+  const view = readAddenda(issue);
+  if (view.container === "malformed") return " (addenda: malformed)";
+  if (view.total === 0) return "";
+  const bad = view.malformed.length > 0 ? `, ${view.malformed.length} malformed` : "";
+  return ` (+${view.entries.length} ${view.entries.length === 1 ? "addendum" : "addenda"}${bad})`;
+}
+
 function exportIssueRow(issue: Issue): Record<string, unknown> {
   const body = issueJsonBody(issue);
   if (Object.prototype.hasOwnProperty.call(body, "stored")) return body;
@@ -3744,7 +3778,7 @@ function formatFullExport(
     for (const i of state.activeIssues) {
       const kind = effectiveResolutionKind(i);
       const resolved = i.status === "resolved" ? ` ✓${kind ? ` (${kind})` : ""}` : "";
-      lines.push(`- ${displayIdOf(i)} [${i.severity}]: ${escapeMarkdownDocument(i.title)}${resolved}${exportDispositionTag(i)}`);
+      lines.push(`- ${displayIdOf(i)} [${i.severity}]: ${escapeMarkdownDocument(i.title)}${resolved}${exportDispositionTag(i)}${exportAddendaTag(i)}`);
     }
   }
 

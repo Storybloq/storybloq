@@ -86,6 +86,7 @@ import {
   unsetMetadata,
 } from "./metadata.js";
 import { LANDING_APPEND_AUTHORITY } from "../../core/receipts-guard.js";
+import { readAddenda } from "../../core/addenda.js";
 
 export type { IssueCreateInput };
 
@@ -140,6 +141,9 @@ const ISSUE_CORE_METADATA_KEYS = new Set([
   "receipts",
   "landings",
   "receiptResolutions",
+  // ISS-1509: addenda change only through issue append. The one exception,
+  // in handleIssueMetaUnset, removes a malformed container.
+  "addenda",
 ]);
 
 function rethrowIssueResolutionError(err: unknown, fallbackMsg: string): never {
@@ -910,11 +914,12 @@ export async function handleIssueMetaUnset(
     if (!existing) {
       throw new CliValidationError("not_found", `Issue ${id} not found`);
     }
-    const issue = unsetMetadata(
-      existing as Record<string, unknown>,
-      path,
-      ISSUE_CORE_METADATA_KEYS,
-    ) as Issue;
+    // ISS-1509 repair: a malformed addenda container (not an array) can be
+    // removed; a valid array never can.
+    const repair = path === "addenda" && readAddenda(existing).container === "malformed";
+    const issue = (repair
+      ? (({ addenda: _removed, ...rest }) => rest)(existing as Record<string, unknown>)
+      : unsetMetadata(existing as Record<string, unknown>, path, ISSUE_CORE_METADATA_KEYS)) as Issue;
     validatePostWriteIssueState(issue, state, false);
     await writeIssueUnlocked(issue, root);
     updatedIssue = issue;

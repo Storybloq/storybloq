@@ -136,6 +136,10 @@ export const IssueSchema = z
     // C-v4.1 3.3: proof receipts, read raw by src/core/receipts.ts. Any value
     // loads, so a malformed array never blocks the record.
     receipts: z.unknown().optional(),
+    // ISS-1509: findings appended to the issue. Any value loads, so a
+    // malformed container never excludes the issue; readers go through
+    // readAddenda (src/core/addenda.ts).
+    addenda: z.unknown().optional(),
     // T-475: pick-exclusion state, distinct from assignedTo (legacy free-text
     // attribution). Issues carry no claimedBySession/claim field at all (no
     // per-session acquisition state exists to match an `assigned` earmark's

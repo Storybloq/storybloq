@@ -1,0 +1,137 @@
+{
+  "_label": "Captured 2026-12-06 by running the published @storybloq/storybloq 1.16.0 package: node dist/cli.js merge-driver base.json ours.json theirs.json .story/issues/ISS-001.json (exit 1, conflicts recorded). 'output' is the ours file it wrote, reduced to _conflicts and addenda.",
+  "base": {
+    "id": "ISS-001",
+    "title": "Cache bug",
+    "status": "open",
+    "severity": "high",
+    "components": [
+      "core"
+    ],
+    "impact": "broken",
+    "resolution": null,
+    "location": [],
+    "discoveredDate": "2026-12-01",
+    "resolvedDate": null,
+    "relatedTickets": [],
+    "addenda": [
+      {
+        "id": "k0",
+        "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "date": "2026-11-30",
+        "text": "base finding"
+      }
+    ]
+  },
+  "ours": {
+    "id": "ISS-001",
+    "title": "Cache bug",
+    "status": "open",
+    "severity": "high",
+    "components": [
+      "core"
+    ],
+    "impact": "broken",
+    "resolution": null,
+    "location": [],
+    "discoveredDate": "2026-12-01",
+    "resolvedDate": null,
+    "relatedTickets": [],
+    "addenda": [
+      {
+        "id": "k0",
+        "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "date": "2026-11-30",
+        "text": "base finding"
+      },
+      {
+        "id": "k1",
+        "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "date": "2026-12-01",
+        "text": "ours finding"
+      }
+    ]
+  },
+  "theirs": {
+    "id": "ISS-001",
+    "title": "Cache bug",
+    "status": "open",
+    "severity": "high",
+    "components": [
+      "core"
+    ],
+    "impact": "broken",
+    "resolution": null,
+    "location": [],
+    "discoveredDate": "2026-12-01",
+    "resolvedDate": null,
+    "relatedTickets": [],
+    "addenda": [
+      {
+        "id": "k0",
+        "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "date": "2026-11-30",
+        "text": "base finding"
+      },
+      {
+        "id": "k2",
+        "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "date": "2026-12-02",
+        "text": "theirs finding"
+      }
+    ]
+  },
+  "output": {
+    "_conflicts": [
+      {
+        "fieldPath": "/addenda",
+        "field": "addenda",
+        "kind": "field",
+        "base": [
+          {
+            "id": "k0",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "date": "2026-11-30",
+            "text": "base finding"
+          }
+        ],
+        "ours": [
+          {
+            "id": "k0",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "date": "2026-11-30",
+            "text": "base finding"
+          },
+          {
+            "id": "k1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "date": "2026-12-01",
+            "text": "ours finding"
+          }
+        ],
+        "theirs": [
+          {
+            "id": "k0",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "date": "2026-11-30",
+            "text": "base finding"
+          },
+          {
+            "id": "k2",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "date": "2026-12-02",
+            "text": "theirs finding"
+          }
+        ]
+      }
+    ],
+    "addenda": [
+      {
+        "id": "k0",
+        "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "date": "2026-11-30",
+        "text": "base finding"
+      }
+    ]
+  }
+}

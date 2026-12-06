@@ -4,9 +4,9 @@
 
 ### JSON output envelope
 
-`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` unwraps success `data`, preserves errors, drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes; all of these reject `--raw`. `--help` names each shape. Round-trip text via JSON: `update --stdin` strips render fences and warns.
+`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` unwraps success `data`, preserves errors, drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes; all of these reject `--raw`. `--help` names each shape. Round-trip via JSON: `update --stdin` strips render fences and warns.
 
-Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.
+Positionals follow the command; ? marks optional flags. `--help` gives types and choices, `reference --format json` full usage.
 
 - **init** (--name?, --force?, --type?, --language?, --node?, --format?) - Initialize a new .story/ project
 - **status** (--format?, --client-task-id?, --compact?) - Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to enabled, daemonState, deliveryMode, pendingMessages, unacknowledgedCritical, nextActions.
@@ -206,7 +206,7 @@ Positionals follow the command; ? marks optional flags. `<command> --help` gives
 
 ## MCP Tools
 
-The base tools below are registered in full mode (in a .story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.
+Base tools below register in full mode (a .story/ project); storybloq_bus_* always register there and with the Bus off or uninitialized return setup guidance (`storybloq bus setup`, no MCP restart). Former names still work: storybloq_<family>_<action> for capability, term, ruling, checkpoint, earmark.
 
 ? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.
 

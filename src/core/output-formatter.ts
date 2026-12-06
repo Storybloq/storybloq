@@ -3950,9 +3950,9 @@ export function formatReference(
   lines.push("");
   lines.push("### JSON output envelope");
   lines.push("");
-  lines.push('`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` unwraps success `data`, preserves errors, drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes; all of these reject `--raw`. `--help` names each shape. Round-trip text via JSON: `update --stdin` strips render fences and warns.');
+  lines.push('`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` unwraps success `data`, preserves errors, drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes; all of these reject `--raw`. `--help` names each shape. Round-trip via JSON: `update --stdin` strips render fences and warns.');
   lines.push("");
-  lines.push("Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.");
+  lines.push("Positionals follow the command; ? marks optional flags. `--help` gives types and choices, `reference --format json` full usage.");
   lines.push("");
   for (const cmd of commands) {
     // A usage with alternatives ("storybloq x <a> | storybloq x --b") renders each form with its own flags.
@@ -3972,7 +3972,7 @@ export function formatReference(
 
   lines.push("## MCP Tools");
   lines.push("");
-  lines.push("The base tools below are registered in full mode (in a .story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.");
+  lines.push("Base tools below register in full mode (a .story/ project); storybloq_bus_* always register there and with the Bus off or uninitialized return setup guidance (`storybloq bus setup`, no MCP restart). Former names still work: storybloq_<family>_<action> for capability, term, ruling, checkpoint, earmark.");
   lines.push("");
   lines.push("? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.");
   lines.push("");

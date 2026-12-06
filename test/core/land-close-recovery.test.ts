@@ -256,6 +256,30 @@ describe("the local branch and the push's own outcome (T-576 2d fixup)", () => {
   });
 });
 
+describe("a hold before the push claims nothing about the remote (T-576 2d fixup Z1)", () => {
+  it("O8: C published by another process after it is built, then a final-gate refusal: the text says only that this close did not attempt the push", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    const config = join(fx.board, ".story", "config.json");
+    const run = await runLand(fx, {
+      sha: `${fx.T}..${c1}`, item: fx.ticket.display,
+      close: { hooks: { afterBuild: (c) => {
+        g(fx.repo, "push", "-q", fx.origin, `${c}:refs/heads/main`);
+        const cfg = JSON.parse(readFileSync(config, "utf-8")) as Record<string, unknown>;
+        writeFileSync(config, `${JSON.stringify({ ...cfg, recipeOverrides: { ...(cfg.recipeOverrides as object), maxTicketsPerSession: 7 } }, null, 2)}\n`);
+      } } },
+    });
+    const closing = run.result.closingCommit!;
+    expect(run.result.held?.step).toBe("close");
+    expect(run.result.held?.reason).toBe("the board's config changed since the close decided; retry");
+    expect(pushes(run.calls)).toHaveLength(0);
+    expect(remoteTip(fx)).toBe(closing);
+    const text = run.result.recovery!;
+    expect(text).toBe(`The closing commit ${closing} was built, but this close stopped before attempting its push. Your local files and branches are unchanged.`);
+    expect(text).not.toMatch(/references|not pushed/);
+  });
+});
+
 describe("quoting (T-576 2d fixup, the pen's shellWord criteria)", () => {
   it("S1: a single quote, a leading dash and a newline survive the shell as one word each", () => {
     for (const w of ["it's", "-x", "a\nb", "with space", "'", "plain-word_1.2"]) {
@@ -319,6 +343,6 @@ describe("destinations and the branch (T-576 O2, O3, O5)", () => {
     expect(run.result.held?.reason).toBe("the checked-out branch changed to elsewhere during the close");
     expect(pushes(run.calls)).toHaveLength(0);
     expect(remoteTip(fx)).toBe(fx.T);
-    expect(run.result.recovery).toBe(`The closing commit ${run.result.closingCommit} was built but not pushed; no branch references it. Your local files and branches are unchanged.`);
+    expect(run.result.recovery).toBe(`The closing commit ${run.result.closingCommit} was built, but this close stopped before attempting its push. Your local files and branches are unchanged.`);
   });
 });

@@ -1055,7 +1055,7 @@ export function closeRecoveryText(r: {
       `Anything else: this checkout cannot tell (for example it lacks ${c}); the outcome is still unknown.`,
     ].join("\n");
   }
-  return `The closing commit ${c} was built but not pushed; no branch references it. Your local files and branches are unchanged.`;
+  return `The closing commit ${c} was built, but this close stopped before attempting its push. Your local files and branches are unchanged.`;
 }
 
 /** The exit code for a result: 0 landed, 1 held, 3 landed with a failed receipt. */

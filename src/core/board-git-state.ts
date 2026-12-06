@@ -72,6 +72,7 @@ export const BOARD_GIT_TEXT = {
 export const COMMIT_VERBS: Readonly<Record<string, string>> = {
   create: "created",
   update: "updated",
+  append: "appended",
   add: "added",
   set: "set",
   unset: "unset",

@@ -2649,11 +2649,10 @@ export function registerIssueCommand(yargs: Argv): Argv {
         .command(
           "append <id>",
           "Append a dated finding to an existing issue (ISS-1509)",
-          (y: Argv) => addCommitOption(addFormatOption(y
+          (y: Argv) => addCommitOption(addFormatOption(arrayOption(y
             .positional("id", { type: "string", demandOption: true, describe: "Issue ID (e.g. ISS-001)" })
             .option("finding", { type: "string", describe: "The finding (at most 4,000 characters)" })
-            .option("stdin", { type: "boolean", describe: "Read the finding from stdin" })
-            .option("location", { type: "string", array: true, describe: "File locations (at most 20)" })
+            .option("stdin", { type: "boolean", describe: "Read the finding from stdin" }), "location", { ...LITERAL_DROP_BLANK, describe: "File locations (at most 20)" })
             .option("key", { type: "string", describe: "Append key: a retry with the same key and request is a no-op" })
             .option("created-by", { type: "string", describe: "Who appends" }))),
           async (argv) => {

@@ -206,7 +206,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 
 ## MCP Tools
 
-Base tools below register in full mode (a .story/ project); storybloq_bus_* always register there and with the Bus off or uninitialized return setup guidance (`storybloq bus setup`, no MCP restart). Former names still work: storybloq_<family>_<action> for capability, term, ruling, checkpoint, earmark.
+Base tools below register in full mode (a .story/ project); storybloq_bus_* always register there and with the Bus off or uninitialized return setup guidance (`storybloq bus setup`, no MCP restart). Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.
 
 ? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.
 

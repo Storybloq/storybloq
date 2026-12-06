@@ -80,6 +80,9 @@ export const COMMIT_VERBS: Readonly<Record<string, string>> = {
   propose: "proposed",
   supersede: "superseded",
   withdraw: "withdrawn",
+  // T-567: the two ending verbs.
+  complete: "completed",
+  expire: "expired",
   reserve: "reserved",
   assign: "assigned",
   release: "released",

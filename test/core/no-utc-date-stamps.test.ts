@@ -22,6 +22,7 @@ const EXCEPTIONS: ReadonlyArray<{ file: string; line: string; reason: string }> 
   { file: "core/handover-selection.ts", line: "const d = name.slice(0, 10);", reason: "compares handover filename prefixes" },
   { file: "cli/commands/review-stats.ts", line: "for (const f of scan.failures.slice(0, 10)) {", reason: "array window" },
   { file: "autonomous/lens-harness/context-packager.ts", line: "return sigs.slice(0, 10); // Cap at 10 signatures", reason: "array cap" },
+  { file: "core/ruling-lifecycle.ts", line: "return now.toISOString().slice(0, 10);", reason: "T-567 operation date: one UTC day by plan ruling Q3, the clock expiresOn is judged on" },
 ];
 
 function walk(dir: string, out: string[] = []): string[] {

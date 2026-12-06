@@ -228,3 +228,14 @@ export function excludedCounts(state: ExcludedSource): { tickets: number; issues
   const issues = state.excludedIssues?.length ?? 0;
   return tickets + issues > 0 ? { tickets, issues } : undefined;
 }
+
+/**
+ * ISS-1430 commit 6: the strict-mode refusal. A ticket or issue file the
+ * load excluded is described by the sanitised formatter, named once, with
+ * the guidance; any other integrity warning keeps today's form.
+ */
+export function strictCorruptMessage(warning: { file: string; message: string }, state: ExcludedSource): string {
+  const record = [...(state.excludedTickets ?? []), ...(state.excludedIssues ?? [])].find((r) => r.file === warning.file);
+  if (record) return `Strict mode: ${describeExcluded(record)}; run storybloq validate`;
+  return `Strict mode: ${warning.file}: ${warning.message}`;
+}

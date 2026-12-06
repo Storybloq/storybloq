@@ -11,7 +11,7 @@ import {
   open,
   mkdir,
 } from "node:fs/promises";
-import { describeExcluded, errnoOf, fileIdentityOf, identityOf, schemaDetail, type ExcludedKind, type ExcludedRecord } from "./record-diagnostics.js";
+import { describeExcluded, errnoOf, fileIdentityOf, identityOf, schemaDetail, strictCorruptMessage, type ExcludedKind, type ExcludedRecord } from "./record-diagnostics.js";
 import { randomUUID } from "node:crypto";
 import { assertBoardIdWriteAllowed, type BOARD_ID_AUTHORITY } from "./board-id.js";
 import { existsSync, lstatSync, readFileSync, realpathSync, constants as fsConstants } from "node:fs";
@@ -327,7 +327,7 @@ export async function loadProject(
     if (integrityWarning) {
       throw new ProjectLoaderError(
         "project_corrupt",
-        `Strict mode: ${integrityWarning.file}: ${integrityWarning.message}`,
+        strictCorruptMessage(integrityWarning, { excludedTickets, excludedIssues }),
       );
     }
   }
@@ -1586,7 +1586,7 @@ async function withProjectLockInternal(
       if (integrityWarning) {
         throw new ProjectLoaderError(
           "project_corrupt",
-          `Strict mode: ${integrityWarning.file}: ${integrityWarning.message}`,
+          strictCorruptMessage(integrityWarning, result.state),
         );
       }
     }

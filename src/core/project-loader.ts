@@ -11,6 +11,7 @@ import {
   open,
   mkdir,
 } from "node:fs/promises";
+import { describeExcluded, errnoOf, fileIdentityOf, identityOf, schemaDetail, type ExcludedKind, type ExcludedRecord } from "./record-diagnostics.js";
 import { randomUUID } from "node:crypto";
 import { assertBoardIdWriteAllowed, type BOARD_ID_AUTHORITY } from "./board-id.js";
 import { existsSync, lstatSync, readFileSync, realpathSync, constants as fsConstants } from "node:fs";
@@ -264,6 +265,8 @@ export async function loadProject(
   const misnamedFiles = new Map<string, readonly string[]>();
   const misnamedUnverified = new Set<string>();
   const omittedTickets: OmittedTicketRecord[] = [];
+  const excludedTickets: ExcludedRecord[] = [];
+  const excludedIssues: ExcludedRecord[] = [];
   const duplicates = new Map<string, string>();
   const tickets = await loadDirectory<Ticket>(
     join(wrapDir, "tickets"),
@@ -272,7 +275,7 @@ export async function loadProject(
     warnings,
     "ticket",
     fileClassifications,
-    { omitted: omittedTickets, misnamed: misnamedFiles, misnamedUnverified, duplicates },
+    { omitted: omittedTickets, excluded: excludedTickets, misnamed: misnamedFiles, misnamedUnverified, duplicates },
   );
 
   // 7. Load issues (best-effort)
@@ -283,7 +286,7 @@ export async function loadProject(
     warnings,
     "issue",
     fileClassifications,
-    { misnamed: misnamedFiles, misnamedUnverified, duplicates },
+    { excluded: excludedIssues, misnamed: misnamedFiles, misnamedUnverified, duplicates },
   );
 
   // 7b. Load notes (best-effort)
@@ -339,6 +342,8 @@ export async function loadProject(
     config,
     handoverFilenames,
     omittedTickets,
+    excludedTickets,
+    excludedIssues,
     duplicates,
   });
 
@@ -2344,13 +2349,15 @@ async function loadProjectUnlocked(absRoot: string): Promise<LoadResult> {
   const misnamedFiles = new Map<string, readonly string[]>();
   const misnamedUnverified = new Set<string>();
   const omittedTickets: OmittedTicketRecord[] = [];
+  const excludedTickets: ExcludedRecord[] = [];
+  const excludedIssues: ExcludedRecord[] = [];
   const duplicates = new Map<string, string>();
-  const tickets = await loadDirectory<Ticket>(join(wrapDir, "tickets"), absRoot, TicketSchema, warnings, "ticket", fileClassifications, { omitted: omittedTickets, misnamed: misnamedFiles, misnamedUnverified, duplicates });
-  const issues = await loadDirectory<Issue>(join(wrapDir, "issues"), absRoot, IssueSchema, warnings, "issue", fileClassifications, { misnamed: misnamedFiles, misnamedUnverified, duplicates });
+  const tickets = await loadDirectory<Ticket>(join(wrapDir, "tickets"), absRoot, TicketSchema, warnings, "ticket", fileClassifications, { omitted: omittedTickets, excluded: excludedTickets, misnamed: misnamedFiles, misnamedUnverified, duplicates });
+  const issues = await loadDirectory<Issue>(join(wrapDir, "issues"), absRoot, IssueSchema, warnings, "issue", fileClassifications, { excluded: excludedIssues, misnamed: misnamedFiles, misnamedUnverified, duplicates });
   const notes = await loadDirectory<Note>(join(wrapDir, "notes"), absRoot, NoteSchema, warnings, "note", fileClassifications, { duplicates });
   const lessons = await loadDirectory<Lesson>(join(wrapDir, "lessons"), absRoot, LessonSchema, warnings, "lesson", fileClassifications, { duplicates });
   const handoverFilenames = await listHandovers(join(wrapDir, "handovers"), absRoot, warnings);
-  const state = new ProjectState({ tickets, issues, notes, lessons, roadmap, config, handoverFilenames, omittedTickets, duplicates });
+  const state = new ProjectState({ tickets, issues, notes, lessons, roadmap, config, handoverFilenames, omittedTickets, excludedTickets, excludedIssues, duplicates });
   return { state, warnings, fileClassifications, misnamedFiles, misnamedUnverified };
 }
 
@@ -2465,7 +2472,7 @@ async function loadDirectory<T>(
   warnings: LoadWarning[],
   entityType: EntityType,
   classifications: Map<string, "legacy" | "team">,
-  extras: { signal?: AbortSignal; files?: string[]; omitted?: OmittedTicketRecord[]; misnamed?: Map<string, readonly string[]>; misnamedUnverified?: Set<string>; duplicates?: Map<string, string> } = {},
+  extras: { signal?: AbortSignal; files?: string[]; omitted?: OmittedTicketRecord[]; excluded?: ExcludedRecord[]; misnamed?: Map<string, readonly string[]>; misnamedUnverified?: Set<string>; duplicates?: Map<string, string> } = {},
 ): Promise<T[]> {
   extras.signal?.throwIfAborted();
   if (!existsSync(dirPath)) return [];
@@ -2485,6 +2492,8 @@ async function loadDirectory<T>(
   entries.sort();
 
   const entityDir = basename(dirPath);
+  // ISS-1430: ticket and issue exclusions are described by the sanitised formatter.
+  const excludedKind: ExcludedKind | null = entityType === "ticket" || entityType === "issue" ? entityType : null;
   const results: T[] = [];
   // ISS-1404: which files claimed each canonical id, in load order. Keyed by
   // `id`, never `displayId`: a display-id collision is reconcile's to fix and
@@ -2506,9 +2515,13 @@ async function loadDirectory<T>(
       const parsed = JSON.parse(raw);
       const result = schema.safeParse(parsed);
       if (!result.success) {
+        const record = excludedKind
+          ? excludedRecord(excludedKind, relPath, "schema", { ...identityOf(excludedKind, parsed), ...schemaDetail(parsed, result.error.issues) })
+          : null;
+        if (record) extras.excluded?.push(record);
         warnings.push({
           file: relPath,
-          message: result.error.issues.map((i) => i.message).join("; "),
+          message: record ? describeExcluded(record) : result.error.issues.map((i) => i.message).join("; "),
           type: "schema_error",
         });
         extras.omitted?.push({ file: relPath, reason: "schema", ...recoverableIdentity(parsed) });
@@ -2554,9 +2567,12 @@ async function loadDirectory<T>(
         else claimants.set(data.id, [relPath]);
       }
     } catch (err) {
+      const errno = stage === "read" ? errnoOf(err) : undefined;
+      const record = excludedKind ? excludedRecord(excludedKind, relPath, stage, errno ? { errno } : {}) : null;
+      if (record) extras.excluded?.push(record);
       warnings.push({
         file: relPath,
-        message: err instanceof Error ? err.message : String(err),
+        message: record ? describeExcluded(record) : err instanceof Error ? err.message : String(err),
         type: "parse_error",
       });
       extras.omitted?.push({ file: relPath, reason: stage, parentage: "unknown" });
@@ -2580,6 +2596,17 @@ async function loadDirectory<T>(
   if (extras.misnamed) for (const [id, files] of misnamedOnly(claimants)) extras.misnamed.set(`${entityDir}/${id}`, files);
 
   return results;
+}
+
+/** ISS-1430: one bounded exclusion record; `fileIdentity` comes from the filename for every reason. */
+function excludedRecord(
+  kind: ExcludedKind,
+  file: string,
+  reason: ExcludedRecord["reason"],
+  detail: Omit<Partial<ExcludedRecord>, "kind" | "file" | "reason">,
+): ExcludedRecord {
+  const fileIdentity = fileIdentityOf(kind, file);
+  return { kind, file, reason, ...(fileIdentity ? { fileIdentity } : {}), ...detail };
 }
 
 /** The id and parentTicket a refused record exposes as strings, if any, and its parentage (B1). */

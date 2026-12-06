@@ -5,6 +5,7 @@ import type { Lesson } from "../models/lesson.js";
 import type { Roadmap } from "../models/roadmap.js";
 import type { Config } from "../models/config.js";
 import type { OmittedTicketRecord } from "./project-loader.js";
+import type { ExcludedRecord } from "./record-diagnostics.js";
 import type { IssueSeverity } from "../models/types.js";
 import { resolveRef, buildPrevDisplayIndex, type ResolveResult } from "./resolver.js";
 import { compareByRank } from "./fractional-index.js";
@@ -62,6 +63,9 @@ export class ProjectState {
   private readonly duplicates: ReadonlyMap<string, string>;
   /** T-486 U2-4 (B1): ticket files the loader could not accept; each holds the releases it could affect. */
   readonly omittedTickets: readonly OmittedTicketRecord[];
+  /** ISS-1430: ticket and issue files the loader excluded, bounded and sanitised. */
+  readonly excludedTickets: readonly ExcludedRecord[];
+  readonly excludedIssues: readonly ExcludedRecord[];
 
   // --- Active (lifecycle-filtered) ---
   readonly activeTickets: readonly Ticket[];
@@ -150,11 +154,15 @@ export class ProjectState {
     handoverFilenames: string[];
     /** T-486 U2-4 (B1): ticket files the loader could not accept. */
     omittedTickets?: readonly OmittedTicketRecord[];
+    excludedTickets?: readonly ExcludedRecord[];
+    excludedIssues?: readonly ExcludedRecord[];
     /** ISS-1418: the loader's duplicate_id message, keyed `<dir>/<id>`, for each id claimed by two or more files. */
     duplicates?: ReadonlyMap<string, string>;
   }) {
     this.tickets = input.tickets;
     this.omittedTickets = input.omittedTickets ?? [];
+    this.excludedTickets = input.excludedTickets ?? [];
+    this.excludedIssues = input.excludedIssues ?? [];
     this.issues = input.issues;
     this.notes = input.notes;
     this.lessons = input.lessons ?? [];

@@ -4,6 +4,7 @@
  * Storybloq tools use a shared read/write pipeline:
  *   loadProject(root) → build CommandContext → call handler → classify result
  */
+import { normalizeStatusAlias } from "../core/status-alias.js";
 import { ISSUE_FILING_SHAPE } from "../cli/commands/issue-template.js";
 import { handleIssueSearch, refuseMatchWithFilters } from "../cli/commands/issue-search.js";
 import { handleReceiptAdd } from "../cli/commands/receipt.js";
@@ -814,7 +815,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
   server.registerTool("storybloq_ticket_list", {
     description: "List leaf tickets",
     inputSchema: {
-      status: z.enum(TICKET_STATUSES).optional(),
+      status: z.preprocess(normalizeStatusAlias, z.enum(TICKET_STATUSES)).optional(),
       phase: z.string().optional(),
       type: z.enum(TICKET_TYPES).optional(),
       priority: z.enum(PRIORITIES).optional().describe("p2 includes unset"),
@@ -875,7 +876,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
   server.registerTool("storybloq_issue_list", {
     description: "List issues",
     inputSchema: {
-      status: z.enum(ISSUE_STATUSES).optional(),
+      status: z.preprocess(normalizeStatusAlias, z.enum(ISSUE_STATUSES)).optional(),
       severity: z.enum(ISSUE_SEVERITIES).optional(),
       component: z.string().optional(),
       phase: z.string().optional().describe("Phase ID"),
@@ -1086,7 +1087,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     description: "Update an existing ticket",
     inputSchema: {
       id: z.string().refine((v) => TICKET_ID_REGEX.test(v) || TICKET_CANONICAL_ID_REGEX.test(v), "Ticket ID").describe("e.g. T-001, t-[canonical]"),
-      status: z.enum(TICKET_STATUSES).optional(),
+      status: z.preprocess(normalizeStatusAlias, z.enum(TICKET_STATUSES)).optional(),
       title: z.string().optional(),
       type: z.enum(TICKET_TYPES).optional(),
       order: z.number().int().optional(),
@@ -1249,7 +1250,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     description: "Update an existing issue",
     inputSchema: {
       id: IssueRefSchema.describe("Issue ID (e.g. ISS-001, i-[canonical])"),
-      status: z.enum(ISSUE_STATUSES).optional(),
+      status: z.preprocess(normalizeStatusAlias, z.enum(ISSUE_STATUSES)).optional(),
       title: z.string().optional(),
       severity: z.enum(ISSUE_SEVERITIES).optional(),
       impact: z.string().optional(),

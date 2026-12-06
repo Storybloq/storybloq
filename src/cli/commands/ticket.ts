@@ -1,6 +1,7 @@
 import { assertPreparedWritesCurrent } from "../../core/project-loader.js";
 import type { PreparedContentValidation } from "../../core/update-write-hooks.js";
 import { ledgerStateLine } from "../../core/ledger-state.js";
+import { readStatusAlias, withNotes } from "../../core/status-alias.js";
 import { missingRefResult } from "./missing-ref.js";
 import { withListDiagnostics } from "../../core/record-diagnostics.js";
 import { displayIdOf } from "../../core/resolver.js";
@@ -149,6 +150,10 @@ export function handleTicketList(
   const priority = filters.priority !== undefined ? parsePriority(filters.priority) : undefined;
   const waitingOn = filters.waitingOn !== undefined ? parseWaitingOn(filters.waitingOn) : undefined;
 
+  // ISS-1430: a status alias filter is read as canonical, with a note.
+  const filterAlias = readStatusAlias(filters.status);
+  const listNotes = filterAlias.note ? [filterAlias.note] : [];
+  filters = { ...filters, status: filterAlias.status };
   if (filters.status) {
     if (!TICKET_STATUSES.includes(filters.status as TicketStatus)) {
       throw new CliValidationError(
@@ -178,7 +183,7 @@ export function handleTicketList(
   }
 
   const rulingCtx = loadCitationContext(ctx.root);
-  return { output: withListDiagnostics(formatTicketList(tickets, ctx.format, citationMapFor(tickets, rulingCtx)), ctx.format, "ticket", ctx.state.excludedTickets) };
+  return { output: withNotes(withListDiagnostics(formatTicketList(tickets, ctx.format, citationMapFor(tickets, rulingCtx)), ctx.format, "ticket", ctx.state.excludedTickets), ctx.format, listNotes) };
 }
 
 /**
@@ -665,6 +670,10 @@ export async function handleTicketUpdate(
     updates.description = stripped.text;
     descriptionFenceStripped = stripped.stripped;
   }
+  // ISS-1430: a status alias is read as canonical, with a note in the reply.
+  const statusAlias = readStatusAlias(updates.status);
+  updates.status = statusAlias.status;
+  const statusNotes = statusAlias.note ? [statusAlias.note] : [];
   if (updates.status && !TICKET_STATUSES.includes(updates.status as TicketStatus)) {
     throw new CliValidationError(
       "invalid_input",
@@ -945,9 +954,9 @@ export async function handleTicketUpdate(
     ? ["outer render fence removed; use --format json for round trips"]
     : undefined;
   if (format === "json") {
-    return { output: JSON.stringify(successEnvelope(ticketJsonBody(updatedTicket)), null, 2), ...(warnings && { warnings }) };
+    return { output: withNotes(JSON.stringify(successEnvelope(ticketJsonBody(updatedTicket)), null, 2), format, statusNotes), ...(warnings && { warnings }) };
   }
-  return { output: `Updated ticket ${displayIdOf(updatedTicket)}: ${updatedTicket.title}`, ...(warnings && { warnings }) };
+  return { output: withNotes(`Updated ticket ${displayIdOf(updatedTicket)}: ${updatedTicket.title}`, format, statusNotes), ...(warnings && { warnings }) };
 }
 
 /**

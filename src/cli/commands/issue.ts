@@ -1,4 +1,5 @@
 import { ledgerStateLine } from "../../core/ledger-state.js";
+import { readStatusAlias, withNotes } from "../../core/status-alias.js";
 import { missingRefResult } from "./missing-ref.js";
 import { withListDiagnostics } from "../../core/record-diagnostics.js";
 import { oneLine } from "./issue-search.js";
@@ -199,6 +200,10 @@ export function handleIssueList(
     issues = issues.filter((i) => effectiveResolutionKind(i) === wanted);
   }
 
+  // ISS-1430: a status alias filter is read as canonical, with a note.
+  const filterAlias = readStatusAlias(filters.status);
+  const listNotes = filterAlias.note ? [filterAlias.note] : [];
+  filters = { ...filters, status: filterAlias.status };
   if (filters.status) {
     if (!ISSUE_STATUSES.includes(filters.status as IssueStatus)) {
       throw new CliValidationError(
@@ -232,7 +237,7 @@ export function handleIssueList(
     issues = issues.filter((i) => effectiveWaitingOn(i) === waitingOn);
   }
 
-  return { output: withListDiagnostics(formatIssueList(issues, ctx.format, citationMapFor(issues, loadCitationContext(ctx.root))), ctx.format, "issue", ctx.state.excludedIssues) };
+  return { output: withNotes(withListDiagnostics(formatIssueList(issues, ctx.format, citationMapFor(issues, loadCitationContext(ctx.root))), ctx.format, "issue", ctx.state.excludedIssues), ctx.format, listNotes) };
 }
 
 export function handleIssueGet(id: string, ctx: CommandContext, withActionability?: false, receiptsPage?: number, git?: GitGetFields, proof?: ProofView, ready?: ReadyView): CommandResult;
@@ -599,6 +604,10 @@ export async function handleIssueUpdate(
     updates.impact = stripped.text;
     impactFenceStripped = stripped.stripped;
   }
+  // ISS-1430: a status alias is read as canonical, with a note in the reply.
+  const statusAlias = readStatusAlias(updates.status);
+  updates.status = statusAlias.status;
+  const statusNotes = statusAlias.note ? [statusAlias.note] : [];
   if (updates.status && !ISSUE_STATUSES.includes(updates.status as IssueStatus)) {
     throw new CliValidationError(
       "invalid_input",
@@ -701,9 +710,9 @@ export async function handleIssueUpdate(
     ? ["outer render fence removed; use --format json for round trips"]
     : undefined;
   if (format === "json") {
-    return { output: JSON.stringify(successEnvelope(issueJsonBody(updatedIssue)), null, 2), ...(warnings && { warnings }) };
+    return { output: withNotes(JSON.stringify(successEnvelope(issueJsonBody(updatedIssue)), null, 2), format, statusNotes), ...(warnings && { warnings }) };
   }
-  return { output: `Updated issue ${displayIdOf(updatedIssue)}: ${updatedIssue.title}`, ...(warnings && { warnings }) };
+  return { output: withNotes(`Updated issue ${displayIdOf(updatedIssue)}: ${updatedIssue.title}`, format, statusNotes), ...(warnings && { warnings }) };
 }
 
 /**

@@ -73,6 +73,10 @@ export interface LandResult {
   gitReport?: string;
   /** T-576: the closing commit, once a close has built it. */
   closingCommit?: string;
+  /** T-576: the reviewed head a close built its closing commit on. */
+  reviewedHead?: string;
+  /** T-576: what to run next after a close built its closing commit (landed, unknown or held). */
+  recovery?: string;
 }
 
 export interface RunRequest {
@@ -431,6 +435,15 @@ export async function land(opts: LandOptions): Promise<LandResult> {
   let gitleaksBin: string | null = null;
   /** T-576: the landing a close published inside C; the board itself is not written. */
   let closeLanding: LandReceiptEntry | null = null;
+  /** T-576: after C exists, the result names it, the reviewed head and what to run next. */
+  const describeClose = (outcome: "landed" | "unknown" | "held"): void => {
+    if (result.closingCommit === undefined || closePlan === null || target === null) return;
+    result.reviewedHead = result.sha;
+    result.recovery = closeRecoveryText({
+      outcome, displayId: target.displayId, closingCommit: result.closingCommit, reviewedHead: result.sha,
+      destination, branch: opts.branch, recordPath: closePlan.recordPath,
+    });
+  };
   const runGitleaks = async (from: string, to: string, timeoutMs: number): Promise<void> => {
     const scan = await run(gitleaksBin!, ["git", "--no-banner", "--redact", "--exit-code", "1", `--log-opts=${from}..${to}`, top], top, timeoutMs);
     if (scan.kind === "failed") {
@@ -928,8 +941,11 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     result.held = { step: err.step, number: STEP_NUMBER[err.step], reason, outcomeUnknown: err.outcomeUnknown };
     result.status = "held";
     if (opts.item !== undefined) result.receipt = { status: "not-attempted", item: opts.item, reason: `held at step ${STEP_NUMBER[err.step]} ${err.step}` };
+    describeClose(err.outcomeUnknown ? "unknown" : "held");
     return result;
   }
+
+  describeClose("landed");
 
   // ---- step 7: receipt (only after a confirmed landing) ----------------------
   if (closeLanding !== null && opts.item !== undefined) {
@@ -962,6 +978,56 @@ export async function land(opts: LandOptions): Promise<LandResult> {
   return result;
 }
 
+/** One shell word: bare when it is plainly safe, else single-quoted. */
+export function shellWord(s: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * T-576: the text after a close built C. Commands name the pinned destination
+ * and the full C sha, never a remote alias or a tracking ref.
+ */
+export function closeRecoveryText(r: {
+  readonly outcome: "landed" | "unknown" | "held";
+  readonly displayId: string;
+  readonly closingCommit: string;
+  readonly reviewedHead: string;
+  readonly destination: string;
+  readonly branch: string;
+  readonly recordPath: string;
+}): string {
+  const c = r.closingCommit;
+  const fetch = `  git fetch ${shellWord(r.destination)} ${shellWord(`refs/heads/${r.branch}`)}`;
+  if (r.outcome === "landed") {
+    return [
+      `Landed and closed ${r.displayId} at ${c}. Your ${r.branch} is still at ${r.reviewedHead.slice(0, 8)}.`,
+      `To update it, in the worktree where ${r.branch} is checked out:`,
+      fetch,
+      `If you changed ${r.recordPath} and did not commit it, set it aside first:`,
+      `  git stash push -- ${shellWord(r.recordPath)}`,
+      `Then, if you made no new commits on ${r.branch}:`,
+      `  git merge --ff-only ${c}`,
+      "or, if you did:",
+      `  git rebase ${c}`,
+      "If you set a change aside, bring it back (it may conflict with the closed record):",
+      "  git stash pop",
+    ].join("\n");
+  }
+  if (r.outcome === "unknown") {
+    return [
+      `The push of ${c} to ${r.destination} ${r.branch} may have gone through.`,
+      "Your local files and branches are unchanged. Before closing again, check:",
+      fetch,
+      "If that fails, stop: the outcome is still unknown. Otherwise run:",
+      `  git merge-base --is-ancestor ${c} FETCH_HEAD; echo $?`,
+      "0: the closing commit is on the branch (it landed, maybe with later commits).",
+      "1: the closing commit is not on the branch now (it may have landed and been undone).",
+      `Anything else: this checkout cannot tell (for example it lacks ${c}); the outcome is still unknown.`,
+    ].join("\n");
+  }
+  return `The closing commit ${c} was built but not pushed; nothing references it. Your local files and branches are unchanged.`;
+}
+
 /** The exit code for a result: 0 landed, 1 held, 3 landed with a failed receipt. */
 export function landExitCode(result: LandResult): number {
   if (result.status === "held") return 1;
@@ -981,5 +1047,6 @@ export function formatLandText(result: LandResult): string {
   } else {
     lines.push(`LANDED ${result.sha}`);
   }
+  if (result.recovery) lines.push(result.recovery);
   return lines.join("\n");
 }

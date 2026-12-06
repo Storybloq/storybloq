@@ -121,8 +121,8 @@ Positionals follow the command; ? marks optional flags. `<command> --help` gives
 - **triage** (--older-than?, --severity?, --component?, --status?, --orphan?, --unphased?, --disposition?, --title-matches?, --resolution-matches?, --ids?, --resolve?, --reason?, --kind?, --set-disposition?, --ref?, --relate?, --set-phase?, --set-resolution-kind?, --apply?, --force?, --format?) - Bulk issue triage: selectors pick open issues for one action; dry run unless --apply (one transaction; over 50 needs --force). Earmarked, in-progress, conflicted and deleted issues are protected
 - **reconcile** (--dry-run?, --ci?, --rebalance-ranks?, --format?) - Detect and fix duplicate displayIds across all entity types
 - **conflicts list** (--format?) - List all items with unresolved merge conflicts
-- **conflicts show <id>** (--format?) - Show field-level conflict detail for an item
-- **resolve <target>** (--field?, --use?, --value?, --id?, --group?, --invariant?, --rename?, --drop-alias?, --keep?, --receipt?, --receipt-conflict?, --format?) - Resolve merge conflicts on a .story/ item
+- **conflicts show <id>** (--addenda-union?, --format?) - Show field-level conflict detail for an item
+- **resolve <target>** (--field?, --use?, --value?, --value-file?, --id?, --group?, --invariant?, --rename?, --drop-alias?, --keep?, --receipt?, --receipt-conflict?, --format?) - Resolve merge conflicts on a .story/ item
 - **board-id init** (--format?) - Mint this board's id; commits only config.json
 - **board-id adopt** (--ref?, --format?) - Take the default branch's board id
 - **receipt add <target>** (--kind, --sha, --result, --base?, --unit?, --covers?, --built-from?, --built-clean?, --built-dirty?, --supersedes?, --data?, --command?, --evidence?, --repo?, --commit?, --format?) - Append a proof receipt

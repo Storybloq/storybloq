@@ -17,6 +17,7 @@ import type { CommandResult } from "../types.js";
 import { CliValidationError, parsePriority, parseWaitingOn } from "../helpers.js";
 import { sanitizeDisplayText, sanitizeDisplayPath, MAX_PROSE_LENGTH } from "../../core/display-text.js";
 import { MERGE_RESOLUTION_AUTHORITY, receiptResolveHint, resolveReceiptConflict } from "../../core/receipt-resolve.js";
+import { addendaAdviceLines, addendaUnion, asciiJson } from "../../core/addenda-union.js";
 import { catalogOnlyFlags, handleCatalogResolve, type CatalogResolveInput } from "./resolve-catalog.js";
 
 export type ConflictTarget =
@@ -272,7 +273,7 @@ function sideSummary(label: string, value: unknown): string {
   return `- ${label}: edited (title: ${JSON.stringify(snap.title ?? snap.name ?? snap.id ?? "?")})`;
 }
 
-function renderConflicts(displayId: string, conflicts: Array<Record<string, unknown>>): string {
+function renderConflicts(displayId: string, conflicts: Array<Record<string, unknown>>, isIssue = false): string {
   const lines = [`## Conflicts for ${displayId}`, ""];
   for (const c of conflicts) {
     if (isEntityLevel(c as ConflictEntry)) {
@@ -291,6 +292,8 @@ function renderConflicts(displayId: string, conflicts: Array<Record<string, unkn
     lines.push(`- Theirs: ${JSON.stringify(c.theirs)}`);
     const hint = receiptResolveHint(displayId, c);
     if (hint) lines.push(hint);
+    // ISS-1509: an addenda conflict gets the union, or every differing body.
+    if (isIssue && c.kind === "field" && c.fieldPath === "/addenda") lines.push(...addendaAdviceLines(displayId, c));
     lines.push("");
   }
   return displayLines(lines);
@@ -358,6 +361,7 @@ export async function handleConflictsShow(
   id: string,
   root: string,
   format: "md" | "json",
+  opts: { addendaUnion?: boolean } = {},
 ): Promise<CommandResult> {
   const catalogTarget = catalogTargetOf(id);
   if (catalogTarget !== null) return showCatalogConflicts(root, catalogTarget, format);
@@ -424,7 +428,22 @@ export async function handleConflictsShow(
     return { output: JSON.stringify({ ok: true, data: { id: label, conflicts } }, null, 2) };
   }
 
-  return { output: renderConflicts(label, conflicts) };
+  const isIssue = target.kind === "issue";
+  if (opts.addendaUnion) return addendaUnionOutput(label, isIssue, conflicts);
+  return { output: renderConflicts(label, conflicts, isIssue) };
+}
+
+/**
+ * ISS-1509: `conflicts show <id> --addenda-union` prints only the union JSON
+ * (ASCII, one line) for the two-step resolve; a read. Refuses, printing no
+ * JSON, when there is no union to give.
+ */
+function addendaUnionOutput(label: string, isIssue: boolean, conflicts: Array<Record<string, unknown>>): CommandResult {
+  const c = isIssue ? conflicts.find((x) => x.kind === "field" && x.fieldPath === "/addenda") : undefined;
+  if (!c) return { output: displayLine(`${label} has no addenda conflict.`), exitCode: 1 };
+  const u = addendaUnion(c.base, c.ours, c.theirs);
+  if (u.kind !== "union") return { output: displayLine(`${label}: no union to print (${u.kind}); run storybloq conflicts show ${label}.`), exitCode: 1 };
+  return { output: asciiJson(u.value) };
 }
 
 const CHECKPOINT_GROUP_FIELDS = new Set(["ownerCheckpoint", "status", "completedDate", "lifecycle"]);

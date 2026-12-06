@@ -693,14 +693,14 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "conflicts show",
     description: "Show field-level conflict detail for an item",
-    usage: "storybloq conflicts show <id> [--format <json|md>]",
-    flags: ["--format"],
+    usage: "storybloq conflicts show <id> [--addenda-union] [--format <json|md>]",
+    flags: ["--addenda-union", "--format"],
   },
   {
     name: "resolve",
     description: "Resolve merge conflicts on a .story/ item",
-    usage: "storybloq resolve <target> [--field <value>] [--use <ours|theirs>] [--value <value>] [--id <value>] [--group <value>] [--invariant <n>] [--rename <id> <value>] [--drop-alias <id> <alias>] [--keep <id>] [--receipt <id>] [--receipt-conflict <id>] [--format <json|md>]",
-    flags: ["--field", "--use", "--value", "--id", "--group", "--invariant", "--rename", "--drop-alias", "--keep", "--receipt", "--receipt-conflict", "--format"],
+    usage: "storybloq resolve <target> [--field <value>] [--use <ours|theirs>] [--value <value>] [--value-file <path>] [--id <value>] [--group <value>] [--invariant <n>] [--rename <id> <value>] [--drop-alias <id> <alias>] [--keep <id>] [--receipt <id>] [--receipt-conflict <id>] [--format <json|md>]",
+    flags: ["--field", "--use", "--value", "--value-file", "--id", "--group", "--invariant", "--rename", "--drop-alias", "--keep", "--receipt", "--receipt-conflict", "--format"],
   },
   {
     name: "board-id init",

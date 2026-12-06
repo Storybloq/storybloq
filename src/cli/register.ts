@@ -464,12 +464,13 @@ export function registerConflictsCommand(yargs: Argv): Argv {
           "Show field-level conflict detail for an item",
           (y2) =>
             addFormatOption(y2
-              .positional("id", { type: "string", demandOption: true, describe: "Entity ID" }), 'an {"ok", "data"} object (or {"ok", "error"} on failure)'),
+              .positional("id", { type: "string", demandOption: true, describe: "Entity ID" })
+              .option("addenda-union", { type: "boolean", describe: "Print only the union JSON of an issue's addenda conflict (for resolve --value-file)" }), 'an {"ok", "data"} object (or {"ok", "error"} on failure)'),
           async (argv) => {
             const root = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
             if (!root) { writeOutput(noProjectFoundOutput(argv.format, "ok"), outputFormatOf(argv.format)); process.exitCode = ExitCode.USER_ERROR; return; }
             const { handleConflictsShow } = await import("./commands/conflicts.js");
-            const result = await handleConflictsShow(argv.id as string, root, (argv.format as "md" | "json") ?? "md");
+            const result = await handleConflictsShow(argv.id as string, root, (argv.format as "md" | "json") ?? "md", { addendaUnion: argv["addenda-union"] === true });
             writeOutput(result.output, outputFormatOf(argv.format));
             if (result.exitCode) process.exitCode = result.exitCode;
           },
@@ -492,6 +493,7 @@ export function registerResolveCommand(yargs: Argv): Argv {
         .option("field", { type: "string", describe: "Resolve a specific field" })
         .option("use", { type: "string", choices: ["ours", "theirs"], describe: "Pick a side" })
         .option("value", { type: "string", describe: "Custom value (JSON)" })
+        .option("value-file", { type: "string", describe: "Custom value read from a JSON file; --value-file=- reads stdin" })
         .option("id", { type: "string", describe: "Catalog only: the entry whose records to resolve" })
         .option("group", { type: "string", describe: "Catalog only: resolve an entry's coupled group (with --id)" })
         .option("invariant", { type: "number", describe: "Catalog only: the invariant conflict to resolve, numbered as conflicts show prints it" })
@@ -507,7 +509,13 @@ export function registerResolveCommand(yargs: Argv): Argv {
       try {
         const { handleResolve } = await import("./commands/conflicts.js");
         let parsedValue: unknown;
-        if (argv.value !== undefined) {
+        // ISS-1509: a value too long for an argument comes from a file or stdin, as strict JSON.
+        if (argv["value-file"] !== undefined) {
+          if (argv.value !== undefined) throw new Error("--value and --value-file are exclusive.");
+          const path = argv["value-file"] as string;
+          const text = path === "-" ? await (await import("./helpers.js")).readStdinContent() : (await import("node:fs")).readFileSync(path, "utf-8");
+          try { parsedValue = JSON.parse(text); } catch { throw new Error(`--value-file ${path} is not valid JSON.`); }
+        } else if (argv.value !== undefined) {
           try { parsedValue = JSON.parse(argv.value as string); } catch { parsedValue = argv.value; }
         }
         const result = await handleResolve(argv.target as string, root, {

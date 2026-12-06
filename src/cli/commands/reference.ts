@@ -152,8 +152,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "issue create",
     description: "Create a new issue",
-    usage: "storybloq issue create --title <value> --severity <value> [--impact <value>] [--stdin] [--phase <value>] [--dedupe-key <value>] [--created-by <value>] [--components <value>] [--related-tickets <value>] [--location <value>] [--source-ref <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--commit] [--format <json|md>] | storybloq issue create --template [--format <json|md>]",
-    flags: ["--title", "--severity", "--template", "--impact", "--stdin", "--phase", "--dedupe-key", "--created-by", "--components", "--related-tickets", "--location", "--source-ref", "--cites-ruling", "--priority", "--waiting-on", "--format", "--commit"],
+    usage: "storybloq issue create --title <value> --severity <value> [--impact <value>] [--stdin] [--phase <value>] [--dedupe-key <value>] [--created-by <value>] [--components <value>] [--related-tickets <value>] [--location <value>] [--source-ref <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--force-new] [--commit] [--format <json|md>] | storybloq issue create --template [--format <json|md>]",
+    flags: ["--title", "--severity", "--template", "--impact", "--stdin", "--phase", "--dedupe-key", "--created-by", "--components", "--related-tickets", "--location", "--source-ref", "--cites-ruling", "--priority", "--waiting-on", "--force-new", "--format", "--commit"],
   },
   {
     name: "issue update",
@@ -1216,7 +1216,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_ticket_update", description: "Update ticket", params: ["id","status?","title?","type?","order?","description?","phase?","parentTicket?","blockedBy?","addBlockedBy?","crossNodeBlockedBy?","force?","citesRuling?","clearCitesRulings?","resolutionKind?","reason?","priority?","waitingOn?","noGitCheck?","node?","commit?"] },
   { name: "storybloq_ticket_meta_set", description: "Set custom passthrough metadata on a ticket", params: ["id","path","value?","commit?"] },
   { name: "storybloq_ticket_meta_unset", description: "Unset custom passthrough metadata from a ticket", params: ["id","path","commit?"] },
-  { name: "storybloq_issue_create", description: "Create issue; optional review provenance and retry dedupe", params: ["title","severity","impact","components?","relatedTickets?","location?","sourceRefs?","dedupeKey?","createdBy?","phase?","citesRuling?","priority?","waitingOn?","node?","commit?"] },
+  { name: "storybloq_issue_create", description: "Create issue; optional review provenance and retry dedupe", params: ["title","severity","impact","components?","relatedTickets?","location?","sourceRefs?","dedupeKey?","createdBy?","phase?","citesRuling?","priority?","waitingOn?","forceNew?","node?","commit?"] },
   { name: "storybloq_issue_update", description: "Update issue", params: ["id","status?","title?","severity?","impact?","resolution?","components?","relatedTickets?","location?","sourceRefs?","order?","phase?","citesRuling?","clearCitesRulings?","resolutionKind?","duplicateOf?","disposition?","dispositionReason?","dispositionRef?","priority?","waitingOn?","node?","commit?"] },
   { name: "storybloq_issue_meta_set", description: "Set custom passthrough metadata on an issue", params: ["id","path","value?","commit?"] },
   { name: "storybloq_issue_append", description: "Add a finding to an open issue", params: ["id","finding","location?","appendKey?","createdBy?","commit?"] },

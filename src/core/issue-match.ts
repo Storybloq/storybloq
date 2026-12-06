@@ -242,3 +242,70 @@ export function matchIssues(
     (a.issue.id < b.issue.id ? -1 : a.issue.id > b.issue.id ? 1 : 0));
   return scored.slice(0, MATCH_LIMIT).map((s) => s.match);
 }
+
+/** ISS-1509 B2: the most candidates the locked pre-check fully scores (pen ruling: 10). */
+export const PRECHECK_CAP = 10;
+/** ISS-1509 B2: the stripped-title overlap a refusal needs (rule c, fitted on the same data). */
+export const PRECHECK_TITLE_OVERLAP = 0.45;
+/** ISS-1509 B2: the score a refusal needs (rule b). */
+export const PRECHECK_SCORE = 3.0;
+
+/** Counters for the pre-check rows: titles tested against rule (c), and full scorings. */
+export interface PrecheckProbe {
+  titleTests: number;
+  fullScorings: number;
+}
+
+/** A title with its leading bracket tags ("[review] [P1] ...") removed. */
+export function strippedTitle(title: string): string {
+  return title.replace(/^(\s*\[[^\]]*\])+\s*/, "");
+}
+
+/**
+ * ISS-1509 B2: the bounded best-effort search run inside the create lock when
+ * the project refuses possible duplicates. Among open or inprogress candidates
+ * anchored by their own locations or components whose stripped titles overlap
+ * the query's by at least PRECHECK_TITLE_OVERLAP, ordered by that overlap
+ * (descending), display number, then canonical id, it fully scores at most
+ * PRECHECK_CAP and returns those that qualify: the matcher's gates, a score of
+ * at least PRECHECK_SCORE. A match only through an addendum fails rule (c)
+ * first: the candidate's own title must agree.
+ * At most MATCH_LIMIT, best first. A qualifying candidate beyond the cap is
+ * not searched; the advisory after the lock still reports it.
+ */
+export function precheckPossibleDuplicates(
+  issues: readonly Issue[],
+  q: IssueMatchQuery,
+  opDate: string,
+  probe?: PrecheckProbe,
+): IssueMatch[] {
+  if (!matchQueryUsable(q)) return [];
+  const locs = normalizeLocations(q.locations);
+  const comps = normalizeComponents(q.components);
+  const qTitle = tokens(strippedTitle(q.title ?? ""));
+  const passing: Array<{ issue: Issue; overlap: number }> = [];
+  for (const issue of issues) {
+    if (q.selfId !== undefined && issue.id === q.selfId) continue;
+    if ((issue as { deletedAt?: unknown }).deletedAt !== undefined) continue;
+    if (issue.status !== "open" && issue.status !== "inprogress") continue;
+    const anchored = normalizeComponents(issue.components).some((c) => comps.includes(c))
+      || (issue.location ?? []).some((raw) => { const n = normalizeLocation(raw); return n.length > 0 && locs.some((l) => sameFile(l, n)); });
+    if (!anchored) continue;
+    if (probe) probe.titleTests++;
+    const overlap = jaccard(qTitle, tokens(strippedTitle(issue.title)));
+    if (overlap >= PRECHECK_TITLE_OVERLAP) passing.push({ issue, overlap });
+  }
+  passing.sort((a, b) => b.overlap - a.overlap
+    || displayNumber(a.issue) - displayNumber(b.issue)
+    || (a.issue.id < b.issue.id ? -1 : a.issue.id > b.issue.id ? 1 : 0));
+  const out: IssueMatch[] = [];
+  let scored = 0;
+  for (const { issue } of passing) {
+    if (scored >= PRECHECK_CAP || out.length >= MATCH_LIMIT) break;
+    scored++;
+    if (probe) probe.fullScorings++;
+    const m = matchIssues([issue], q, opDate)[0];
+    if (m && m.score >= PRECHECK_SCORE) out.push(m);
+  }
+  return out.sort((a, b) => b.score - a.score);
+}

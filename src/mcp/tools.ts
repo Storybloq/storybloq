@@ -1220,6 +1220,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       citesRuling: z.array(RulingIdSchema).optional().describe("Ruling IDs this issue cites"),
       priority: z.enum(PRIORITIES).optional().describe("How soon; unset reads as p2"),
       waitingOn: z.enum(WAITING_ON).optional().describe("Who it waits on; none removes it"),
+      forceNew: z.boolean().optional().describe("File despite possible duplicates (refuse policy)"),
       node: nodeParam,
     },
   }, (args) => {
@@ -1241,6 +1242,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
           citesRuling: args.citesRuling,
           priority: args.priority,
           waitingOn: args.waitingOn,
+          forceNew: args.forceNew,
         },
         format,
         root,
@@ -2944,7 +2946,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
             };
             let issueResult;
             try {
-              issueResult = await handleIssueCreate(createArgs, "json", pinnedRoot);
+              issueResult = await handleIssueCreate(createArgs, "json", pinnedRoot, { recordPossibleDuplicates: true });
             } catch (err) {
               if (!(sourceRefs && err instanceof CliValidationError && err.code === "invalid_input")) {
                 throw err;
@@ -2958,6 +2960,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
                 { ...createArgs, sourceRefs: undefined },
                 "json",
                 pinnedRoot,
+                { recordPossibleDuplicates: true },
               );
             }
 

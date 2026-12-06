@@ -543,6 +543,8 @@ export class StageContext {
           },
           "json",
           this.root,
+          // ISS-1509 B2: under refuse, file and record possible duplicates.
+          { recordPossibleDuplicates: true },
         );
         let issueId: string | undefined;
         try {

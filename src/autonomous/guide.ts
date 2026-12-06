@@ -1287,6 +1287,8 @@ async function drainPendingDeferrals(
         },
         "json",
         root,
+        // ISS-1509 B2: under refuse, file and record possible duplicates.
+        { recordPossibleDuplicates: true },
       );
       // Extract issue ID from JSON output
       let issueId: string | undefined;

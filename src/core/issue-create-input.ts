@@ -26,6 +26,11 @@ export interface IssueCreateInput {
   dedupeKey?: string;
   createdBy?: string;
   /**
+   * ISS-1509 B2: file even when the project refuses possible duplicates.
+   * Skips only that refusal; never stored, and a no-op under advise.
+   */
+  forceNew?: boolean;
+  /**
    * `undefined` means "not supplied, infer it"; `null` means "resolved to no
    * phase at preparation time, write none". The distinction is what lets a
    * prepared recovery record be written exactly as it was fingerprinted.

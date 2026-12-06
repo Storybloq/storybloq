@@ -54,7 +54,7 @@ export function appendNewEntryRefusal(
   if (issue.status === "resolved") {
     return {
       code: "conflict",
-      message: `Issue ${shown} is resolved; nothing written. Reopen it ("storybloq issue update ${shown} --status open") or file a new issue ("storybloq issue create --title <title> --severity <severity> --impact <finding>"; append has no title or severity).`,
+      message: `Issue ${shown} is resolved; nothing written. Reopen it ("storybloq issue update ${shown} --status open") or file a new issue ("storybloq issue create --title <title> --severity <severity> --impact <finding>"; append has no title or severity; if this project refuses possible duplicates, add --force-new).`,
     };
   }
   if (finding.length > APPEND_FINDING_CHARS) {

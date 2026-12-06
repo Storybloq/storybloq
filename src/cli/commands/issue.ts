@@ -4,7 +4,7 @@ import { missingRefResult } from "./missing-ref.js";
 import { withListDiagnostics } from "../../core/record-diagnostics.js";
 import { oneLine } from "./issue-search.js";
 import { todayUtc } from "../../core/ruling-lifecycle.js";
-import { matchIssues, matchQueryUsable, type IssueMatch } from "../../core/issue-match.js";
+import { matchIssues, matchQueryUsable, precheckPossibleDuplicates, type IssueMatch } from "../../core/issue-match.js";
 import { displayIdOf } from "../../core/resolver.js";
 import { readyView, type ReadyView } from "../../core/landing-ready.js";
 import { receiptsGetView } from "../../core/receipts-page.js";
@@ -436,10 +436,20 @@ export function validatePostWriteIssueStates(
   }
 }
 
+/**
+ * ISS-1509 B2: for the unattended filers only (review-lens filing and the
+ * deferral drains). Never read from arguments: under refuse it files instead
+ * of refusing and records the possible duplicates on the new issue.
+ */
+export interface IssueCreateInternal {
+  readonly recordPossibleDuplicates: true;
+}
+
 export async function handleIssueCreate(
   args: IssueCreateInput,
   format: string,
   root: string,
+  internal?: IssueCreateInternal,
 ): Promise<CommandResult> {
   // ISS-1221: the three input checks below are shared with the recovery-record
   // preparer (core/issue-create-input.ts) and stay in this order: severity,
@@ -503,6 +513,27 @@ export async function handleIssueCreate(
     // null was resolved by a preparer and is written as is. See inferIssuePhase.
     const effectivePhase = args.phase !== undefined ? args.phase : await inferIssuePhase(state, resolvedRelated, root);
 
+    // ISS-1509 B2: under refuse, the bounded pre-check runs here, after replay
+    // and the input checks and before an id is allocated. A matcher fault never
+    // blocks filing.
+    let recorded: string[] = [];
+    if (duplicatePolicyOf(state.config).policy === "refuse" && args.forceNew !== true) {
+      let found: IssueMatch[] = [];
+      try {
+        found = precheckPossibleDuplicates(state.activeIssues, { title: args.title, finding: args.impact.slice(0, 2000), locations: args.location, components: args.components }, todayUtc());
+      } catch {
+        found = [];
+      }
+      if (found.length > 0) {
+        if (internal?.recordPossibleDuplicates === true) {
+          recorded = found.map((m) => m.id);
+        } else {
+          const byId = new Map(state.activeIssues.map((i) => [i.id, i] as const));
+          throw new CliValidationError("conflict", duplicateRefusalMessage(found, byId, args.impact, args.location));
+        }
+      }
+    }
+
     createdInState = state;
     const isTeam = state.config.team?.enabled === true;
     let id: string;
@@ -544,6 +575,7 @@ export async function handleIssueCreate(
       // so neither key appears rather than appearing as null or {}.
       ...(args.disposition !== undefined && { disposition: args.disposition as IssueDisposition }),
       ...(args.metadata !== undefined && { metadata: args.metadata }),
+      ...(recorded.length > 0 && { possibleDuplicates: recorded }),
     }, { priority, waitingOn });
 
     validatePostWriteIssueState(issue, state, true);
@@ -882,6 +914,8 @@ export interface IssueAppendInput {
   readonly createdBy?: string;
 }
 
+import { duplicatePolicyOf } from "../../core/duplicate-policy.js";
+import { duplicateRefusalMessage } from "../../core/duplicate-refusal.js";
 export { APPEND_FINDING_CHARS, APPEND_LOCATIONS } from "../../core/append-eligibility.js";
 
 /**

@@ -2390,6 +2390,10 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   type: "string",
                   describe: "Reviewer or agent that created the issue",
                 })
+                .option("force-new", {
+                  type: "boolean",
+                  describe: "File even if the project refuses possible duplicates (ISS-1509)",
+                })
                 .conflicts("impact", "stdin")
                 .check((a) => checkIssueCreateArgs(a)),
               {
@@ -2445,6 +2449,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   citesRuling: argv["cites-ruling"] as string[] | undefined,
                   priority: argv.priority as string | undefined,
                   waitingOn: argv["waiting-on"] as string | undefined,
+                  forceNew: argv["force-new"] === true ? true : undefined,
                 },
                 format,
                 root,

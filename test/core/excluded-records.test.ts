@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initProject } from "../../src/core/init.js";
 import { loadProject } from "../../src/core/project-loader.js";
-import { boundedField, receivedSummary } from "../../src/core/record-diagnostics.js";
+import { boundedField, fileIdentityOf, receivedSummary } from "../../src/core/record-diagnostics.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -89,7 +89,19 @@ describe("ISS-1430 commit 1: bounded exclusions", () => {
     expect(state.issues.map((i) => i.id)).toEqual(["ISS-001"]);
     expect(by.get(".story/issues/ISS-002.json")).toEqual({ kind: "issue", file: ".story/issues/ISS-002.json", reason: "parse", fileIdentity: "ISS-002" });
     expect(by.get(".story/issues/ISS-003.json")).toMatchObject({ reason: "schema", id: "ISS-003", field: "severity", received: `string (${SECRET.length} chars)` });
-    if (!isRoot) expect(by.get(".story/issues/ISS-009.json")).toEqual({ kind: "issue", file: ".story/issues/ISS-009.json", reason: "read", fileIdentity: "ISS-009", errno: "EACCES" });
+  });
+
+  it.skipIf(isRoot)("an unreadable file is recorded as a read failure with its errno only (skipped as root, where chmod 000 still reads)", async () => {
+    const { state, warnings } = await loadProject(await board());
+    expect(state.excludedIssues.find((r) => r.file === ".story/issues/ISS-009.json")).toEqual({ kind: "issue", file: ".story/issues/ISS-009.json", reason: "read", fileIdentity: "ISS-009", errno: "EACCES" });
+    expect(warnings.find((w) => w.file === ".story/issues/ISS-009.json")!.message).toBe(".story/issues/ISS-009.json could not be read (EACCES)");
+  });
+
+  it("the filename identity is recovered from Windows-style relative paths too", () => {
+    expect(fileIdentityOf("ticket", ".story\\tickets\\T-003.json")).toBe("T-003");
+    expect(fileIdentityOf("issue", ".story\\issues\\ISS-003.json")).toBe("ISS-003");
+    expect(fileIdentityOf("ticket", `.story\\tickets\\${HASH_T}.json`)).toBe(HASH_T);
+    expect(fileIdentityOf("issue", ".story/issues/ISS-003.json")).toBe("ISS-003");
   });
 
   it("neither the records nor the LoadWarning messages carry a secret, a path, a control character, a big value or parser text", async () => {
@@ -101,7 +113,6 @@ describe("ISS-1430 commit 1: bounded exclusions", () => {
     const msg = (f: string) => warnings.find((w) => w.file === f)!.message;
     expect(msg(".story/tickets/T-003.json")).toBe(".story/tickets/T-003.json fails the ticket schema, at status, expected one of open, inprogress, complete, received in_progress");
     expect(msg(".story/issues/ISS-002.json")).toBe(".story/issues/ISS-002.json is not valid JSON");
-    if (!isRoot) expect(msg(".story/issues/ISS-009.json")).toBe(".story/issues/ISS-009.json could not be read (EACCES)");
   });
 
   it("the received policy: the safe vocabulary verbatim, everything else by type", () => {

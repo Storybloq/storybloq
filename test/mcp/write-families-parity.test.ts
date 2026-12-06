@@ -22,7 +22,7 @@ import { isolateGit } from "./board-git-fixtures.js";
 
 /**
  * 1.20 commit 0 (pen review of d7162ec0, finding 3): for each of the eighteen
- * former write tools, the former name and its family action give the same
+ * former write tools (twenty once T-567 adds ruling complete and expire), the former name and its family action give the same
  * reply, the same ledger bytes and the same git state, on a success and on
  * the representative refusals (a commit that meets a staged file, the team
  * version fence, an earmark held by another task).
@@ -263,6 +263,8 @@ const ROWS: Row[] = [
   { label: "propose", legacy: "storybloq_ruling_propose", args: () => ({ text: "Ship on green.", ...RULING }), outcome: "ok", shows: /Proposed ruling/ },
   { label: "accept", legacy: "storybloq_ruling_accept", setup: proposed, args: (x) => ({ id: x.ruling, revision: x.revision, ...RULING }), outcome: "ok" },
   { label: "withdraw", legacy: "storybloq_ruling_withdraw", setup: proposed, args: (x) => ({ id: x.ruling, reason: "talked it through", clientTaskId: "parity-task" }), outcome: "ok", shows: /Withdrew proposal/ },
+  { label: "complete", legacy: "storybloq_ruling_complete", setup: ruled, args: (x) => ({ id: x.ruling, reason: "the migration shipped", clientTaskId: "parity-task" }), outcome: "ok" },
+  { label: "expire", legacy: "storybloq_ruling_expire", setup: ruled, args: (x) => ({ id: x.ruling, reason: "the window closed", clientTaskId: "parity-task" }), outcome: "ok" },
   { label: "propose behind the team version fence", legacy: "storybloq_ruling_propose", setup: fenced(), args: () => ({ text: "Ship on green.", ...RULING }), outcome: "refused", shows: /99\.0\.0/ },
   // earmark
   { label: "reserve", legacy: "storybloq_earmark_reserve", setup: arranged, args: (x) => ({ ref: x.ticket, role: "worker", arrangement: x.arrangement, clientTaskId: RESERVER }), outcome: "ok" },
@@ -317,7 +319,7 @@ async function run(name: string, row: Row, args: (ctx: Ctx) => Record<string, un
 }
 
 describe("every former write tool and its family action: same reply, same ledger, same git state", () => {
-  it("covers all eighteen former tools, each with a success", () => {
+  it("covers every former tool, the eighteen and T-567 complete and expire, each with a success", () => {
     expect(new Set(ROWS.map((r) => r.legacy))).toEqual(new Set(HIDDEN_LEGACY_TOOLS));
     for (const legacy of HIDDEN_LEGACY_TOOLS) {
       expect(ROWS.some((r) => r.legacy === legacy && r.outcome === "ok"), `${legacy} has a success row`).toBe(true);

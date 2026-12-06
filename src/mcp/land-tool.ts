@@ -1,0 +1,69 @@
+/**
+ * ISS-1488 commit 2: `storybloq_land`, the MCP side of `storybloq land`. The
+ * gates, the receipt and the git report all run through core runLand, the
+ * same code the CLI runs; registerLandTool calls it with the options built here.
+ *
+ * Board selection is an explicit caller policy (pen ruling, plan A v4). The
+ * repository is `repo` when given, else the server's project root, never the
+ * server's cwd (ISS-1088). The receipt board is discovered from that
+ * repository with the environment ignored, so STORYBLOQ_PROJECT_ROOT cannot
+ * send a receipt to the server's own board. As on the CLI, a board is only
+ * looked for when an item is named.
+ */
+import { landEnv, type LandOptions } from "../core/land.js";
+import { discoverProjectRoot } from "../core/project-root-discovery.js";
+
+export interface LandToolArgs {
+  readonly sha: string;
+  readonly remote?: string;
+  readonly branch?: string;
+  readonly repo?: string;
+  readonly item?: string;
+  readonly trailerPatterns?: readonly string[];
+  readonly hygienePatterns?: readonly string[];
+  readonly noSecretsScan?: boolean;
+}
+
+/** Test seams only; the registered tool passes none. */
+export interface LandToolDeps {
+  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly gitleaksPath?: string;
+  readonly clock?: () => Date;
+}
+
+/** The core options and git environment for one storybloq_land call. */
+export interface LandToolCall {
+  readonly opts: LandOptions;
+  readonly gitEnv: NodeJS.ProcessEnv;
+}
+
+export function landToolCall(projectRoot: string, args: LandToolArgs, deps: LandToolDeps = {}): LandToolCall {
+  const repo = args.repo ?? projectRoot;
+  let boardRoot: string | null = null;
+  let boardError: string | undefined;
+  if (args.item !== undefined) {
+    try {
+      boardRoot = discoverProjectRoot(repo, { ignoreEnv: true });
+    } catch (err) {
+      boardError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  const baseEnv = deps.baseEnv ?? process.env;
+  const opts: LandOptions = {
+    sha: args.sha,
+    repo,
+    remote: args.remote ?? "origin",
+    branch: args.branch ?? "main",
+    boardRoot,
+    ...(boardError !== undefined ? { boardError } : {}),
+    ...(args.item !== undefined ? { item: args.item } : {}),
+    secretsScan: args.noSecretsScan !== true,
+    // Unfiltered: core refuses an empty pattern by name (ISS-1432 X8).
+    trailerPatterns: [...(args.trailerPatterns ?? [])],
+    hygienePatterns: [...(args.hygienePatterns ?? [])],
+    baseEnv,
+    ...(deps.gitleaksPath !== undefined ? { gitleaksPath: deps.gitleaksPath } : {}),
+    ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
+  };
+  return { opts, gitEnv: landEnv(baseEnv) };
+}

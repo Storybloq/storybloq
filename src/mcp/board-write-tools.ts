@@ -6,6 +6,10 @@ import { COMMIT_PARAM_DESCRIPTION, MCP_COMMIT_PARAM_DESCRIPTION } from "../core/
 
 import { WRITE_FAMILIES, type FamilyMember } from "./tool-profile.js";
 import { strictInputSchema } from "./strict-schemas.js";
+import { landReport, runLand } from "../core/land-run.js";
+import { writeLandingReceipt } from "../cli/commands/land.js";
+import type { LandToolCall } from "./land-tool.js";
+import { successEnvelope } from "../core/output-formatter.js";
 
 export { COMMIT_PARAM_DESCRIPTION, MCP_COMMIT_PARAM_DESCRIPTION };
 
@@ -103,6 +107,13 @@ export function registeredBoardWriteTools(server: McpServer): ReadonlyMap<string
 }
 
 /**
+ * ISS-1488: board writes registered through `registerLandTool`, not
+ * `registerWriteTool`. Their handler runs core runLand, which records the
+ * receipt write and reports it, and they never take `commit`.
+ */
+export const LAND_WRITE_TOOLS: readonly string[] = ["storybloq_land"];
+
+/**
  * Tools that call `runMcpWriteTool` for its envelope only. They get no
  * `commit` argument and never a Git line (no recorder is active for them).
  */
@@ -169,4 +180,28 @@ export function registerWriteTool<InputArgs extends undefined | z.ZodRawShape = 
     handler: wrapped,
   });
   return registered;
+}
+
+/**
+ * ISS-1488: registers a land tool. Unlike `registerWriteTool` it adds no
+ * `commit` argument (a landing never commits the receipt it writes) and it
+ * renders no Markdown: the reply is the JSON envelope the CLI prints with
+ * `--format json`. The handler only builds the options; this adapter runs
+ * core runLand, which records the receipt write in the board-write recorder
+ * and reports it, and renders through the same `landReport` as the CLI. The
+ * classification test checks this function's source calls both. A held
+ * landing is still a result, not a tool error: its data says why.
+ */
+export function registerLandTool<InputArgs extends z.ZodRawShape>(
+  server: McpServer,
+  name: string,
+  config: { title?: string; description?: string; inputSchema: InputArgs; annotations?: ToolAnnotations },
+  handler: (args: z.objectOutputType<InputArgs, z.ZodTypeAny>) => LandToolCall,
+): RegisteredTool {
+  const wrapped = async (args: unknown): Promise<CallToolResult> => {
+    const call = handler(args as z.objectOutputType<InputArgs, z.ZodTypeAny>);
+    const run = await runLand(call.opts, { tool: name, gitEnv: call.gitEnv, writeReceipt: writeLandingReceipt });
+    return { content: [{ type: "text", text: JSON.stringify(successEnvelope(landReport(run)), null, 2) }] };
+  };
+  return server.registerTool(name, config, wrapped as never);
 }

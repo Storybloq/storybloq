@@ -63,7 +63,8 @@ import {
 } from "../autonomous/subprocess-registry.js";
 import { handlePrepare, handleSynthesize, handleJudge, generateIssueKey, generateReviewFilingKey } from "../autonomous/lens-harness/index.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { registerWriteTool, registeredBoardWriteTools } from "./board-write-tools.js";
+import { registerLandTool, registerWriteTool, registeredBoardWriteTools } from "./board-write-tools.js";
+import { landToolCall } from "./land-tool.js";
 import { WRITE_FAMILIES, dispatchWriteFamily, familyDescription, familyInputShape, type WriteFamily } from "./tool-profile.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { activeBoardWriteContext } from "../core/board-write-recorder.js";
@@ -1159,6 +1160,21 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       repo: z.string().optional().describe("Registry alias of the sha's repo; default this board"),
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) => handleReceiptAdd(root, args as Record<string, unknown>, format)));
+
+  // ISS-1488: land one reviewed commit after the same gates as `storybloq land`.
+  registerLandTool(server, "storybloq_land", {
+    description: "Push one reviewed commit after checks, as storybloq land. Never forces; never commits the receipt.",
+    inputSchema: {
+      sha: z.string().describe("Commit to land"),
+      remote: z.string().optional().describe("default origin"),
+      branch: z.string().optional().describe("default main"),
+      repo: z.string().optional().describe("Repository to land from; default this project"),
+      item: z.string().optional().describe("Ticket or issue for the landing receipt"),
+      trailerPatterns: z.array(z.string()).optional(),
+      hygienePatterns: z.array(z.string()).optional().describe("name=regex"),
+      noSecretsScan: z.boolean().optional(),
+    },
+  }, (args) => landToolCall(pinnedRoot, args));
 
   // --- Issue write tools ---
 

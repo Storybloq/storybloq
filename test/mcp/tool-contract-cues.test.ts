@@ -464,6 +464,8 @@ describe("tool description contract (T-460)", () => {
     // rest is contract, repeated per tool because each schema stands alone.
     // Floor 91,724; this feature's trimmed cost is 7,008, so the headroom is
     // that much again per T-523's rule: 98,732, rounded up to 99,000.
+    // ISS-1488 adds storybloq_land: 90,513 at base (9e13823a), 91,310 with it
+    // (the tool is 796 bytes: eight fields, no commit). Ceiling unchanged.
     expect(bytes).toBeLessThan(99_000);
   });
 
@@ -532,6 +534,8 @@ describe("tool description contract (T-460)", () => {
     // registered and callable by name; only tools/list hides them.
     // C-v4.1 commit 3 adds storybloq_receipt_add (93 -> 94): an agent records
     // the proof it just ran; the CLI `receipt add` calls the same handler.
-    expect(result.tools.length).toBe(94);
+    // ISS-1488 adds storybloq_land (94 -> 95): a pen or worker session lands a
+    // reviewed commit through the same gates as `storybloq land`.
+    expect(result.tools.length).toBe(95);
   });
 });

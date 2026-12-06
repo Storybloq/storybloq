@@ -25,7 +25,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 import {
   AST_REVIEWED_FORMS, BOARD_WRITE_FAMILIES, BOARD_WRITE_TOOLS, COMMIT_PARAM_DESCRIPTION, MCP_COMMIT_PARAM_DESCRIPTION, MCP_CUSTOM_HANDLERS,
-  WRITE_ENVELOPE_EXEMPT, registerWriteTool,
+  LAND_WRITE_TOOLS, WRITE_ENVELOPE_EXEMPT, registerWriteTool,
 } from "../../src/mcp/board-write-tools.js";
 import { CLI_NON_BOARD_HANDLERS, CLI_REPORTING_RUNNERS } from "../../src/cli/board-write-routes.js";
 import { activeBoardWriteContext } from "../../src/core/board-write-recorder.js";
@@ -62,6 +62,8 @@ interface McpLists {
   reviewed: Readonly<Record<string, string>>;
   /** 1.20 commit 0: a listed write family and the board writes it dispatches to. */
   families: Readonly<Record<string, readonly string[]>>;
+  /** ISS-1488: board writes registered through registerLandTool (no commit argument). */
+  land: readonly string[];
 }
 
 /**
@@ -98,6 +100,12 @@ function classifyMcp(source: string, lists: McpLists): string[] {
     if (tool in lists.exempt) violations.push(`${tool}: listed as a board write and as exempt`);
     if (tool in lists.custom) violations.push(`${tool}: listed as a board write and as a custom handler`);
   }
+  const seenLand = new Set<string>();
+  for (const tool of lists.land) {
+    if (lists.board.includes(tool) || tool in lists.exempt || tool in lists.custom || tool in lists.families) {
+      violations.push(`${tool}: a land write must not be listed anywhere else`);
+    }
+  }
   const seenFamily = new Set<string>();
   for (const [family, members] of Object.entries(lists.families)) {
     if (lists.board.includes(family) || family in lists.exempt || family in lists.custom) {
@@ -108,7 +116,7 @@ function classifyMcp(source: string, lists: McpLists): string[] {
     }
   }
   const isRegistrationRef = (n: ts.Node): boolean =>
-    (ts.isIdentifier(n) && n.text === "registerWriteTool"
+    (ts.isIdentifier(n) && (n.text === "registerWriteTool" || n.text === "registerLandTool")
       && !ts.isImportSpecifier(n.parent) && !(ts.isFunctionDeclaration(n.parent) && n.parent.name === n)
       && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n))
     || (ts.isPropertyAccessExpression(n) && n.name.text === "registerTool");
@@ -120,10 +128,11 @@ function classifyMcp(source: string, lists: McpLists): string[] {
     if (ts.isCallExpression(n)) {
       const name = calleeName(n.expression);
       const viaWrite = name === "registerWriteTool" && ts.isIdentifier(n.expression);
+      const viaLand = name === "registerLandTool" && ts.isIdentifier(n.expression);
       const viaServer = name === "registerTool" && ts.isPropertyAccessExpression(n.expression);
-      if (viaWrite || viaServer) {
-        const nameArg = n.arguments[viaWrite ? 1 : 0];
-        const handler = n.arguments[viaWrite ? 3 : 2];
+      if (viaWrite || viaLand || viaServer) {
+        const nameArg = n.arguments[viaServer ? 0 : 1];
+        const handler = n.arguments[viaServer ? 2 : 3];
         if (nameArg && !ts.isStringLiteral(nameArg)) {
           const text = nameArg.getText(sf);
           if (!(text in lists.reviewed)) violations.push(`${text}: tool name is not a string literal`);
@@ -136,7 +145,14 @@ function classifyMcp(source: string, lists: McpLists): string[] {
           const writes = calls.has("runMcpWriteTool");
           const reads = calls.has("runMcpReadTool");
           const dispatches = calls.has("dispatchWriteFamily");
-          if (viaWrite) {
+          if (viaLand) {
+            // The adapter itself runs core runLand and landReport (classifyLandAdapter).
+            seenLand.add(tool);
+            if (!lists.land.includes(tool)) violations.push(`${tool}: registered as a land write but not listed`);
+            if (writes || dispatches) violations.push(`${tool}: land write handler must only build options`);
+          } else if (lists.land.includes(tool)) {
+            violations.push(`${tool}: listed as a land write but registered without registerLandTool`);
+          } else if (viaWrite) {
             seenBoard.add(tool);
             if (!lists.board.includes(tool)) violations.push(`${tool}: registered as a board write but not listed`);
             if (!writes) violations.push(`${tool}: board write handler does not call runMcpWriteTool`);
@@ -161,6 +177,44 @@ function classifyMcp(source: string, lists: McpLists): string[] {
   visit(sf);
   for (const tool of lists.board) if (!seenBoard.has(tool)) violations.push(`${tool}: listed but never registered`);
   for (const tool of Object.keys(lists.families)) if (!seenFamily.has(tool)) violations.push(`${tool}: family listed but never registered`);
+  for (const tool of lists.land) if (!seenLand.has(tool)) violations.push(`${tool}: land write listed but never registered`);
+  return violations;
+}
+
+/** The body of the function declaration `name` in `source`, or null. */
+function functionNamed(source: string, name: string): ts.Node | null {
+  const sf = ts.createSourceFile("source.ts", source, ts.ScriptTarget.Latest, true);
+  let found: ts.Node | null = null;
+  const visit = (n: ts.Node): void => {
+    if (ts.isFunctionDeclaration(n) && n.name?.text === name) found = n;
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+/**
+ * ISS-1488: a land write is accepted only because its adapter records and
+ * reports. registerLandTool must run core runLand and render through
+ * landReport, and runLand must run inside the board-write recorder and call
+ * reportBoardWrite.
+ */
+function classifyLandAdapter(adapterSource: string, runSource: string): string[] {
+  const violations: string[] = [];
+  const adapter = functionNamed(adapterSource, "registerLandTool");
+  const run = functionNamed(runSource, "runLand");
+  if (!adapter) violations.push("registerLandTool: not found");
+  else {
+    const calls = callsIn(adapter);
+    if (!calls.has("runLand")) violations.push("registerLandTool: does not run core runLand (no board-write recording)");
+    if (!calls.has("landReport")) violations.push("registerLandTool: does not render through landReport (no board-write report)");
+  }
+  if (!run) violations.push("runLand: not found");
+  else {
+    const calls = callsIn(run);
+    if (!calls.has("runWithBoardWriteContext")) violations.push("runLand: does not run inside the board-write recorder");
+    if (!calls.has("reportBoardWrite")) violations.push("runLand: does not call reportBoardWrite");
+  }
   return violations;
 }
 
@@ -185,7 +239,7 @@ function classifyCli(source: string, runners: readonly string[], nonBoard: Reado
 
 const LISTS: McpLists = {
   board: BOARD_WRITE_TOOLS, exempt: WRITE_ENVELOPE_EXEMPT, custom: MCP_CUSTOM_HANDLERS, reviewed: AST_REVIEWED_FORMS,
-  families: BOARD_WRITE_FAMILIES,
+  families: BOARD_WRITE_FAMILIES, land: LAND_WRITE_TOOLS,
 };
 
 describe("board write classification (ISS-1107)", () => {
@@ -217,6 +271,7 @@ describe("board write classification (ISS-1107)", () => {
     `;
     expect(classifyMcp(fixture, {
       ...LISTS,
+      land: [],
       board: ["storybloq_ticket_create", "storybloq_both"],
       exempt: { ...LISTS.exempt, storybloq_both: "listed twice" },
       families: {
@@ -251,6 +306,41 @@ describe("board write classification (ISS-1107)", () => {
       "storybloq_both: listed but never registered",
       "storybloq_missing_family: family listed but never registered",
     ]);
+  });
+
+  it("M9 (ISS-1488): storybloq_land is classified as a land write, and the real adapter records and reports", () => {
+    expect(LAND_WRITE_TOOLS).toContain("storybloq_land");
+    const adapter = readFileSync(join(srcDir, "mcp", "board-write-tools.ts"), "utf-8");
+    const run = readFileSync(join(srcDir, "core", "land-run.ts"), "utf-8");
+    expect(classifyLandAdapter(adapter, run)).toEqual([]);
+  });
+
+  it("M9 (ISS-1488): the land rules flag each unclassified form by name", () => {
+    const fixture = `
+      server.registerTool("storybloq_raw_land", {}, async () => runMcpWriteTool(root, h));
+      registerLandTool(server, "storybloq_unlisted_land", {}, (a) => landToolCall(root, a));
+      registerLandTool(server, "storybloq_land", {}, (a) => runMcpWriteTool(root, h));
+      registerWriteTool(server, "storybloq_wrong_land", {}, async () => runMcpWriteTool(root, h));
+      const alias = registerLandTool;
+    `;
+    expect(classifyMcp(fixture, {
+      ...LISTS, board: [], families: {}, land: ["storybloq_land", "storybloq_wrong_land", "storybloq_absent_land"],
+    })).toEqual([
+      "storybloq_raw_land: calls runMcpWriteTool without registerWriteTool or an exemption",
+      "storybloq_unlisted_land: registered as a land write but not listed",
+      "storybloq_land: land write handler must only build options",
+      "storybloq_wrong_land: listed as a land write but registered without registerLandTool",
+      "registerLandTool: registration function used as a value (aliased or delegated)",
+      "storybloq_wrong_land: land write listed but never registered",
+      "storybloq_absent_land: land write listed but never registered",
+    ]);
+    const run = "export async function runLand() { await runWithBoardWriteContext(t, false, f); reportBoardWrite(c); }";
+    const noRecord = "export function registerLandTool() { const run = await other(o); landReport(run); }";
+    const noReport = "export function registerLandTool() { const run = await runLand(o, c); JSON.stringify(run); }";
+    expect(classifyLandAdapter(noRecord, run)).toEqual(["registerLandTool: does not run core runLand (no board-write recording)"]);
+    expect(classifyLandAdapter(noReport, run)).toEqual(["registerLandTool: does not render through landReport (no board-write report)"]);
+    expect(classifyLandAdapter("export function registerLandTool() { runLand(); landReport(); }", "export async function runLand() { land(); }"))
+      .toEqual(["runLand: does not run inside the board-write recorder", "runLand: does not call reportBoardWrite"]);
   });
 
   it("A1: the lists are disjoint, and only board writes carry commit in the registered schema", async () => {

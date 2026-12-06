@@ -9,11 +9,11 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
-import { commit, fixture, type Fx } from "../core/land-fixtures.js";
+import { commit, fixture, landingsOf, remoteTip, type Fx } from "../core/land-fixtures.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, "..", "..", "dist", "cli.js");
@@ -26,7 +26,7 @@ beforeAll(() => {
 beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
 
-function cli(fx: Fx, args: string[]): string {
+function cli(fx: Fx, args: string[], cwd: string = fx.board): string {
   const env: Record<string, string> = {
     HOME: fx.home,
     STORYBLOQ_GLOBAL_DIR: join(fx.home, "storybloq-global"),
@@ -36,7 +36,7 @@ function cli(fx: Fx, args: string[]): string {
     TZ: "UTC",
     CI: "1",
   };
-  const r = spawnSync(process.execPath, [CLI, "land", ...args], { cwd: fx.board, env, encoding: "utf-8", timeout: 60_000 });
+  const r = spawnSync(process.execPath, [CLI, "land", ...args], { cwd, env, encoding: "utf-8", timeout: 60_000 });
   return `exit ${r.status}\n--- stdout\n${r.stdout}--- stderr\n${r.stderr}`;
 }
 
@@ -77,4 +77,20 @@ describe("land output at the CLI boundary (ISS-1488 F1-golden)", () => {
       await expect(normalise(fx, out)).toMatchFileSnapshot(join(GOLDEN, `landed-item.${format}.txt`));
     }, 60_000);
   }
+});
+
+describe("the CLI board choice is unchanged (ISS-1488 M10)", () => {
+  it("with --repo elsewhere, the receipt lands on the board discovered from cwd, never the --repo board", async () => {
+    const here = await fixture();
+    const there = await fixture();
+    const sha = commit(there, { "b.txt": "b\n" });
+    const thereTicket = readFileSync(there.ticket.path, "utf-8");
+    // Both boards hold the same display id, so a board taken from --repo would accept the receipt.
+    expect(there.ticket.display).toBe(here.ticket.display);
+    const out = cli(there, ["HEAD", "--repo", there.repo, "--item", here.ticket.display, "--format", "json"], here.board);
+    expect(out.startsWith("exit 0\n")).toBe(true);
+    expect(remoteTip(there)).toBe(sha);
+    expect(landingsOf(here.ticket.path)).toHaveLength(1);
+    expect(readFileSync(there.ticket.path, "utf-8")).toBe(thereTicket);
+  }, 60_000);
 });

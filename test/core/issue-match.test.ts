@@ -153,3 +153,29 @@ describe("ISS-1431 matcher: the rule", () => {
     expect(probe.tokenised).toBe(150);
   });
 });
+
+describe("ISS-1431 matcher: exact thresholds and the impact cap (Codex minor on commit 1)", () => {
+  const AT = ["src/core/cache.ts"];
+  const ids = (pool: Issue[], q: { title: string; finding?: string }) => matchIssues(pool, { ...q, locations: AT }, OP).map((m) => m.id);
+
+  it("title overlap exactly 0.25 matches; 0.20 does not (body below its gate in both)", () => {
+    expect(ids([issue(30, { title: "walrus otter", location: AT })], { title: "walrus badger ferret" })).toEqual(["ISS-030"]);
+    expect(ids([issue(31, { title: "walrus otter heron", location: AT })], { title: "walrus badger ferret" })).toEqual([]);
+  });
+
+  it("body alone: title overlap 0 and body overlap exactly 0.30 matches; 3/11 does not", () => {
+    const words = "badger ferret heron";
+    const at = issue(32, { title: "yankee", impact: `${words} lemur moose narwhal okapi panda`, location: AT });
+    const below = issue(33, { title: "yankee", impact: `${words} lemur moose narwhal okapi panda quokka`, location: AT });
+    expect(ids([at], { title: "zulu", finding: words })).toEqual(["ISS-032"]);
+    expect(ids([below], { title: "zulu", finding: words })).toEqual([]);
+  });
+
+  it("words of the impact beyond character 2,000 do not count", () => {
+    const words = "badger ferret heron";
+    const within = issue(34, { title: "yankee", impact: `${words} ${"x".repeat(1990)}`, location: AT });
+    const beyond = issue(35, { title: "yankee", impact: `${"x".repeat(2001)} ${words}`, location: AT });
+    expect(ids([within], { title: "zulu", finding: words })).toEqual(["ISS-034"]);
+    expect(ids([beyond], { title: "zulu", finding: words })).toEqual([]);
+  });
+});

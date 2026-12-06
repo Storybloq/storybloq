@@ -1,4 +1,6 @@
 import { ledgerStateLine } from "../../core/ledger-state.js";
+import { todayUtc } from "../../core/ruling-lifecycle.js";
+import { matchIssues, matchQueryUsable, type IssueMatch } from "../../core/issue-match.js";
 import { displayIdOf } from "../../core/resolver.js";
 import { readyView, type ReadyView } from "../../core/landing-ready.js";
 import { receiptsGetView } from "../../core/receipts-page.js";
@@ -529,12 +531,20 @@ export async function handleIssueCreate(
   });
 
   if (!createdIssue) throw new Error("Issue not created");
+  // ISS-1431 plan A: possible duplicates, advisory only. Run after the lock
+  // is released, against the snapshot loaded before the create (the new
+  // issue is not in it), with no reread. A failure here never turns a
+  // persisted create into a reported failure.
+  const possibleDuplicates = !deduplicated && createdInState
+    ? possibleDuplicatesOf(createdIssue, createdInState)
+    : [];
   const branchWarning = !deduplicated && createdInState
     ? checkBranchAllocationWarning(root, "issue", createdInState, displayIdOf(createdIssue))
     : null;
   const warnings = branchWarning ? [branchWarning] : undefined;
   if (format === "json") {
     const envelope = successEnvelope(issueJsonBody(createdIssue)) as unknown as Record<string, unknown>;
+    if (possibleDuplicates.length > 0) envelope.possibleDuplicates = possibleDuplicates;
     return {
       output: JSON.stringify(
         deduplicated ? { ...envelope, meta: { deduplicated: true } } : envelope,
@@ -547,7 +557,21 @@ export async function handleIssueCreate(
   if (deduplicated) {
     return { output: `Issue ${displayIdOf(createdIssue)} already exists for dedupe key ${args.dedupeKey}.` };
   }
-  return { output: `Created issue ${displayIdOf(createdIssue)}: ${createdIssue.title}`, ...(warnings && { warnings }) };
+  const advisory = possibleDuplicates.length > 0
+    ? `\nPossible duplicates: ${possibleDuplicates.slice(0, 3).map((m) => `${m.displayId} (${m.title})`).join("; ")}. See storybloq issue search.`
+    : "";
+  return { output: `Created issue ${displayIdOf(createdIssue)}: ${createdIssue.title}${advisory}`, ...(warnings && { warnings }) };
+}
+
+/** ISS-1431 plan A: the advisory for a created issue; empty when it cannot match or the matcher fails. */
+function possibleDuplicatesOf(issue: Issue, before: ProjectState): IssueMatch[] {
+  const query = { title: issue.title, finding: issue.impact.slice(0, 2000), locations: issue.location, components: issue.components, selfId: issue.id };
+  if (!matchQueryUsable(query)) return [];
+  try {
+    return matchIssues(before.activeIssues, query, todayUtc());
+  } catch {
+    return [];
+  }
 }
 
 export async function handleIssueUpdate(

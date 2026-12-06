@@ -6,7 +6,7 @@
  * exactly its own files and leaves the tree clean.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureTools, cleanupTempDirs, git, headFiles, headSha, indexEntries, isolateGit, makeProjectRepo, porcelain } from "./board-git-fixtures.js";
 import { handleCheckpointEnable } from "../../src/cli/commands/checkpoint.js";
@@ -97,6 +97,20 @@ describe("T-567 W1 to W3 (overlap): a refusal writes nothing, with commit:true",
     });
     expect(reply.isError).toBe(true);
     expect(reply.text).toMatch(/ruling_overlap_unresolved/);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("W5 (F12): supersede with new text refuses while the configured root is unreadable", async () => {
+    const { root, tools, seedId } = await board();
+    const cfgPath = join(root, ".story", "config.json");
+    const cfg = JSON.parse(readFileSync(cfgPath, "utf-8")) as Record<string, unknown>;
+    writeFileSync(cfgPath, JSON.stringify({ ...cfg, orchestrator: join(root, "..", "no-such-root") }, null, 2));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "point at a root that is not there");
+    const before = snapshot(root);
+    const reply = await tools.call("storybloq_ruling_supersede", { id: seedId, ...WHO, text: TEXT, scopeTags: ["logs"], commit: true });
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toMatch(/ruling_root_scan_incomplete/);
     expect(snapshot(root)).toEqual(before);
   });
 

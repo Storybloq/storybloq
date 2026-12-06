@@ -790,6 +790,11 @@ export async function handleRulingSupersede(
     const recordedBy = requireCallerIdentity(args.clientTaskId);
     // T-567: the answer-shape gate runs first on the new ruling's text.
     checkRulingText({ text: args.text, context: args.context, alternatives: args.alternatives, asQuestion: args.asQuestion });
+    // T-567: the overlap gate covers a superseding create too. The relation
+    // is supersedes, so only the scans can refuse here: an unreadable
+    // configured root refuses exactly as `ruling create --supersedes` does.
+    const gate = gateContext(root);
+    checkRelations(relationChoice({ supersedes: oldId }), { tags: args.scopeTags ?? [], cited: new Set(), excludeId: newId }, gate.local, gate.root, gate.opDate);
     const refusal = validateSupersedeCandidate(rulings, newId, oldId, { branch: args.branch });
     if (refusal) {
       throw new CliValidationError("invalid_input", `Cannot supersede ${oldId}: ${refusal.detail}`);

@@ -11,9 +11,35 @@
  * Every refusal row snapshots the .story bytes of both boards and asserts
  * nothing changed.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * F13: every path the bounded reader and the directory scan touch, while
+ * `reads.on` is set. A passthrough: behaviour is unchanged.
+ */
+const reads = vi.hoisted(() => ({ on: false, paths: [] as string[] }));
+vi.mock("../../src/core/bounded-read.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/core/bounded-read.js")>();
+  return {
+    ...real,
+    readBoundedFileDetailed: (path: string, maxBytes?: number) => {
+      if (reads.on) reads.paths.push(path);
+      return real.readBoundedFileDetailed(path, maxBytes);
+    },
+  };
+});
+vi.mock("../../src/core/readdir-safe.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/core/readdir-safe.js")>();
+  return {
+    ...real,
+    readdirSafe: (dir: string) => {
+      if (reads.on) reads.paths.push(dir);
+      return real.readdirSafe(dir);
+    },
+  };
+});
 import { mkdtemp, rm } from "node:fs/promises";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initProject } from "../../src/core/init.js";
@@ -353,8 +379,21 @@ describe("T-567 G3a, G3b, G6, H1: the root board", () => {
     mkdirSync(sibling);
     await initProject(sibling, { name: "sibling" });
     await seed(sibling, ["c", "d"]);
-    await expect(create(node, { scopeTags: ["a", "b"] })).rejects.toThrow(new RegExp(`${rr} \\(root\\)`));
-    await expect(create(node, { scopeTags: ["c", "d"] })).resolves.toMatch(/^r-/);
+    reads.paths = [];
+    reads.on = true;
+    try {
+      await expect(create(node, { scopeTags: ["a", "b"] })).rejects.toThrow(new RegExp(`${rr} \\(root\\)`));
+      await expect(create(node, { scopeTags: ["c", "d"] })).resolves.toMatch(/^r-/);
+    } finally {
+      reads.on = false;
+    }
+    // Only the local board and the configured root are read; the sibling, a
+    // board one guessed path away, never is, not even to be discarded.
+    // The root is read through its resolved path (/private/var on macOS).
+    const under = (dir: string) => (p: string) => p.startsWith(join(dir, ".story")) || p.startsWith(join(realpathSync(dir), ".story"));
+    expect(reads.paths.filter(under(node))).not.toEqual([]);
+    expect(reads.paths.filter(under(orch))).not.toEqual([]);
+    expect(reads.paths.filter((p) => !under(node)(p) && !under(orch)(p))).toEqual([]);
   });
 
   it("H1a: a configured root that cannot be read refuses, with no write", async () => {
@@ -383,6 +422,28 @@ describe("T-567 G3a, G3b, G6, H1: the root board", () => {
     rmSync(orch, { recursive: true, force: true });
     const id2 = await create(node, { scopeTags: ["q", "r"], unrelated: true });
     expect(record(node, id2).unrelatedTo).toEqual([]);
+  });
+
+  it("F12: supersede --text with an unreadable configured root refuses like create --supersedes, with no write", async () => {
+    const { node, orch } = await linked();
+    const old = await seed(node, []);
+    breakRoot(orch);
+    const before = [bytes(node), bytes(orch)];
+    await expect(create(node, { supersedes: old })).rejects.toThrow(/^ruling_root_scan_incomplete/);
+    await expect(handleRulingSupersede(old, { ...WHO, text: TEXT, scopeTags: [] }, "json", node)).rejects.toThrow(/^ruling_root_scan_incomplete: .*unreadable entries/);
+    expect([bytes(node), bytes(orch)]).toEqual(before);
+    rmSync(orch, { recursive: true, force: true });
+    const gone = bytes(node);
+    await expect(handleRulingSupersede(old, { ...WHO, text: TEXT, scopeTags: [] }, "json", node)).rejects.toThrow(/^ruling_root_scan_incomplete: the root board cannot be read/);
+    expect(bytes(node)).toEqual(gone);
+  });
+
+  it("F12b: supersede --text with a readable root still succeeds, and a root candidate never blocks it", async () => {
+    const { node, orch } = await linked();
+    await seed(orch, ["a", "b"]);
+    const old = await seed(node, []);
+    const out = await handleRulingSupersede(old, { ...WHO, text: TEXT, scopeTags: ["a", "b"] }, "json", node);
+    expect(record(node, JSON.parse(out.output).data.id as string).supersedes).toBe(old);
   });
 
   it("H1d: unrelated with supersede --create is ambiguous before anything is read, dangling or not, with no write", async () => {

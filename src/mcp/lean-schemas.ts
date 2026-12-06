@@ -1,6 +1,7 @@
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { hideLegacyTools } from "./tool-profile.js";
+import { aliasCallHandler } from "./input-aliases.js";
 
 /**
  * Drops the `$schema` header the SDK stamps onto every advertised tool schema.
@@ -59,6 +60,12 @@ export function withLeanToolSchemas(server: McpServer): void {
 
   const original = low.setRequestHandler.bind(low) as LowLevelServer["setRequestHandler"];
   low.setRequestHandler = (schema, handler) => {
+    // ISS-1482: input aliases are read before the SDK validates a call's
+    // arguments, so the advertised schemas never change.
+    if (schema === CallToolRequestSchema) {
+      original(schema, aliasCallHandler(server, handler));
+      return;
+    }
     if (schema !== ListToolsRequestSchema) {
       // Everything else passes through untouched, including the result
       // validation Server installs around tools/call.

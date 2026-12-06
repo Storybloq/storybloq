@@ -15,7 +15,7 @@ import { loadProject } from "../../../src/core/project-loader.js";
 import { registerAllTools } from "../../../src/mcp/tools.js";
 import { handleTicketUpdate, handleTicketList } from "../../../src/cli/commands/ticket.js";
 import { handleIssueUpdate } from "../../../src/cli/commands/issue.js";
-import { normalizeStatusAlias } from "../../../src/core/status-alias.js";
+import { normaliseEnum } from "../../../src/core/input-aliases.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -45,14 +45,14 @@ async function connect(root: string): Promise<Client> {
 }
 
 describe("ISS-1430 commit 5: the alias rule", () => {
-  it("only the three in-progress spellings, in any case, become inprogress", () => {
-    for (const v of ["in_progress", "in-progress", "in progress", "IN_PROGRESS", "In Progress"]) expect(normalizeStatusAlias(v)).toBe("inprogress");
-    for (const v of ["done", "inprogress", "open", "progress", "in__progress", 7, undefined]) expect(normalizeStatusAlias(v)).toBe(v);
+  it("ISS-1482: the three in-progress spellings, in any case, still become inprogress; the rule now lives in the one table", () => {
+    for (const v of ["in_progress", "in-progress", "in progress", "IN_PROGRESS", "In Progress"]) expect(normaliseEnum("ticket", "status", v).value).toBe("inprogress");
+    for (const v of ["inprogress", "progress", "in__progress", 7, undefined]) expect(normaliseEnum("ticket", "status", v).value).toBe(v);
   });
 });
 
 describe("ISS-1430 commit 5: through the real MCP SDK", () => {
-  it.each(["in_progress", "in-progress", "In Progress"])("ticket_update and issue_update with %j write the canonical bytes, silently", async (alias) => {
+  it.each(["in_progress", "in-progress", "In Progress"])("ISS-1482: ticket_update and issue_update with %j write the canonical bytes, now with exactly one note each", async (alias) => {
     const root = await board();
     const client = await connect(root);
     const t = await client.callTool({ name: "storybloq_ticket_update", arguments: { id: "T-001", status: alias } });
@@ -64,10 +64,13 @@ describe("ISS-1430 commit 5: through the real MCP SDK", () => {
     expect(await stored(root, "issues", "ISS-001")).toBe("inprogress");
     const raw = await readFile(join(root, ".story", "tickets", "T-001.json"), "utf-8");
     expect(raw).toContain('"status": "inprogress"');
-    expect(JSON.stringify([t.content, i.content])).not.toContain("read as");
+    for (const r of [t, i]) {
+      const text = (r.content as Array<{ text: string }>).map((c) => c.text).join("\n");
+      expect(text.split(`Note: status "${alias}" read as "inprogress"`)).toHaveLength(2);
+    }
   });
 
-  it("list filters accept an alias; canonical input, an omitted status and a non-string value behave as today; done is refused", async () => {
+  it("list filters accept an alias; canonical input, an omitted status and a non-string value behave as today; a word outside the table is refused with the shared text", async () => {
     const root = await board();
     const client = await connect(root);
     await client.callTool({ name: "storybloq_ticket_update", arguments: { id: "T-001", status: "inprogress" } });
@@ -80,9 +83,9 @@ describe("ISS-1430 commit 5: through the real MCP SDK", () => {
     expect(await stored(root, "tickets", "T-001")).toBe("inprogress");
     const seven = await client.callTool({ name: "storybloq_ticket_update", arguments: { id: "T-001", status: 7 } });
     expect(seven.isError).toBe(true);
-    const done = await client.callTool({ name: "storybloq_issue_update", arguments: { id: "ISS-001", status: "done" } });
-    expect(done.isError).toBe(true);
-    expect(JSON.stringify(done.content)).toContain("inprogress");
+    const finished = await client.callTool({ name: "storybloq_issue_update", arguments: { id: "ISS-001", status: "finished" } });
+    expect(finished.isError).toBe(true);
+    expect((finished.content as Array<{ text: string }>)[0]!.text).toBe('[invalid_input] Unknown issue status "finished": must be one of open, inprogress, resolved');
     await client.close();
   });
 

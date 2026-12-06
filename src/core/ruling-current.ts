@@ -9,7 +9,7 @@
  * root) is reported as a diagnostic, and every ruling downstream of it is
  * kept out of the heads: an uncertain chain is never listed as current.
  */
-import { extendedByFor, resolveCitation, type CitationResolution, type CitationResolutionContext } from "./ruling.js";
+import { resolveCitation, type CitationResolution, type CitationResolutionContext } from "./ruling.js";
 import { isEffectivelyAccepted } from "./ruling-lifecycle.js";
 import type { Ruling } from "../models/ruling.js";
 
@@ -78,16 +78,50 @@ function descendants(ctx: CitationResolutionContext, start: readonly string[]): 
 }
 
 /** The rulings a head replaced, oldest first, walking `supersedes` back with a visited set. */
-function ancestry(ctx: CitationResolutionContext, head: string): string[] {
-  const chain = [head];
-  const seen = new Set(chain);
-  let cur = ctx.rulingsById.get(head)?.supersedes ?? null;
-  while (cur !== null && !seen.has(cur)) {
-    seen.add(cur);
-    chain.unshift(cur);
-    cur = ctx.rulingsById.get(cur)?.supersedes ?? null;
+/**
+ * The supersedes chain ending at a head, oldest first. Memoised per board
+ * (Codex minor m2): each id's chain is computed once, so heads that share
+ * ancestors never walk a long chain twice. A walk that meets an id already
+ * on its own path stops there, as before.
+ */
+function ancestryOf(ctx: CitationResolutionContext): (head: string) => string[] {
+  const memo = new Map<string, readonly string[]>();
+  return (head) => {
+    const path: string[] = [];
+    const seen = new Set<string>();
+    let base: readonly string[] = [];
+    let cur: string | null = head;
+    while (cur !== null && !seen.has(cur)) {
+      const known = memo.get(cur);
+      if (known !== undefined && !known.some((id) => seen.has(id))) {
+        base = known;
+        break;
+      }
+      seen.add(cur);
+      path.push(cur);
+      cur = ctx.rulingsById.get(cur)?.supersedes ?? null;
+    }
+    let chain: readonly string[] = base;
+    for (let i = path.length - 1; i >= 0; i--) {
+      chain = [...chain, path[i]!];
+      memo.set(path[i]!, chain);
+    }
+    return [...chain];
+  };
+}
+
+/** Which rulings extend each id, built once per board (Codex minor m2). */
+function extendedByIndex(ctx: CitationResolutionContext): ReadonlyMap<string, string[]> {
+  const index = new Map<string, string[]>();
+  for (const r of ctx.rulingsById.values()) {
+    for (const target of new Set(r.extends ?? [])) {
+      const list = index.get(target);
+      if (list) list.push(r.id);
+      else index.set(target, [r.id]);
+    }
   }
-  return chain;
+  for (const list of index.values()) list.sort();
+  return index;
 }
 
 function sorted(ids: Iterable<string>): string[] {
@@ -155,7 +189,8 @@ function boardCurrent(
         tainted.add(r.id);
     }
   }
-  const rulings = [...ctx.rulingsById.values()];
+  const ancestry = ancestryOf(ctx);
+  const extendedBy = extendedByIndex(ctx);
   return candidates.filter((id) => !tainted.has(id)).map((id) => {
     const r = ctx.rulingsById.get(id)!;
     return {
@@ -165,9 +200,9 @@ function boardCurrent(
       date: r.date,
       createdAt: r.createdAt ?? null,
       scopeTags: r.scopeTags,
-      chain: ancestry(ctx, id),
+      chain: ancestry(id),
       extends: sorted(r.extends ?? []),
-      extendedBy: extendedByFor(rulings, id),
+      extendedBy: [...(extendedBy.get(id) ?? [])],
     };
   });
 }
@@ -261,7 +296,8 @@ export function rulingCurrent(local: CitationResolutionContext, opDate: string, 
 
   const byTag = new Map<string, CurrentHead[]>();
   for (const h of heads) {
-    for (const tag of h.scopeTags.length > 0 ? h.scopeTags : [UNTAGGED]) {
+    // Codex minor m1: a tag listed twice still files the head once.
+    for (const tag of h.scopeTags.length > 0 ? new Set(h.scopeTags) : [UNTAGGED]) {
       if (scope !== undefined && tag !== scope) continue;
       const list = byTag.get(tag);
       if (list) list.push(h);

@@ -21,7 +21,9 @@ import {
   handleRulingSupersede,
 } from "../../src/cli/commands/ruling.js";
 import { loadProject } from "../../src/core/project-loader.js";
-import type { RulingCurrent } from "../../src/core/ruling-current.js";
+import { formatRulingCurrentMd, type RulingCurrent } from "../../src/core/ruling-current.js";
+import { extendedByFor } from "../../src/core/ruling.js";
+import { loadRulingsSafe } from "../../src/core/ruling-loader.js";
 
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
@@ -309,5 +311,37 @@ describe("T-567 C4: diagnostics, never a current head", () => {
     expect(out.output).toContain("## logs");
     expect(out.output).toContain(`- ${a} (local, 2026-11-12)`);
     expect(out.output).toMatch(/## Diagnostics\n- root-not-configured \(root\)/);
+  });
+});
+
+describe("T-567 Codex minors on ruling current (m1, m2)", () => {
+  it("m1: a head whose scope tags repeat a tag is filed once in that group, in JSON and Markdown", async () => {
+    const root = await project();
+    const id = await create(root, ["logs"]);
+    rewrite(root, id, (r) => ({ ...r, scopeTags: ["logs", "logs"] }));
+    const r = await current(root);
+    const logs = r.groups.find((g) => g.tag === "logs");
+    expect(logs?.heads.map((h) => h.id)).toEqual([id]);
+    const md = formatRulingCurrentMd(r);
+    expect(md.split(id).length - 1).toBe(1);
+  });
+
+  it("m2: on a shared chain, chains and extendedBy are exactly what a full scan gives", async () => {
+    const root = await project();
+    const a = await create(root, ["logs"]);
+    const b = await supersede(root, a, ["logs"]);
+    const c = await supersede(root, b, ["logs"]);
+    const d = await create(root, ["audit"]);
+    const x = await create(root, ["logs"], { extends: [c, d], unrelated: undefined });
+    const y = await create(root, ["logs"], { extends: [c], unrelated: undefined });
+    const r = await current(root);
+    const heads = new Map(r.groups.flatMap((g) => g.heads).map((h) => [h.id, h]));
+    expect(heads.get(c)?.chain).toEqual([a, b, c]);
+    expect(heads.get(c)?.extendedBy).toEqual([x, y].sort());
+    expect(heads.get(d)?.extendedBy).toEqual([x]);
+    expect(heads.get(x)?.extendedBy).toEqual([]);
+    // Equal to the per-head full scan the index replaced.
+    const all = loadRulingsSafe(root).rulings;
+    for (const h of heads.values()) expect(h.extendedBy).toEqual(extendedByFor(all, h.id));
   });
 });

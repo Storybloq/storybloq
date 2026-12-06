@@ -78,6 +78,11 @@ const RULINGS_ANCHORS = {
     "takes it from the session, or from `target`",
     "supersede EVERY copy",
     "one superseding ruling per copy",
+    // T-567 commit 7: relations, endings, what binds now, and the G2 limit.
+    "`--supersedes`, `--extends` or `--unrelated`",
+    "`ruling complete <id> --reason` (spent)",
+    "`ruling current [--scope <tag>]`",
+    "the Mac Decisions column still files an ended ruling under Current",
   ],
   absence: ["paste the ruling", "proves the plan follows"],
 } as const;

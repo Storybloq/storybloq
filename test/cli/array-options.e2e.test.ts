@@ -1084,6 +1084,30 @@ const MATRIX: Coverage[] = [
     },
   },
   {
+    key: "issue search --components",
+    check: (dir) => {
+      const made = run(dir, "issue", "create", "--title", "Ledger cache drops records", "--severity", "low",
+        "--impact", "x", "--components", "cli,mcp", "--location", "src/a,b.ts:10");
+      expect(made.code, made.out).toBe(0);
+      const res = run(dir, "issue", "search", "--title", "Ledger cache drops records", "--components", "cli,mcp", "--format", "json");
+      expect(res.code, res.out).toBe(0);
+      const [m] = (JSON.parse(res.out) as { data: Array<Record<string, unknown>> }).data;
+      expect(m!.sharedComponents).toEqual(["cli", "mcp"]);
+    },
+  },
+  {
+    key: "issue search --location",
+    check: (dir) => {
+      const made = run(dir, "issue", "create", "--title", "Ledger cache drops records", "--severity", "low",
+        "--impact", "x", "--components", "cli,mcp", "--location", "src/a,b.ts:10");
+      expect(made.code, made.out).toBe(0);
+      const res = run(dir, "issue", "search", "--title", "Ledger cache drops records", "--location", "src/a,b.ts", "--format", "json");
+      expect(res.code, res.out).toBe(0);
+      const [m] = (JSON.parse(res.out) as { data: Array<Record<string, unknown>> }).data;
+      expect(m!.sharedLocations).toEqual(["src/a,b.ts:10"]);
+    },
+  },
+  {
     key: "issue update --components",
     check: (dir) => {
       seedIssue(dir);

@@ -25,6 +25,7 @@ import {
 } from "./helpers.js";
 import { arrayOption, arrayOptions, arrayPositional } from "./array-options.js";
 import { handleIssueSearch } from "./commands/issue-search.js";
+import { checkIssueCreateArgs, ISSUE_TEMPLATE, templatePrefill } from "./commands/issue-template.js";
 import {
   handleCapabilityList,
   handleCapabilityGet,
@@ -72,7 +73,7 @@ const LITERAL_DROP_BLANK = { comma: "literal", empty: "drop", trim: "never" } as
 /** Payload value where a comma is legal and a blank must still reach validation. */
 const LITERAL_KEEP_BLANK = { comma: "literal", empty: "preserve", trim: "never" } as const;
 import { parseMetadataValue } from "./commands/metadata.js";
-import { formatError, formatLedgerIntegrity, noProjectFoundOutput, ExitCode } from "../core/output-formatter.js";
+import { formatError, formatLedgerIntegrity, noProjectFoundOutput, ExitCode, successEnvelope } from "../core/output-formatter.js";
 import { discoverIntegrityRoot, scanLedgerIntegrity } from "../core/ledger-integrity.js";
 import type { IssueSourceRefInput } from "../models/issue.js";
 
@@ -2326,6 +2327,11 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   demandOption: true,
                   describe: "Issue severity",
                 })
+                .middleware((a) => templatePrefill(a), true)
+                .option("template", {
+                  type: "boolean",
+                  describe: "Print the filing template and exit; takes no other create option",
+                })
                 .option("impact", {
                   type: "string",
                   describe: "Impact description",
@@ -2355,12 +2361,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   describe: "Reviewer or agent that created the issue",
                 })
                 .conflicts("impact", "stdin")
-                .check((a) => {
-                  if (!a.impact && !a.stdin) {
-                    throw new Error("Specify either --impact or --stdin");
-                  }
-                  return true;
-                }),
+                .check((a) => checkIssueCreateArgs(a)),
               {
                 components: { ...SPLIT_LIST, describe: "Affected components" },
                 "related-tickets": { ...SPLIT_LIST, describe: "Related ticket IDs" },
@@ -2374,6 +2375,11 @@ export function registerIssueCommand(yargs: Argv): Argv {
             )))(y)),
           async (argv) => {
             const format = parseOutputFormat(argv.format);
+            // ISS-1431: the template needs no project, no stdin and no write.
+            if (argv.template === true) {
+              writeOutput(format === "json" ? JSON.stringify(successEnvelope({ template: ISSUE_TEMPLATE }), null, 2) : ISSUE_TEMPLATE, format);
+              return;
+            }
             const root = (
               await import("../core/project-root-discovery.js")
             ).discoverProjectRoot();

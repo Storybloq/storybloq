@@ -152,8 +152,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "issue create",
     description: "Create a new issue",
-    usage: "storybloq issue create --title <value> --severity <value> [--impact <value>] [--stdin] [--phase <value>] [--dedupe-key <value>] [--created-by <value>] [--components <value>] [--related-tickets <value>] [--location <value>] [--source-ref <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--commit] [--format <json|md>]",
-    flags: ["--title", "--severity", "--impact", "--stdin", "--phase", "--dedupe-key", "--created-by", "--components", "--related-tickets", "--location", "--source-ref", "--cites-ruling", "--priority", "--waiting-on", "--format", "--commit"],
+    usage: "storybloq issue create --title <value> --severity <value> [--impact <value>] [--stdin] [--phase <value>] [--dedupe-key <value>] [--created-by <value>] [--components <value>] [--related-tickets <value>] [--location <value>] [--source-ref <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--template] [--commit] [--format <json|md>]",
+    flags: ["--title", "--severity", "--template", "--impact", "--stdin", "--phase", "--dedupe-key", "--created-by", "--components", "--related-tickets", "--location", "--source-ref", "--cites-ruling", "--priority", "--waiting-on", "--format", "--commit"],
   },
   {
     name: "issue update",

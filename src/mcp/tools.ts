@@ -4,6 +4,7 @@
  * Storybloq tools use a shared read/write pipeline:
  *   loadProject(root) → build CommandContext → call handler → classify result
  */
+import { ISSUE_FILING_SHAPE } from "../cli/commands/issue-template.js";
 import { handleIssueSearch, refuseMatchWithFilters } from "../cli/commands/issue-search.js";
 import { handleReceiptAdd } from "../cli/commands/receipt.js";
 import { BRIEF_BUDGET_MAX, BRIEF_BUDGET_MIN, handleBrief } from "../cli/commands/brief.js";
@@ -1195,7 +1196,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
   // --- Issue write tools ---
 
   registerWriteTool(server, "storybloq_issue_create", {
-    description: "Create a new issue. Concurrent creates get distinct sequential IDs.",
+    description: `Create a new issue. Concurrent creates get distinct sequential IDs. ${ISSUE_FILING_SHAPE}`,
     inputSchema: {
       title: z.string(),
       severity: z.enum(ISSUE_SEVERITIES),

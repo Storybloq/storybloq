@@ -57,8 +57,6 @@ async function board(): Promise<string> {
   await i("ISS-001.json", issue({}));
   await i("ISS-002.json", `{ "id": "ISS-002", "apiKey": "${API_KEY}", `);
   await i("ISS-003.json", issue({ id: "ISS-003", severity: SECRET }));
-  await i("ISS-009.json", issue({ id: "ISS-009" }));
-  await chmod(join(root, ".story", "issues", "ISS-009.json"), 0o000);
   return root;
 }
 
@@ -92,16 +90,30 @@ describe("ISS-1430 commit 1: bounded exclusions", () => {
   });
 
   it.skipIf(isRoot)("an unreadable file is recorded as a read failure with its errno only (skipped as root, where chmod 000 still reads)", async () => {
-    const { state, warnings } = await loadProject(await board());
+    const root = await board();
+    await writeFile(join(root, ".story", "issues", "ISS-009.json"), issue({ id: "ISS-009" }));
+    await chmod(join(root, ".story", "issues", "ISS-009.json"), 0o000);
+    const { state, warnings } = await loadProject(root);
     expect(state.excludedIssues.find((r) => r.file === ".story/issues/ISS-009.json")).toEqual({ kind: "issue", file: ".story/issues/ISS-009.json", reason: "read", fileIdentity: "ISS-009", errno: "EACCES" });
     expect(warnings.find((w) => w.file === ".story/issues/ISS-009.json")!.message).toBe(".story/issues/ISS-009.json could not be read (EACCES)");
   });
 
-  it("the filename identity is recovered from Windows-style relative paths too", () => {
-    expect(fileIdentityOf("ticket", ".story\\tickets\\T-003.json")).toBe("T-003");
-    expect(fileIdentityOf("issue", ".story\\issues\\ISS-003.json")).toBe("ISS-003");
-    expect(fileIdentityOf("ticket", `.story\\tickets\\${HASH_T}.json`)).toBe(HASH_T);
-    expect(fileIdentityOf("issue", ".story/issues/ISS-003.json")).toBe("ISS-003");
+  it("the filename identity comes from the directory entry name, never a parsed path", async () => {
+    expect(fileIdentityOf("ticket", "T-003.json")).toBe("T-003");
+    expect(fileIdentityOf("issue", "ISS-003.json")).toBe("ISS-003");
+    expect(fileIdentityOf("ticket", `${HASH_T}.json`)).toBe(HASH_T);
+    expect(fileIdentityOf("issue", "unrelated\\ISS-003.json")).toBeUndefined();
+    expect(fileIdentityOf("issue", ".story/issues/ISS-003.json")).toBeUndefined();
+    if (process.platform !== "win32") {
+      // On POSIX a backslash is a legal filename character: this file is not ISS-003.
+      const root = await board();
+      await writeFile(join(root, ".story", "issues", "unrelated\\ISS-003.json"), "{ not json");
+      const { state } = await loadProject(root);
+      const odd = state.excludedIssues.find((r) => r.file === ".story/issues/unrelated\\ISS-003.json")!;
+      expect(odd).toEqual({ kind: "issue", file: ".story/issues/unrelated\\ISS-003.json", reason: "parse" });
+      expect(state.excludedIssues.find((r) => r.file === ".story/issues/ISS-003.json")!.fileIdentity).toBe("ISS-003");
+      expect(state.excludedTickets.find((r) => r.file === ".story/tickets/T-003.json")!.fileIdentity).toBe("T-003");
+    }
   });
 
   it("neither the records nor the LoadWarning messages carry a secret, a path, a control character, a big value or parser text", async () => {

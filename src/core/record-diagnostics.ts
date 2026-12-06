@@ -4,7 +4,6 @@
  * validated id or a member of a small safe vocabulary; raw JSON.parse, file
  * system and zod messages never appear.
  */
-import { win32 } from "node:path";
 import type { ZodIssue } from "zod";
 import {
   ISSUE_CANONICAL_ID_REGEX,
@@ -43,10 +42,12 @@ function canonicalRegex(kind: ExcludedKind): RegExp {
   return kind === "ticket" ? TICKET_CANONICAL_ID_REGEX : ISSUE_CANONICAL_ID_REGEX;
 }
 
-/** The filename stem, only when it is a display or canonical id of the kind. */
-export function fileIdentityOf(kind: ExcludedKind, file: string): string | undefined {
-  // path.win32.basename accepts both separators; relative() gives backslashes on Windows.
-  const stem = win32.basename(file).replace(/\.json$/, "");
+/**
+ * The stem of a directory entry's own filename (as readdir returned it, never
+ * a path), only when it is a display or canonical id of the kind.
+ */
+export function fileIdentityOf(kind: ExcludedKind, entryName: string): string | undefined {
+  const stem = entryName.replace(/\.json$/, "");
   return displayRegex(kind).test(stem) || canonicalRegex(kind).test(stem) ? stem : undefined;
 }
 

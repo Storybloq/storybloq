@@ -2516,7 +2516,7 @@ async function loadDirectory<T>(
       const result = schema.safeParse(parsed);
       if (!result.success) {
         const record = excludedKind
-          ? excludedRecord(excludedKind, relPath, "schema", { ...identityOf(excludedKind, parsed), ...schemaDetail(parsed, result.error.issues) })
+          ? excludedRecord(excludedKind, relPath, entry, "schema", { ...identityOf(excludedKind, parsed), ...schemaDetail(parsed, result.error.issues) })
           : null;
         if (record) extras.excluded?.push(record);
         warnings.push({
@@ -2568,7 +2568,7 @@ async function loadDirectory<T>(
       }
     } catch (err) {
       const errno = stage === "read" ? errnoOf(err) : undefined;
-      const record = excludedKind ? excludedRecord(excludedKind, relPath, stage, errno ? { errno } : {}) : null;
+      const record = excludedKind ? excludedRecord(excludedKind, relPath, entry, stage, errno ? { errno } : {}) : null;
       if (record) extras.excluded?.push(record);
       warnings.push({
         file: relPath,
@@ -2598,14 +2598,15 @@ async function loadDirectory<T>(
   return results;
 }
 
-/** ISS-1430: one bounded exclusion record; `fileIdentity` comes from the filename for every reason. */
+/** ISS-1430: one bounded exclusion record; `fileIdentity` comes from the readdir entry name for every reason. */
 function excludedRecord(
   kind: ExcludedKind,
   file: string,
+  entryName: string,
   reason: ExcludedRecord["reason"],
   detail: Omit<Partial<ExcludedRecord>, "kind" | "file" | "reason">,
 ): ExcludedRecord {
-  const fileIdentity = fileIdentityOf(kind, file);
+  const fileIdentity = fileIdentityOf(kind, entryName);
   return { kind, file, reason, ...(fileIdentity ? { fileIdentity } : {}), ...detail };
 }
 

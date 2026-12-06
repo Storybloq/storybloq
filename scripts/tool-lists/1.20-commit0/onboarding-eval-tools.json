@@ -41,6 +41,7 @@
     "storybloq_issue_meta_set",
     "storybloq_issue_meta_unset",
     "storybloq_issue_update",
+    "storybloq_land",
     "storybloq_lesson_create",
     "storybloq_lesson_digest",
     "storybloq_lesson_get",

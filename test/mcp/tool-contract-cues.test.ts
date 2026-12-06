@@ -472,18 +472,11 @@ describe("tool description contract (T-460)", () => {
     // says it pushes, how a hold is reported, and that an unknown outcome or a
     // failed receipt may follow a push that landed). Ceiling unchanged.
     // ISS-1488 commit 3: the sha field names the base..head form, 91,546.
-    // T-567 adds the two ending tools (complete, expire) at their
-    // reference.md one-liners, plus the four new `status` filter values on
-    // ruling_list. Measured: 98,719 without the two tools, 100,130 with them
-    // (feature cost 1,411, all schema and one-line description), so the
-    // ceiling is the floor plus that cost per T-523's rule: 101,541, rounded
-    // up to 101,600. Round-1 review (F6) reworded the ruling_list `status`
-    // description: 100,128 bytes, 2 fewer, so floor plus cost is 101,539,
-    // which still rounds up to 101,600.
-    // T-567 commit 4 adds asQuestion to create, supersede and propose, and
-    // context plus asQuestion to checkpoint_resolve: 100,128 -> 100,500
-    // bytes (372, all schema). Under the ceiling, so no raise.
-    expect(bytes).toBeLessThan(101_600);
+    // T-567 (ruling complete and expire as storybloq_ruling_write actions,
+    // the ruling_list status values, asQuestion and context, and
+    // storybloq_ruling_current), measured on its own base: 90,513 bytes at
+    // 9e13823a, 91,978 at the T-567 head (cost 1,465). Ceiling unchanged.
+    expect(bytes).toBeLessThan(99_000);
   });
 
   it("still advertises every tool, so the trim cut prose and not surface", async () => {

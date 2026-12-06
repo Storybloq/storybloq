@@ -36,7 +36,7 @@ export async function rulingDryRun(root: string, opDate: string = todayUtc()) {
   // Read-only means no recovery either: a pending transaction is refused
   // before anything is read, so the report never mixes two snapshots and no
   // journal is replayed or removed (Codex N1).
-  if (await transactionJournalPresent(join(root, ".story"))) throw new Error(`${root}: ${PENDING_JOURNAL_MESSAGE}`);
+  if (await transactionJournalPresent(join(root, ".story"))) throw new Error(PENDING_JOURNAL_MESSAGE);
   const scan = loadRulingsSafe(root);
   // Built exactly as `ruling current` builds it (handleRulingCurrent).
   const base = buildCitationResolutionContext(scan.rulings, scan.unavailableIds, scan.scanCompleteness, scan.hasUnrecoverableEntries, opDate);

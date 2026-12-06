@@ -66,7 +66,10 @@ describe("T-567 N1: the dry run refuses a pending transaction and writes nothing
     await writeFile(temp, "{}\n");
     await writeFile(join(root, ".story", ".txn.json"), JSON.stringify({ entries: [{ op: "write", target, tempPath: temp }], commitStarted: true }));
     const before = await treeBytes(join(root, ".story"));
-    await expect(rulingDryRun(root, "2026-11-12")).rejects.toThrow(/pending transaction journal present/);
+    const refused = await rulingDryRun(root, "2026-11-12").then(() => null, (e: unknown) => (e as Error).message);
+    expect(refused).toMatch(/pending transaction journal present/);
+    // The report is meant to be shareable: the refusal never carries the supplied path.
+    expect(refused).not.toContain(root);
     expect(await treeBytes(join(root, ".story"))).toEqual(before);
   });
 });

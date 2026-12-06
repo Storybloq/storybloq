@@ -22,9 +22,9 @@
  * no status, and production ruling_current's heads, exclusions and
  * diagnostics.
  */
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadProject } from "../src/core/project-loader.js";
+import { loadProjectNoRecover, PENDING_JOURNAL_MESSAGE, transactionJournalPresent } from "../src/core/project-loader.js";
 import { loadRulingsSafe, loadUpwardBoard } from "../src/core/ruling-loader.js";
 import { buildCitationResolutionContext } from "../src/core/ruling.js";
 import { endingOf, isEffectivelyAccepted, todayUtc } from "../src/core/ruling-lifecycle.js";
@@ -33,13 +33,17 @@ import { rulingCurrent } from "../src/core/ruling-current.js";
 
 /** The dry run's counts for one board, read-only. Exported for its test. */
 export async function rulingDryRun(root: string, opDate: string = todayUtc()) {
+  // Read-only means no recovery either: a pending transaction is refused
+  // before anything is read, so the report never mixes two snapshots and no
+  // journal is replayed or removed (Codex N1).
+  if (await transactionJournalPresent(join(root, ".story"))) throw new Error(`${root}: ${PENDING_JOURNAL_MESSAGE}`);
   const scan = loadRulingsSafe(root);
   // Built exactly as `ruling current` builds it (handleRulingCurrent).
   const base = buildCitationResolutionContext(scan.rulings, scan.unavailableIds, scan.scanCompleteness, scan.hasUnrecoverableEntries, opDate);
   const upward = loadUpwardBoard(root);
   const local = upward ? { ...base, upward } : base;
   const rootView = rootViewOf(upward);
-  const { state } = await loadProject(root);
+  const { state } = await loadProjectNoRecover(root);
   const items = [...state.tickets, ...state.issues] as ReadonlyArray<{ readonly citesRulings?: readonly string[] }>;
 
   const counts = {

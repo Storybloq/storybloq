@@ -56,3 +56,31 @@ describe("T-567 F16: the dry run reads narrative context and alternatives", () =
     expect(counted).toMatchObject({ rulings: 4, binding: 4, context_required: 1, option_text_required: 1, question_shaped: 0 });
   });
 });
+
+describe("T-567 N1: the dry run refuses a pending transaction and writes nothing", () => {
+  it("a board with .story/.txn.json is refused before anything is read, and every byte stays, the journal included", async () => {
+    const root = await board();
+    await create(root, "Keep every log line free of customer ids, always", ["logs"], { context: "What may a log line carry?" });
+    const target = join(root, ".story", "notes", "N-900.json");
+    const temp = `${target}.999999.tmp`;
+    await writeFile(temp, "{}\n");
+    await writeFile(join(root, ".story", ".txn.json"), JSON.stringify({ entries: [{ op: "write", target, tempPath: temp }], commitStarted: true }));
+    const before = await treeBytes(join(root, ".story"));
+    await expect(rulingDryRun(root, "2026-11-12")).rejects.toThrow(/pending transaction journal present/);
+    expect(await treeBytes(join(root, ".story"))).toEqual(before);
+  });
+});
+
+async function treeBytes(dir: string): Promise<Record<string, string>> {
+  const { readdir, stat } = await import("node:fs/promises");
+  const out: Record<string, string> = {};
+  const walk = async (d: string): Promise<void> => {
+    for (const name of (await readdir(d)).sort()) {
+      const p = join(d, name);
+      if ((await stat(p)).isDirectory()) await walk(p);
+      else out[p.slice(dir.length)] = await readFile(p, "utf-8");
+    }
+  };
+  await walk(dir);
+  return out;
+}

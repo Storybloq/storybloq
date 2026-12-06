@@ -1,5 +1,5 @@
 import { ledgerStateLine } from "../../core/ledger-state.js";
-import { readStatusAlias, withNotes } from "../../core/status-alias.js";
+import { checkEnum, normaliseEnum, withNotes } from "../../core/input-aliases.js";
 import { missingRefResult } from "./missing-ref.js";
 import { withListDiagnostics } from "../../core/record-diagnostics.js";
 import { oneLine } from "./issue-search.js";
@@ -215,25 +215,18 @@ export function handleIssueList(
   }
 
   // ISS-1430: a status alias filter is read as canonical, with a note.
-  const filterAlias = readStatusAlias(filters.status);
-  const listNotes = filterAlias.note ? [filterAlias.note] : [];
-  filters = { ...filters, status: filterAlias.status };
+  // ISS-1482: and so is any other alias in the table.
+  const listNotes: string[] = [];
   if (filters.status) {
-    if (!ISSUE_STATUSES.includes(filters.status as IssueStatus)) {
-      throw new CliValidationError(
-        "invalid_input",
-        `Unknown issue status "${filters.status}": must be one of ${ISSUE_STATUSES.join(", ")}`,
-      );
-    }
+    const checked = checkEnum("issue", "status", filters.status);
+    if (checked.note) listNotes.push(checked.note);
+    filters = { ...filters, status: checked.value as string };
     issues = issues.filter((i) => i.status === filters.status);
   }
   if (filters.severity) {
-    if (!ISSUE_SEVERITIES.includes(filters.severity as IssueSeverity)) {
-      throw new CliValidationError(
-        "invalid_input",
-        `Unknown issue severity "${filters.severity}": must be one of ${ISSUE_SEVERITIES.join(", ")}`,
-      );
-    }
+    const checked = checkEnum("issue", "severity", filters.severity);
+    if (checked.note) listNotes.push(checked.note);
+    filters = { ...filters, severity: checked.value as string };
     issues = issues.filter((i) => i.severity === filters.severity);
   }
   if (filters.component) {
@@ -458,6 +451,14 @@ export async function handleIssueCreate(
   // ISS-1221: the three input checks below are shared with the recovery-record
   // preparer (core/issue-create-input.ts) and stay in this order: severity,
   // the citation check, the dedupe key; the phase once the ledger is locked.
+  // ISS-1482: an alias (severity "blocker", and so on) is read as canonical first,
+  // so the checks, the dedupe fingerprint and the stored record all see it.
+  const createNotes: string[] = [...(args.aliasNotes ?? [])];
+  const severityAlias = normaliseEnum("issue", "severity", args.severity);
+  if (severityAlias.note) {
+    createNotes.push(severityAlias.note);
+    args = { ...args, severity: severityAlias.value as string };
+  }
   const severityRefusal = validateIssueCreateSeverity(args);
   if (severityRefusal) throw new CliValidationError("invalid_input", severityRefusal.message);
   const citesRulingsResolution = resolveCitesRulingsInput(args.citesRuling, undefined);
@@ -615,21 +616,21 @@ export async function handleIssueCreate(
     // are never dropped (Codex E2). On a standard envelope the result is the same.
     if (warnings) envelope.warnings = warnings;
     return {
-      output: JSON.stringify(
+      output: withNotes(JSON.stringify(
         deduplicated ? { ...envelope, meta: { deduplicated: true } } : envelope,
         null,
         2,
-      ),
+      ), format, createNotes),
       ...(warnings && { warnings }),
     };
   }
   if (deduplicated) {
-    return { output: `Issue ${displayIdOf(createdIssue)} already exists for dedupe key ${args.dedupeKey}.` };
+    return { output: withNotes(`Issue ${displayIdOf(createdIssue)} already exists for dedupe key ${args.dedupeKey}.`, format, createNotes) };
   }
   const advisory = possibleDuplicates.length > 0
     ? `\nPossible duplicates: ${possibleDuplicates.slice(0, 3).map((m) => `${oneLine(m.displayId)} (${oneLine(m.title)})`).join("; ")}. See storybloq issue search.`
     : "";
-  return { output: `Created issue ${displayIdOf(createdIssue)}: ${createdIssue.title}${advisory}`, ...(warnings && { warnings }) };
+  return { output: withNotes(`Created issue ${displayIdOf(createdIssue)}: ${createdIssue.title}${advisory}`, format, createNotes), ...(warnings && { warnings }) };
 }
 
 /** ISS-1431 plan A: the advisory for a created issue; empty when it cannot match or the matcher fails. */
@@ -674,20 +675,17 @@ export async function handleIssueUpdate(
     impactFenceStripped = stripped.stripped;
   }
   // ISS-1430: a status alias is read as canonical, with a note in the reply.
-  const statusAlias = readStatusAlias(updates.status);
-  updates.status = statusAlias.status;
-  const statusNotes = statusAlias.note ? [statusAlias.note] : [];
-  if (updates.status && !ISSUE_STATUSES.includes(updates.status as IssueStatus)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown issue status "${updates.status}": must be one of ${ISSUE_STATUSES.join(", ")}`,
-    );
+  // ISS-1482: and so is any alias in the table, for status and severity.
+  const statusNotes: string[] = [...(updates.aliasNotes ?? [])];
+  if (updates.status) {
+    const checked = checkEnum("issue", "status", updates.status);
+    if (checked.note) statusNotes.push(checked.note);
+    updates.status = checked.value as string;
   }
-  if (updates.severity && !ISSUE_SEVERITIES.includes(updates.severity as IssueSeverity)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown issue severity "${updates.severity}": must be one of ${ISSUE_SEVERITIES.join(", ")}`,
-    );
+  if (updates.severity) {
+    const checked = checkEnum("issue", "severity", updates.severity);
+    if (checked.note) statusNotes.push(checked.note);
+    updates.severity = checked.value as string;
   }
   const citesRulingsResolution = resolveCitesRulingsInput(updates.citesRuling, updates.clearCitesRulings);
   if (!citesRulingsResolution.ok) {

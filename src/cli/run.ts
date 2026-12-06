@@ -130,8 +130,11 @@ export function applyHandlerWarnings(output: string, format: OutputFormat, warni
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return output;
   const keys = Object.keys(parsed as Record<string, unknown>).sort();
+  // ISS-1482: an envelope that also carries alias `notes` is still standard, so
+  // a handler's warnings are never dropped beside a note.
+  const core = keys.filter((k) => k !== "notes");
   const isStandardEnvelope = (parsed as Record<string, unknown>).version === 1
-    && keys.length === 2 && keys[0] === "data" && keys[1] === "version";
+    && core.length === 2 && core[0] === "data" && core[1] === "version";
   if (!isStandardEnvelope) return output;
   return JSON.stringify({ ...(parsed as Record<string, unknown>), warnings }, null, 2);
 }

@@ -72,7 +72,8 @@ describe("reference registration parity", () => {
             hasChildren = true;
             return proxy;
           };
-          if (key === "option") return (name: string, _options: Options) => { flags.push(`--${name}`); return proxy; };
+          // ISS-1482: a hidden option (an input alias) is deliberately undocumented.
+          if (key === "option") return (name: string, options: Options) => { if (options?.hidden !== true) flags.push(`--${name}`); return proxy; };
           if (key === "options") return (options: Record<string, Options>) => { flags.push(...Object.keys(options).map(name => `--${name}`)); return proxy; };
           return () => proxy;
         },

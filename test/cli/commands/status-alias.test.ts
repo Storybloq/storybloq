@@ -123,7 +123,11 @@ describe("ISS-1430 commit 5: the CLI says what it read", () => {
     expect(out.notes).toEqual(['status "IN-PROGRESS" read as "inprogress"']);
   });
 
-  it("done is still refused with the allowed values", async () => {
-    await expect(handleTicketUpdate("T-001", { status: "done" }, "json", await board())).rejects.toThrow('Unknown ticket status "done": must be one of open, inprogress, complete');
+  it("ISS-1482: done is now read as complete, with a note; a word outside the table is still refused with the allowed values", async () => {
+    const root = await board();
+    const json = JSON.parse((await handleTicketUpdate("T-001", { status: "done" }, "json", root)).output) as { notes?: string[]; data: { status: string } };
+    expect(json.data.status).toBe("complete");
+    expect(json.notes).toEqual(['status "done" read as "complete"']);
+    await expect(handleTicketUpdate("T-001", { status: "finished" }, "json", root)).rejects.toThrow('Unknown ticket status "finished": must be one of open, inprogress, complete');
   });
 });

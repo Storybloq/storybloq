@@ -6,6 +6,7 @@
  * autonomous recovery-record preparer both consume it, and neither may
  * define it in terms of the other (ISS-1221).
  */
+import { enumError } from "./input-aliases.js";
 import { ISSUE_SEVERITIES, type IssueSeverity } from "../models/types.js";
 import {
   IssueDedupeKeySchema,
@@ -19,6 +20,8 @@ export interface IssueCreateInput {
   title: string;
   severity: string;
   impact: string;
+  /** ISS-1482: notes from field aliases applied before the handler; never stored. */
+  aliasNotes?: readonly string[];
   components: string[];
   relatedTickets: string[];
   location: string[];
@@ -72,7 +75,7 @@ export function validateIssueCreateSeverity(input: Pick<IssueCreateInput, "sever
   if (ISSUE_SEVERITIES.includes(input.severity as IssueSeverity)) return null;
   return {
     field: "severity",
-    message: `Unknown issue severity "${input.severity}": must be one of ${ISSUE_SEVERITIES.join(", ")}`,
+    message: enumError("issue", "severity", input.severity),
   };
 }
 

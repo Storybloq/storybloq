@@ -17,7 +17,7 @@ export const ISSUE_TEMPLATE = [
 
 /** Create options that `--template` refuses (it takes none of them). */
 export const TEMPLATE_EXCLUSIVE = [
-  "title", "severity", "impact", "stdin", "phase", "priority", "waiting-on", "dedupe-key", "created-by",
+  "title", "severity", "impact", "description", "stdin", "phase", "priority", "waiting-on", "dedupe-key", "created-by",
   "components", "related-tickets", "location", "source-ref", "cites-ruling", "commit",
 ] as const;
 
@@ -44,6 +44,7 @@ export function checkIssueCreateArgs(a: Readonly<Record<string, unknown>>): true
     if (used.length > 0) throw new Error(`The --template option takes no other create option: ${used.map((k) => `--${k}`).join(", ")}`);
     return true;
   }
-  if (!a.impact && !a.stdin) throw new Error("Specify either --impact or --stdin");
+  // ISS-1482: the hidden --description alias counts as the impact text.
+  if (!a.impact && !a.description && !a.stdin) throw new Error("Specify either --impact or --stdin");
   return true;
 }

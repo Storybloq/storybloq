@@ -6,6 +6,7 @@
  * from run.ts (EPIPE listener) and is therefore CLI-only -- MCP must never
  * import this module.
  */
+import { applyFieldAliases } from "../core/input-aliases.js";
 import type { Argv } from "yargs";
 import type { CodexReviewKind } from "./commands/codex-review.js";
 import type { SetupClient } from "./commands/setup-skill.js";
@@ -1574,6 +1575,9 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   type: "string",
                   describe: "Parent ticket ID (makes this a sub-ticket)",
                 })
+                // ISS-1482: hidden alias, read as --description with a note.
+                .option("impact", { type: "string", hidden: true, describe: "Alias for --description" })
+                .conflicts("impact", "stdin")
                 .conflicts("description", "stdin"),
               {
                 "blocked-by": { ...SPLIT_LIST, describe: "IDs of blocking tickets" },
@@ -1604,7 +1608,8 @@ export function registerTicketCommand(yargs: Argv): Argv {
               return;
             }
             try {
-              let description = (argv.description as string | undefined) ?? "";
+              const aliased = applyFieldAliases("ticket", { description: argv.description as string | undefined, impact: argv.impact as string | undefined });
+              let description = (aliased.args.description as string | undefined) ?? "";
               if (argv.stdin) {
                 description = await readStdinContent();
               }
@@ -1615,6 +1620,7 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   // ISS-1112: absent means not chosen (defaulted); "" is an explicit unphased choice.
                   phase: argv.phase === "" ? null : (argv.phase as string | undefined),
                   description,
+                  ...(aliased.notes.length > 0 && { aliasNotes: aliased.notes }),
                   blockedBy: (
                     argv["blocked-by"] as string[] | undefined ?? []
                   ),
@@ -1730,6 +1736,9 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   type: "boolean",
                   describe: "--no-git-check completes without the gitState.requireCommitOnComplete check",
                 })
+                // ISS-1482: hidden alias, read as --description with a note.
+                .option("impact", { type: "string", hidden: true, describe: "Alias for --description" })
+                .conflicts("impact", "stdin")
                 .conflicts("description", "stdin")
                 .conflicts("cites-ruling", "clear-cites-rulings"),
               {
@@ -1775,7 +1784,8 @@ export function registerTicketCommand(yargs: Argv): Argv {
               return;
             }
             try {
-              let description = argv.description as string | undefined;
+              const aliased = applyFieldAliases("ticket", { description: argv.description as string | undefined, impact: argv.impact as string | undefined });
+              let description = aliased.args.description as string | undefined;
               if (argv.stdin) {
                 description = await readStdinContent();
               }
@@ -1796,6 +1806,7 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   phase: argv.phase === "" ? null : argv.phase as string | undefined,
                   order: argv.order as number | undefined,
                   description,
+                  ...(aliased.notes.length > 0 && { aliasNotes: aliased.notes }),
                   blockedBy: argv["blocked-by"] as string[] | undefined,
                   addBlockedBy: argv["add-blocked-by"] as string[] | undefined,
                   crossNodeBlockedBy,
@@ -2394,6 +2405,9 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   type: "boolean",
                   describe: "File even if the project refuses possible duplicates (ISS-1509)",
                 })
+                // ISS-1482: hidden alias, read as --impact with a note.
+                .option("description", { type: "string", hidden: true, describe: "Alias for --impact" })
+                .conflicts("description", "stdin")
                 .conflicts("impact", "stdin")
                 .check((a) => checkIssueCreateArgs(a)),
               {
@@ -2430,7 +2444,8 @@ export function registerIssueCommand(yargs: Argv): Argv {
               return;
             }
             try {
-              let impact = (argv.impact as string | undefined) ?? "";
+              const aliased = applyFieldAliases("issue", { impact: argv.impact as string | undefined, description: argv.description as string | undefined });
+              let impact = (aliased.args.impact as string | undefined) ?? "";
               if (argv.stdin) {
                 impact = await readStdinContent();
               }
@@ -2439,6 +2454,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   title: argv.title as string,
                   severity: argv.severity as string,
                   impact,
+                  ...(aliased.notes.length > 0 && { aliasNotes: aliased.notes }),
                   components: (argv.components as string[] | undefined) ?? [],
                   relatedTickets: (argv["related-tickets"] as string[] | undefined) ?? [],
                   location: (argv.location as string[] | undefined) ?? [],
@@ -2557,6 +2573,9 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   type: "boolean",
                   describe: "Remove the disposition, its reason and ref",
                 })
+                // ISS-1482: hidden alias, read as --impact with a note.
+                .option("description", { type: "string", hidden: true, describe: "Alias for --impact" })
+                .conflicts("description", "stdin")
                 .conflicts("impact", "stdin")
                 .conflicts("disposition", "clear-disposition")
                 .conflicts("cites-ruling", "clear-cites-rulings"),
@@ -2598,7 +2617,8 @@ export function registerIssueCommand(yargs: Argv): Argv {
               return;
             }
             try {
-              let impact = argv.impact as string | undefined;
+              const aliased = applyFieldAliases("issue", { impact: argv.impact as string | undefined, description: argv.description as string | undefined });
+              let impact = aliased.args.impact as string | undefined;
               if (argv.stdin) {
                 impact = await readStdinContent();
               }
@@ -2609,6 +2629,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   title: argv.title as string | undefined,
                   severity: argv.severity as string | undefined,
                   impact,
+                  ...(aliased.notes.length > 0 && { aliasNotes: aliased.notes }),
                   resolution:
                     argv.resolution === ""
                       ? null
@@ -5177,8 +5198,7 @@ export function registerLessonCommand(yargs: Argv): Argv {
               y2
                 .option("status", {
                   type: "string",
-                  choices: [...LESSON_STATUSES],
-                  describe: "Filter by status",
+                  describe: `Filter by status (${LESSON_STATUSES.join(", ")})`,
                 })
                 .option("tag", {
                   type: "string",
@@ -5186,8 +5206,7 @@ export function registerLessonCommand(yargs: Argv): Argv {
                 })
                 .option("source", {
                   type: "string",
-                  choices: [...LESSON_SOURCES],
-                  describe: "Filter by source",
+                  describe: `Filter by source (${LESSON_SOURCES.join(", ")})`,
                 }),
             ),
           async (argv) => {
@@ -5270,8 +5289,7 @@ export function registerLessonCommand(yargs: Argv): Argv {
                 .option("source", {
                   type: "string",
                   demandOption: true,
-                  choices: [...LESSON_SOURCES],
-                  describe: "Lesson source",
+                  describe: `Lesson source (${LESSON_SOURCES.join(", ")})`,
                 })
                 .option("supersedes", {
                   type: "string",
@@ -5374,8 +5392,7 @@ export function registerLessonCommand(yargs: Argv): Argv {
                 })
                 .option("status", {
                   type: "string",
-                  choices: [...LESSON_STATUSES],
-                  describe: "New status",
+                  describe: `New status (${LESSON_STATUSES.join(", ")})`,
                 })
                 .option("stdin", {
                   type: "boolean",

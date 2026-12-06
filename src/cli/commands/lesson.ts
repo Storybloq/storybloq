@@ -1,4 +1,5 @@
 import { displayIdOf } from "../../core/resolver.js";
+import { checkEnum } from "../../core/input-aliases.js";
 import {
   withProjectLock,
   writeLessonUnlocked,
@@ -75,21 +76,11 @@ export function handleLessonList(
   let lessons = [...ctx.state.activeLessons];
 
   if (filters.status) {
-    if (!LESSON_STATUSES.includes(filters.status as LessonStatus)) {
-      throw new CliValidationError(
-        "invalid_input",
-        `Unknown lesson status "${filters.status}": must be one of ${LESSON_STATUSES.join(", ")}`,
-      );
-    }
+    checkEnum("lesson", "status", filters.status);
     lessons = lessons.filter((l) => l.status === filters.status);
   }
   if (filters.source) {
-    if (!LESSON_SOURCES.includes(filters.source as LessonSource)) {
-      throw new CliValidationError(
-        "invalid_input",
-        `Unknown lesson source "${filters.source}": must be one of ${LESSON_SOURCES.join(", ")}`,
-      );
-    }
+    checkEnum("lesson", "source", filters.source);
     lessons = lessons.filter((l) => l.source === filters.source);
   }
   if (filters.tag) {
@@ -175,12 +166,7 @@ export async function handleLessonCreate(
   if (!args.content.trim()) {
     throw new CliValidationError("invalid_input", "Lesson content cannot be empty");
   }
-  if (!LESSON_SOURCES.includes(args.source as LessonSource)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown lesson source "${args.source}": must be one of ${LESSON_SOURCES.join(", ")}`,
-    );
-  }
+  checkEnum("lesson", "source", args.source);
 
   let createdLesson: Lesson | undefined;
   let createdInState: ProjectState | undefined;
@@ -294,12 +280,7 @@ export async function handleLessonUpdate(
   if (updates.content !== undefined && !updates.content.trim()) {
     throw new CliValidationError("invalid_input", "Lesson content cannot be empty");
   }
-  if (updates.status && !LESSON_STATUSES.includes(updates.status as LessonStatus)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown lesson status "${updates.status}": must be one of ${LESSON_STATUSES.join(", ")}`,
-    );
-  }
+  if (updates.status) checkEnum("lesson", "status", updates.status);
 
   let updatedLesson: Lesson | undefined;
 

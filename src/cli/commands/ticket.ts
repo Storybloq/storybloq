@@ -1,7 +1,7 @@
 import { assertPreparedWritesCurrent } from "../../core/project-loader.js";
 import type { PreparedContentValidation } from "../../core/update-write-hooks.js";
 import { ledgerStateLine } from "../../core/ledger-state.js";
-import { readStatusAlias, withNotes } from "../../core/status-alias.js";
+import { checkEnum, withNotes } from "../../core/input-aliases.js";
 import { missingRefResult } from "./missing-ref.js";
 import { withListDiagnostics } from "../../core/record-diagnostics.js";
 import { displayIdOf } from "../../core/resolver.js";
@@ -151,28 +151,21 @@ export function handleTicketList(
   const waitingOn = filters.waitingOn !== undefined ? parseWaitingOn(filters.waitingOn) : undefined;
 
   // ISS-1430: a status alias filter is read as canonical, with a note.
-  const filterAlias = readStatusAlias(filters.status);
-  const listNotes = filterAlias.note ? [filterAlias.note] : [];
-  filters = { ...filters, status: filterAlias.status };
+  // ISS-1482: and so is any other alias in the table.
+  const listNotes: string[] = [];
   if (filters.status) {
-    if (!TICKET_STATUSES.includes(filters.status as TicketStatus)) {
-      throw new CliValidationError(
-        "invalid_input",
-        `Unknown ticket status "${filters.status}": must be one of ${TICKET_STATUSES.join(", ")}`,
-      );
-    }
+    const checked = checkEnum("ticket", "status", filters.status);
+    if (checked.note) listNotes.push(checked.note);
+    filters = { ...filters, status: checked.value as string };
     tickets = tickets.filter((t) => t.status === filters.status);
   }
   if (filters.phase) {
     tickets = tickets.filter((t) => t.phase === filters.phase);
   }
   if (filters.type) {
-    if (!TICKET_TYPES.includes(filters.type as TicketType)) {
-      throw new CliValidationError(
-        "invalid_input",
-        `Unknown ticket type "${filters.type}": must be one of ${TICKET_TYPES.join(", ")}`,
-      );
-    }
+    const checked = checkEnum("ticket", "type", filters.type);
+    if (checked.note) listNotes.push(checked.note);
+    filters = { ...filters, type: checked.value as string };
     tickets = tickets.filter((t) => t.type === filters.type);
   }
   if (priority !== undefined) {
@@ -543,16 +536,16 @@ export async function handleTicketCreate(
     citesRuling?: string[];
     priority?: string;
     waitingOn?: string;
+    /** ISS-1482: notes from field aliases applied before the handler. */
+    aliasNotes?: readonly string[];
   },
   format: string,
   root: string,
 ): Promise<CommandResult> {
-  if (!TICKET_TYPES.includes(args.type as TicketType)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown ticket type "${args.type}": must be one of ${TICKET_TYPES.join(", ")}`,
-    );
-  }
+  const createNotes: string[] = [...(args.aliasNotes ?? [])];
+  const typeChecked = checkEnum("ticket", "type", args.type);
+  if (typeChecked.note) createNotes.push(typeChecked.note);
+  args = { ...args, type: typeChecked.value as string };
   const priority = args.priority !== undefined ? parsePriority(args.priority) : undefined;
   const waitingOn = args.waitingOn !== undefined ? parseWaitingOn(args.waitingOn) : undefined;
   const citesRulingsResolution = resolveCitesRulingsInput(args.citesRuling, undefined);
@@ -585,9 +578,9 @@ export async function handleTicketCreate(
     : null;
   const warnings = branchWarning ? [branchWarning] : undefined;
   if (format === "json") {
-    return { output: JSON.stringify(successEnvelope(ticketJsonBody(createdTicket)), null, 2), ...(warnings && { warnings }) };
+    return { output: withNotes(JSON.stringify(successEnvelope(ticketJsonBody(createdTicket)), null, 2), format, createNotes), ...(warnings && { warnings }) };
   }
-  return { output: `Created ticket ${displayIdOf(createdTicket)}: ${createdTicket.title}${phaseNote}`, ...(warnings && { warnings }) };
+  return { output: withNotes(`Created ticket ${displayIdOf(createdTicket)}: ${createdTicket.title}${phaseNote}`, format, createNotes), ...(warnings && { warnings }) };
 }
 
 /**
@@ -671,20 +664,17 @@ export async function handleTicketUpdate(
     descriptionFenceStripped = stripped.stripped;
   }
   // ISS-1430: a status alias is read as canonical, with a note in the reply.
-  const statusAlias = readStatusAlias(updates.status);
-  updates.status = statusAlias.status;
-  const statusNotes = statusAlias.note ? [statusAlias.note] : [];
-  if (updates.status && !TICKET_STATUSES.includes(updates.status as TicketStatus)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown ticket status "${updates.status}": must be one of ${TICKET_STATUSES.join(", ")}`,
-    );
+  // ISS-1482: and so is any alias in the table, for status and type.
+  const statusNotes: string[] = [...(updates.aliasNotes ?? [])];
+  if (updates.status) {
+    const checked = checkEnum("ticket", "status", updates.status);
+    if (checked.note) statusNotes.push(checked.note);
+    updates.status = checked.value as string;
   }
-  if (updates.type !== undefined && !TICKET_TYPES.includes(updates.type as TicketType)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown ticket type "${updates.type}": must be one of ${TICKET_TYPES.join(", ")}`,
-    );
+  if (updates.type !== undefined) {
+    const checked = checkEnum("ticket", "type", updates.type);
+    if (checked.note) statusNotes.push(checked.note);
+    updates.type = checked.value as string;
   }
   const citesRulingsResolution = resolveCitesRulingsInput(updates.citesRuling, updates.clearCitesRulings);
   if (!citesRulingsResolution.ok) {

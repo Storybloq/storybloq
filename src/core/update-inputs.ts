@@ -2,6 +2,8 @@ import type { IssueSourceRefInput } from "../models/issue.js";
 
 /** Canonical public update inputs, shared by handlers and typed adapters. */
 export interface TicketUpdateInput {
+  /** ISS-1482: notes from field aliases applied before the handler (description read as impact, and so on). */
+  aliasNotes?: readonly string[];
   status?: string;
   /** C-v4.1 commit 6: skip the opt-in completion check (gitState.requireCommitOnComplete). */
   noGitCheck?: boolean;
@@ -29,6 +31,8 @@ export interface TicketUpdateInput {
 }
 
 export interface IssueUpdateInput {
+  /** ISS-1482: notes from field aliases applied before the handler (description read as impact, and so on). */
+  aliasNotes?: readonly string[];
   status?: string;
   title?: string;
   severity?: string;

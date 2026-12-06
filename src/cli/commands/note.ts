@@ -3,6 +3,7 @@ import {
   writeNoteUnlocked,
   deleteNote,
 } from "../../core/project-loader.js";
+import { checkEnum } from "../../core/input-aliases.js";
 import { nextNoteID, allocateTeamNoteId } from "../../core/id-allocation.js";
 import { reserveDisplayId } from "../../core/remote-refs.js";
 import { checkBranchAllocationWarning } from "../../core/branch-allocation-warning.js";
@@ -66,12 +67,7 @@ export function handleNoteList(
   let notes = [...ctx.state.activeNotes];
 
   if (filters.status) {
-    if (!NOTE_STATUSES.includes(filters.status as NoteStatus)) {
-      throw new CliValidationError(
-        "invalid_input",
-        `Unknown note status "${filters.status}": must be one of ${NOTE_STATUSES.join(", ")}`,
-      );
-    }
+    checkEnum("note", "status", filters.status);
     notes = notes.filter((n) => n.status === filters.status);
   }
   if (filters.tag) {
@@ -239,12 +235,7 @@ export async function handleNoteUpdate(
   if (updates.content !== undefined && !updates.content.trim()) {
     throw new CliValidationError("invalid_input", "Note content cannot be empty");
   }
-  if (updates.status && !NOTE_STATUSES.includes(updates.status as NoteStatus)) {
-    throw new CliValidationError(
-      "invalid_input",
-      `Unknown note status "${updates.status}": must be one of ${NOTE_STATUSES.join(", ")}`,
-    );
-  }
+  if (updates.status) checkEnum("note", "status", updates.status);
 
   let updatedNote: Note | undefined;
 

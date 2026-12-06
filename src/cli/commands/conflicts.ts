@@ -361,7 +361,6 @@ export async function handleConflictsShow(
   id: string,
   root: string,
   format: "md" | "json",
-  opts: { addendaUnion?: boolean } = {},
 ): Promise<CommandResult> {
   const catalogTarget = catalogTargetOf(id);
   if (catalogTarget !== null) return showCatalogConflicts(root, catalogTarget, format);
@@ -428,22 +427,29 @@ export async function handleConflictsShow(
     return { output: JSON.stringify({ ok: true, data: { id: label, conflicts } }, null, 2) };
   }
 
-  const isIssue = target.kind === "issue";
-  if (opts.addendaUnion) return addendaUnionOutput(label, isIssue, conflicts);
-  return { output: renderConflicts(label, conflicts, isIssue) };
+  return { output: renderConflicts(label, conflicts, target.kind === "issue") };
 }
 
 /**
- * ISS-1509: `conflicts show <id> --addenda-union` prints only the union JSON
- * (ASCII, one line) for the two-step resolve; a read. Refuses, printing no
- * JSON, when there is no union to give.
+ * ISS-1509: `conflicts show <id> --addenda-union`, a read that returns only
+ * the union JSON (ASCII, one line) of an issue's addenda conflict, for
+ * `| storybloq resolve <id> --field addenda --value-file=-`. Dispatched
+ * before every ordinary response; throws (the caller prints to stderr and
+ * exits non-zero, stdout empty) whenever there is no applicable union.
  */
-function addendaUnionOutput(label: string, isIssue: boolean, conflicts: Array<Record<string, unknown>>): CommandResult {
-  const c = isIssue ? conflicts.find((x) => x.kind === "field" && x.fieldPath === "/addenda") : undefined;
-  if (!c) return { output: displayLine(`${label} has no addenda conflict.`), exitCode: 1 };
+export async function handleAddendaUnionExport(id: string, root: string): Promise<string> {
+  if (catalogTargetOf(id) !== null) throw new Error(`${id} is not an issue; --addenda-union applies to an issue's addenda conflict.`);
+  const { loadProject } = await import("../../core/project-loader.js");
+  const { state } = await loadProject(resolve(root));
+  const target = resolveConflictTarget(state, id, loadArrangementsSafe(root).arrangements, loadRulingsSafe(root).rulings);
+  if (target.kind !== "issue") throw new Error(`${id} is not an issue with an addenda conflict.`);
+  const label = displayIdOf(target.entity as { id: string; displayId?: string | null });
+  const conflicts = (target.entity as Record<string, unknown>)._conflicts as Array<Record<string, unknown>> | undefined;
+  const c = conflicts?.find((x) => x.kind === "field" && x.fieldPath === "/addenda");
+  if (!c) throw new Error(`${label} has no addenda conflict.`);
   const u = addendaUnion(c.base, c.ours, c.theirs);
-  if (u.kind !== "union") return { output: displayLine(`${label}: no union to print (${u.kind}); run storybloq conflicts show ${label}.`), exitCode: 1 };
-  return { output: asciiJson(u.value) };
+  if (u.kind !== "union") throw new Error(`${label}: no union to print (${u.kind}); run storybloq conflicts show ${label}.`);
+  return asciiJson(u.value);
 }
 
 const CHECKPOINT_GROUP_FIELDS = new Set(["ownerCheckpoint", "status", "completedDate", "lifecycle"]);
@@ -653,6 +659,12 @@ export async function handleResolve(
     } else {
       const mutable = { ...target.entity };
       const before = ((target.entity as Record<string, unknown>)._conflicts ?? []) as ConflictEntry[];
+      // ISS-1509: a resolution is the one generic path that writes addenda; it
+      // never creates a malformed container. --use keeps whatever a side holds.
+      if (target.kind === "issue" && options.value !== undefined && (options.field === "addenda" || options.field === "/addenda") && !Array.isArray(options.value)) {
+        const shape = options.value === null ? "null" : typeof options.value;
+        throw new Error(`--field addenda takes a JSON array; the value is ${shape}. Nothing written.`);
+      }
       result = resolveConflicts(mutable, resolveOptions);
       if ((target.kind === "ticket" || target.kind === "issue") && options.value !== undefined) {
         assertAssignedPriorityFields(target.entity as Record<string, unknown>, mutable as Record<string, unknown>);

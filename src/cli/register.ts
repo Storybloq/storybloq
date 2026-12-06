@@ -469,8 +469,21 @@ export function registerConflictsCommand(yargs: Argv): Argv {
           async (argv) => {
             const root = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
             if (!root) { writeOutput(noProjectFoundOutput(argv.format, "ok"), outputFormatOf(argv.format)); process.exitCode = ExitCode.USER_ERROR; return; }
+            // ISS-1509: the union export answers before any ordinary response;
+            // a failure leaves stdout empty, so a pipe into resolve writes nothing.
+            if (argv["addenda-union"] === true) {
+              try {
+                if (argv.format === "json") throw new Error("--addenda-union prints the union JSON itself; it takes no --format json.");
+                const { handleAddendaUnionExport } = await import("./commands/conflicts.js");
+                process.stdout.write((await handleAddendaUnionExport(argv.id as string, root)) + "\n");
+              } catch (err) {
+                process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+                process.exitCode = ExitCode.USER_ERROR;
+              }
+              return;
+            }
             const { handleConflictsShow } = await import("./commands/conflicts.js");
-            const result = await handleConflictsShow(argv.id as string, root, (argv.format as "md" | "json") ?? "md", { addendaUnion: argv["addenda-union"] === true });
+            const result = await handleConflictsShow(argv.id as string, root, (argv.format as "md" | "json") ?? "md");
             writeOutput(result.output, outputFormatOf(argv.format));
             if (result.exitCode) process.exitCode = result.exitCode;
           },
@@ -514,7 +527,8 @@ export function registerResolveCommand(yargs: Argv): Argv {
           if (argv.value !== undefined) throw new Error("--value and --value-file are exclusive.");
           const path = argv["value-file"] as string;
           const text = path === "-" ? await (await import("./helpers.js")).readStdinContent() : (await import("node:fs")).readFileSync(path, "utf-8");
-          try { parsedValue = JSON.parse(text); } catch { throw new Error(`--value-file ${path} is not valid JSON.`); }
+          if (text.trim().length === 0) throw new Error(`--value-file ${path} is empty; nothing written.`);
+          try { parsedValue = JSON.parse(text); } catch { throw new Error(`--value-file ${path} is not valid JSON; nothing written.`); }
         } else if (argv.value !== undefined) {
           try { parsedValue = JSON.parse(argv.value as string); } catch { parsedValue = argv.value; }
         }

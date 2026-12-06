@@ -67,8 +67,7 @@ export function addendaAdviceLines(displayId: string, conflict: { base?: unknown
     return [`Union of every entry (${u.value.length}), nothing dropped. Resolve with: ${inline}`];
   }
   return [
-    `Union of every entry (${u.value.length}), nothing dropped; too long to print inline. Resolve in two steps:`,
-    `storybloq conflicts show ${id} --addenda-union > addenda-union.json`,
-    `storybloq resolve ${id} --field addenda --value-file addenda-union.json`,
+    `Union of every entry (${u.value.length}), nothing dropped; too long to print inline. Resolve with:`,
+    `storybloq conflicts show ${id} --addenda-union | storybloq resolve ${id} --field addenda --value-file=-`,
   ];
 }

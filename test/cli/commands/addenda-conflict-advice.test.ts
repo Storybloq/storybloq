@@ -64,7 +64,7 @@ describe("ISS-1509: conflicts show advice, run verbatim", () => {
     expect(existsSync(join(dir, "PWNED"))).toBe(false);
   });
 
-  it("a full-size union (50 entries of 4,000 characters) prints a two-step through a file, never truncated", () => {
+  it("a full-size union (50 entries of 4,000 characters) prints one piped line, no file, never truncated", () => {
     const big = (i: number) => entry(`k${i}`, "2026-12-01", `${ODD} ${"w".repeat(4000 - ODD.length - 1)}`);
     const base = [big(0)];
     const ours = [...base, ...Array.from({ length: 24 }, (_, i) => big(1 + i))];
@@ -72,8 +72,11 @@ describe("ISS-1509: conflicts show advice, run verbatim", () => {
     const { dir, file } = conflicted(base, ours, theirs);
     const out = run(dir, ["conflicts", "show", "ISS-001"]).stdout;
     const lines = out.split("\n").filter((l) => l.startsWith("storybloq "));
-    expect(lines).toHaveLength(2);
-    expect(lines.every((l) => l.length < INLINE_VALUE_LIMIT)).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("--addenda-union | storybloq resolve");
+    expect(lines[0]).toContain("--value-file=-");
+    expect(out).not.toContain(".json");
+    expect(lines[0]!.length).toBeLessThan(INLINE_VALUE_LIMIT);
     runPrinted(dir, lines);
     expect(stored(file).addenda).toHaveLength(50);
     expect(stored(file).addenda[49].text).toBe(big(49).text);
@@ -116,6 +119,70 @@ describe("ISS-1509: conflicts show advice, run verbatim", () => {
   });
 });
 
+function plainBoard(): { dir: string; file: string } {
+  const dir = mkdtempSync(join(tmpdir(), "iss1509c-"));
+  dirs.push(dir);
+  execFileSync(process.execPath, [CLI, "init", "--name", "t"], { cwd: dir, stdio: "ignore" });
+  execFileSync(process.execPath, [CLI, "issue", "create", "--title", "Cache bug", "--severity", "high", "--impact", "broken"], { cwd: dir, stdio: "ignore" });
+  const issues = join(dir, ".story", "issues");
+  return { dir, file: join(issues, readdirSync(issues).find((f) => f.endsWith(".json"))!) };
+}
+
+describe("ISS-1509: --addenda-union is a strict export", () => {
+  const pipe = (dir: string) => spawnSync("/bin/sh", ["-c",
+    `storybloq() { "${process.execPath}" "${CLI}" "$@"; }\nstorybloq conflicts show 'ISS-001' --addenda-union | storybloq resolve 'ISS-001' --field addenda --value-file=-`], { cwd: dir, encoding: "utf-8" });
+
+  it("a failed export (no conflict) piped into resolve writes nothing", () => {
+    const { dir, file } = plainBoard();
+    const before = readFileSync(file, "utf-8");
+    expect(pipe(dir).status).not.toBe(0);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  it("differing bodies piped into resolve write nothing", () => {
+    const base = [entry("k0", "2026-11-30", "b")];
+    const { dir, file } = conflicted(base, [...base, entry("k1", "2026-12-01", "x")], [...base, entry("k1", "2026-12-01", "y")]);
+    const before = readFileSync(file, "utf-8");
+    expect(pipe(dir).status).not.toBe(0);
+    expect(readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  it("every case without an applicable union exits non-zero with nothing on stdout; --format json is refused", () => {
+    const base = [entry("k0", "2026-11-30", "b")];
+    const { dir } = conflicted(base, [...base, entry("k1", "2026-12-01", "o")], [...base, entry("k2", "2026-12-02", "t")]);
+    const json = run(dir, ["conflicts", "show", "ISS-001", "--addenda-union", "--format", "json"]);
+    expect(json.status).not.toBe(0);
+    expect(json.stdout).toBe("");
+    const ok = run(dir, ["conflicts", "show", "ISS-001", "--addenda-union"]);
+    expect(ok.status).toBe(0);
+    expect(JSON.parse(ok.stdout)).toHaveLength(3);
+    for (const args of [["ISS-404"], ["config"], ["capabilities"], ["roadmap"]]) {
+      const r = run(dir, ["conflicts", "show", ...args, "--addenda-union"]);
+      expect(r.status, args.join(" ")).not.toBe(0);
+      expect(r.stdout, args.join(" ")).toBe("");
+    }
+    const plain = plainBoard();
+    const none = run(plain.dir, ["conflicts", "show", "ISS-001", "--addenda-union"]);
+    expect(none.status).not.toBe(0);
+    expect(none.stdout).toBe("");
+  });
+
+  it("resolve --field addenda refuses a value that is not an array, by --value and --value-file, writing nothing", () => {
+    const base = [entry("k0", "2026-11-30", "b")];
+    const { dir, file } = conflicted(base, [...base, entry("k1", "2026-12-01", "o")], [...base, entry("k2", "2026-12-02", "t")]);
+    const before = readFileSync(file, "utf-8");
+    for (const r of [
+      run(dir, ["resolve", "ISS-001", "--field", "addenda", "--value", '{"a":1}']),
+      run(dir, ["resolve", "ISS-001", "--field", "addenda", "--value", "plain text"]),
+      run(dir, ["resolve", "ISS-001", "--field", "addenda", "--value-file=-"], "null"),
+      run(dir, ["resolve", "ISS-001", "--field", "addenda", "--value-file=-"], ""),
+    ]) {
+      expect(r.status).not.toBe(0);
+      expect(readFileSync(file, "utf-8")).toBe(before);
+    }
+  });
+});
+
 describe("ISS-1509: resolve --value-file", () => {
   it("reads strict JSON from stdin with --value-file=-, refuses invalid JSON and refuses beside --value", () => {
     const base = [entry("k0", "2026-11-30", "b")];
@@ -152,7 +219,8 @@ describe("ISS-1509: the advice, directly (judged by mutants without a rebuild)",
     expect(small[0]).toContain("--value '[");
     expect(small[0]).toContain("it'\\''s");
     const long = addendaAdviceLines("ISS-1", { base: [b], ours: [b, entry("k1", "2026-12-01", "x".repeat(INLINE_VALUE_LIMIT))], theirs: [b] });
-    expect(long).toHaveLength(3);
-    expect(long[2]).toContain("--value-file addenda-union.json");
+    expect(long).toHaveLength(2);
+    expect(long[1]).toContain("--value-file=-");
+    expect(long.join("\n")).not.toContain(".json");
   });
 });

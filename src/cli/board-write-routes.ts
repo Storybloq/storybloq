@@ -33,6 +33,7 @@ export const CLI_NON_BOARD_HANDLERS: Readonly<Record<string, string>> = {
   handleBoardIdInit: "C-v4.1 2.1 board-id init: commits only config.json itself, through the board-write recorder and reportBoardWrite inside the handler (commit forced on)",
   handleConflictsList: "read",
   handleConflictsShow: "read",
+  handleAddendaUnionExport: "read",
   handleDispatch: "read",
   handleDispatchRecommend: "read",
   handleEarmarkGet: "read",

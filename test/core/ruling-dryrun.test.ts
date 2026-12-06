@@ -84,3 +84,18 @@ async function treeBytes(dir: string): Promise<Record<string, string>> {
   await walk(dir);
   return out;
 }
+
+describe("T-567 N2: only currently binding rulings are judged", () => {
+  it("a superseded predecessor with short text and the successor's tags adds no binding count and no conflict", async () => {
+    const root = await board();
+    const old = await create(root, SHORT, ["logs", "privacy"], { context: "May a log line carry a customer id?" });
+    const { handleRulingSupersede } = await import("../../src/cli/commands/ruling.js");
+    await handleRulingSupersede(old, { ...WHO, unrelated: undefined, text: "Keep every log and trace line free of customer ids", scopeTags: ["logs", "privacy"], context: "What may a log or trace line carry?" } as never, "json", root);
+    // Without its narrative the predecessor reads as a short, answer-shaped ruling.
+    await dropNarrative(root, old);
+    const out = (await rulingDryRun(root, "2026-11-12")).presentDayPotentialConflicts;
+    expect(out.binding).toBe(1);
+    expect(out.context_required).toBe(0);
+    expect(out.overlap).toBe(0);
+  });
+});

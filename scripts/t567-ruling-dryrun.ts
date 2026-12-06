@@ -27,7 +27,7 @@ import { pathToFileURL } from "node:url";
 import { loadProjectNoRecover, PENDING_JOURNAL_MESSAGE, transactionJournalPresent } from "../src/core/project-loader.js";
 import { loadRulingsSafe, loadUpwardBoard } from "../src/core/ruling-loader.js";
 import { buildCitationResolutionContext } from "../src/core/ruling.js";
-import { endingOf, isEffectivelyAccepted, todayUtc } from "../src/core/ruling-lifecycle.js";
+import { endingOf, isBinding, isEffectivelyAccepted, todayUtc } from "../src/core/ruling-lifecycle.js";
 import { overlapCandidates, rootViewOf, rulingTextProblem } from "../src/core/ruling-gates.js";
 import { rulingCurrent } from "../src/core/ruling-current.js";
 
@@ -69,7 +69,9 @@ export async function rulingDryRun(root: string, opDate: string = todayUtc()) {
     const ending = endingOf(r, opDate);
     if (ending?.source === "recorded") counts.endedRecorded++;
     else if (ending?.source === "date") counts.endedByDate++;
-    if (ending !== null) continue;
+    // Effective acceptance includes superseded predecessors; only a ruling
+    // that binds now is counted or judged (Codex N2).
+    if (!isBinding(lc, ending)) continue;
     counts.binding++;
 
     // Context and alternatives are stored under narrative, as every gated write records them.

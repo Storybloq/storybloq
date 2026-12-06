@@ -74,6 +74,7 @@ function addRuling(root: string, id: string, fields: Record<string, unknown>): v
 }
 
 const NEW_ID = "r-nnnnnnnnnnnnnnnn";
+const SPENT = { kind: "spent", reason: "the logging migration shipped", date: "2026-09-30", recordedBy: { client: "claude", id: "aaa3eb21" }, createdAt: "2026-09-30T09:00:00.000Z" };
 
 async function enter(root: string, dir: string, contextManifests?: unknown) {
   return prepareContextForPlan(root, dir, { contextManifests } as never, "T-2");
@@ -193,6 +194,46 @@ describe("the diff: governing versus incidental", () => {
     editRuling(root, R.R2, (r) => ({ ...r, ending: { kind: "spent", reason: "the logging migration shipped", date: "2026-09-30", recordedBy: { client: "claude", id: "aaa3eb21" }, createdAt: "2026-09-30T09:00:00.000Z" } }));
     const diff = await diffContextManifest(root, dir, pointer, "T-2");
     expect(diff.governing).toContainEqual(expect.objectContaining({ id: R.R2, kind: "withdrawn", to: "spent" }));
+  });
+
+  it("F10a: an ending is raised once, the replan records it, approval clears it, and an unchanged gate stays clear (T-567)", async () => {
+    const { root, dir } = copy();
+    const t = join(root, ".story", "tickets", "T-2.json");
+    writeFileSync(t, JSON.stringify({ ...JSON.parse(readFileSync(t, "utf-8")), citesRulings: [R.R2] }, null, 2));
+    const first = await enter(root, dir);
+    expect(first.pointer?.current).toBe("T-2-1");
+    editRuling(root, R.R2, (r) => ({ ...r, ending: SPENT }));
+    // The ending is detected against a generation that never saw it.
+    const detected = await governingChangeGate(root, dir, { contextManifests: first.contextManifests } as never, "T-2");
+    expect(detected.pointer!.outstanding).toContainEqual(expect.objectContaining({ id: R.R2, kind: "withdrawn", to: "spent" }));
+    expect(blocksCodeReview(detected.pointer)).toBe(true);
+    // The replan publishes a generation that records the ending on the head.
+    const replanned = await enter(root, dir, detected.map);
+    expect(replanned.pointer?.current).toBe("T-2-2");
+    const pair = readManifestPair(dir, "T-2-2");
+    if (!pair.ok) throw new Error(pair.reason);
+    expect(pair.manifest.rulings).toContainEqual(expect.objectContaining({ id: R.R2, tier: "binding", ending: "spent", delivered: true }));
+    // The approval of a plan written against it clears the obligation.
+    const ref = manifestRef(replanned.pointer!.current);
+    const approved = clearOnApproval(markReviewStart(replanned.pointer!, ref), ref);
+    expect(approved.outstanding).toEqual([]);
+    // Nothing changed since: the gate raises nothing and code review may start.
+    const again = await governingChangeGate(root, dir, { contextManifests: { "T-2": approved } } as never, "T-2");
+    expect(again.pointer!.outstanding).toEqual([]);
+    expect(again.changed).toBe(false);
+    expect(blocksCodeReview(again.pointer)).toBe(false);
+  });
+
+  it("F10b: a citation already ended when the first pair was published is not raised (T-567)", async () => {
+    const { root, dir } = copy();
+    const t = join(root, ".story", "tickets", "T-2.json");
+    writeFileSync(t, JSON.stringify({ ...JSON.parse(readFileSync(t, "utf-8")), citesRulings: [R.R2] }, null, 2));
+    editRuling(root, R.R2, (r) => ({ ...r, ending: SPENT }));
+    const { pointer } = await enter(root, dir);
+    expect(await diffContextManifest(root, dir, pointer!, "T-2")).toMatchObject({ governing: [], unverifiable: [] });
+    // A different ending later is a change, and is raised.
+    editRuling(root, R.R2, (r) => ({ ...r, ending: { ...SPENT, kind: "expired" } }));
+    expect((await diffContextManifest(root, dir, pointer!, "T-2")).governing).toContainEqual(expect.objectContaining({ id: R.R2, kind: "withdrawn", to: "expired" }));
   });
 
   it("a newly accepted ruling the item's keys reach is governing", async () => {

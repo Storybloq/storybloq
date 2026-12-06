@@ -45,7 +45,7 @@ import {
 import { capabilityCatalog, catalogPath, catalogText } from "../cli/commands/capability.js";
 import { hasPendingNote, type Capability } from "../models/capability.js";
 import type { Term } from "../models/glossary.js";
-import type { Ruling } from "../models/ruling.js";
+import type { Ruling, RulingEndingKind } from "../models/ruling.js";
 import { CITED_RULINGS_TEXT_BUDGET_FRACTION } from "./review-context-packet.js";
 
 // --- constants ---
@@ -176,6 +176,12 @@ export interface BriefManifestRuling {
   readonly payloadDigest: string | null;
   readonly lifecycle: RulingLifecycle | null;
   readonly delivered: boolean;
+  /**
+   * T-567: set on a binding entry whose chain head has ended, normalised to
+   * the ending kind. The diff raises an ending only when the authoritative
+   * generation did not already record the same one, so a replan settles it.
+   */
+  readonly ending?: RulingEndingKind;
 }
 
 /** Everything the manifest records that the brief itself knows; publication adds the rest. */
@@ -862,6 +868,19 @@ export async function buildContextBrief(root: string, itemRef: string, opts: Bui
 
   const manifestRulings: BriefManifestRuling[] = [];
   for (const b of binding) {
+    if (b.status === "ended") {
+      const on = boardContext(ctx, b.board);
+      const head = on.rulingsById.get(b.head.id);
+      manifestRulings.push({
+        id: b.head.id,
+        tier: "binding",
+        payloadDigest: head ? payloadDigest(head) : null,
+        lifecycle: on.lifecycleById.get(b.head.id) ?? null,
+        delivered: true,
+        ending: b.ending.kind,
+      });
+      continue;
+    }
     if (b.status !== "resolved") continue;
     const on = boardContext(ctx, b.board);
     const current = on.rulingsById.get(b.current.id);

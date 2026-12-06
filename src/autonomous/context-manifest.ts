@@ -19,6 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { RULING_ENDING_KINDS } from "../models/ruling.js";
 import { atomicWrite, withProjectLock } from "../core/project-loader.js";
 import type { ProjectState } from "../core/project-state.js";
 import { loadRulingsSafe, loadUpwardBoard } from "../core/ruling-loader.js";
@@ -97,6 +98,7 @@ const ManifestSchema = z.object({
       lifecycle: z.string().nullable(),
       delivered: z.boolean(),
       reasons: z.array(z.string()).optional(),
+      ending: z.enum(RULING_ENDING_KINDS).optional(),
     }),
   ),
   capabilities: z.array(
@@ -337,7 +339,12 @@ export async function diffContextManifest(
       // "withdrawn" obligation (the closed kind set older readers parse), with
       // the ending kind as `to`, so the plan is revisited exactly as for a
       // withdrawal.
-      governing.push({ id, kind: "withdrawn", from: before?.lifecycle ?? "accepted", to: res.ending.kind });
+      // The authoritative generation already recorded this ending on the
+      // head: the plan was written knowing it, so raising it again would loop
+      // the item through PLAN. A generation without the snapshot (an older
+      // manifest, or one published before the ending) raises it once.
+      const settled = prev?.rulings.some((r) => r.id === res.head.id && r.tier === "binding" && r.ending === res.ending.kind) ?? false;
+      if (!settled) governing.push({ id, kind: "withdrawn", from: before?.lifecycle ?? "accepted", to: res.ending.kind });
       continue;
     }
     if (res.status === "nonaccepted") {

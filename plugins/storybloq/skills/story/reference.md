@@ -6,7 +6,7 @@
 
 `--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`. Partial loads add `warnings` and exit 3. `--raw` emits only `data`, keeps error envelopes, drops partial-load warnings; the exit code still signals them. Exceptions: `gc`, `conflicts list/show`, `resolve`, and `team reserve` return `{"ok","data"}`; `team init` and `team setup` return bare objects; `session list/show` have their own text/json shapes; Bus commands use their versioned wire format. These reject `--raw` before execution. `--help` names each command's shape. Round-trip description/impact/content via JSON: markdown fences grow through `update --stdin`; updates strip them and warn.
 
-Run `storybloq <command>`. Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.
+? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.
 
 - **init** (--name?, --force?, --type?, --language?, --node?, --format?) - Initialize a new .story/ project
 - **status** (--format?, --client-task-id?, --compact?) - Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to enabled, daemonState, deliveryMode, pendingMessages, unacknowledgedCritical, nextActions.
@@ -29,6 +29,7 @@ Run `storybloq <command>`. Positionals follow the command; ? marks optional flag
 - **checkpoint resolve-conflict <id>** (--use?, --field?, --value?, --actor?, --format?, --commit?) - Settle a checkpoint merge conflict; a selected approval returns to pending (CLI-only)
 - **checkpoint list** (--state?, --format?) - Owner checkpoints with the state a change must name (CLI-only)
 - **issue list** (--status?, --severity?, --component?, --phase?, --disposition?, --actionable?, --non-actionable?, --resolution-kind?, --priority?, --waiting-on?, --format?) - List issues with optional filters
+- **issue search (--title <text> |** (--title, --finding, --location, --components, --format?) - Possible duplicates
 - **issue get <id>** (--format?) - Get issue details by ID
 - **issue create** (--title, --severity, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --format?, --commit?) - Create a new issue
 - **issue update <id>** (--status?, --title?, --severity?, --impact?, --stdin?, --resolution?, --order?, --phase?, --keep-absent?, --clear-cites-rulings?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --resolution-kind?, --duplicate-of?, --disposition?, --reason?, --ref?, --clear-disposition?, --priority?, --waiting-on?, --format?, --commit?) - Update an issue
@@ -204,7 +205,7 @@ Run `storybloq <command>`. Positionals follow the command; ? marks optional flag
 
 ## MCP Tools
 
-The base tools below are registered in full mode (a .story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.
+Base tools below register in full mode (.story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.
 
 ? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.
 
@@ -218,7 +219,7 @@ The base tools below are registered in full mode (a .story/ project). The storyb
 - **storybloq_ticket_meta_get** (id, path?) - Get custom passthrough metadata from a ticket
 - **storybloq_ticket_next** (count?, node?) - Highest-priority unblocked ticket(s)
 - **storybloq_ticket_blocked** (node?) - All blocked tickets with dependencies
-- **storybloq_issue_list** (status?, severity?, component?, phase?, disposition?, actionable?, resolutionKind?, priority?, waitingOn?, format?, node?) - List issues with optional filters
+- **storybloq_issue_list** (status?, severity?, component?, phase?, disposition?, actionable?, resolutionKind?, priority?, waitingOn?, match?, format?, node?) - List issues with optional filters
 - **storybloq_issue_get** (id, format?, withActionability?, receiptsPage?, proofPage?, candidate?, node?) - Get an issue by ID
 - **storybloq_issue_meta_get** (id, path?) - Get custom passthrough metadata from an issue
 - **storybloq_handover_list** - List handover filenames (newest first)
@@ -316,7 +317,7 @@ With no .story/ project on the path, the MCP server starts degraded and register
 - **storybloq_setup_apply** (payload?, resume?, setup?, resolutions?) -- run an approved setup; the full tool set follows
 - **storybloq_status** (format?) -- setup guidance, not a project summary
 
-Destructive, admin, and git-integration workflows (delete, reconcile, conflicts, resolve, merge-driver, team, gc, repair, config, feedback) are CLI-only in both modes.
+Destructive, admin, and git-integration workflows (delete, reconcile, conflicts, resolve, merge-driver, team, gc, repair, config, feedback) are CLI-only.
 
 ## Review verdict artifacts
 

@@ -131,8 +131,13 @@ export function matchIssues(
     if (q.selfId !== undefined && issue.id === q.selfId) continue;
     if (!isMatchCandidate(issue, opDate)) continue;
     const cLocs = normalizeLocations(issue.location);
+    const spelled = (issue.location ?? []).filter((raw, i, all) => {
+      const n = normalizeLocation(raw);
+      return n.length > 0 && all.findIndex((r) => normalizeLocation(r) === n) === i;
+    });
     const cComps = normalizeComponents(issue.components);
-    const sharedLocations = cLocs.filter((c) => locs.some((l) => sameFile(l, c)));
+    // Reported in the candidate's own spelling (plan A v2, section 2).
+    const sharedLocations = spelled.filter((raw) => locs.some((l) => sameFile(l, normalizeLocation(raw))));
     const matchedQueryLocs = locs.filter((l) => cLocs.some((c) => sameFile(l, c))).length;
     const sharedComponents = cComps.filter((c) => comps.includes(c));
     if (sharedLocations.length === 0 && sharedComponents.length === 0) continue;

@@ -138,6 +138,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--status", "--severity", "--component", "--phase", "--disposition", "--actionable", "--non-actionable", "--resolution-kind", "--priority", "--waiting-on", "--format"],
   },
   {
+    name: "issue search",
+    description: "Possible duplicates",
+    usage: "storybloq issue search (--title <text> | --finding <text>) (--location <path> | --components <c>) [--format <json|md>]",
+    flags: ["--title", "--finding", "--location", "--components", "--format"],
+  },
+  {
     name: "issue get",
     description: "Get issue details by ID",
     usage: "storybloq issue get <id> [--format <json|md>]",
@@ -1183,7 +1189,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_ticket_meta_get", description: "Get custom passthrough metadata from a ticket", params: ["id","path?"] },
   { name: "storybloq_ticket_next", description: "Highest-priority unblocked ticket(s)", params: ["count?","node?"] },
   { name: "storybloq_ticket_blocked", description: "All blocked tickets with dependencies", params: ["node?"] },
-  { name: "storybloq_issue_list", description: "List issues with optional filters", params: ["status?","severity?","component?","phase?","disposition?","actionable?","resolutionKind?","priority?","waitingOn?","format?","node?"] },
+  { name: "storybloq_issue_list", description: "List issues with optional filters", params: ["status?","severity?","component?","phase?","disposition?","actionable?","resolutionKind?","priority?","waitingOn?","match?","format?","node?"] },
   { name: "storybloq_issue_get", description: "Get an issue by ID", params: ["id","format?","withActionability?","receiptsPage?","proofPage?","candidate?","node?"] },
   { name: "storybloq_issue_meta_get", description: "Get custom passthrough metadata from an issue", params: ["id","path?"] },
   { name: "storybloq_handover_list", description: "List handover filenames (newest first)", params: [] },

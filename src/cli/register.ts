@@ -24,6 +24,7 @@ import {
   CliValidationError,
 } from "./helpers.js";
 import { arrayOption, arrayOptions, arrayPositional } from "./array-options.js";
+import { handleIssueSearch } from "./commands/issue-search.js";
 import {
   handleCapabilityList,
   handleCapabilityGet,
@@ -2256,6 +2257,36 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   resolutionKind: argv["resolution-kind"] as string | undefined,
                   priority: argv.priority as string | undefined,
                   waitingOn: argv["waiting-on"] as string | undefined,
+                },
+                ctx,
+              ),
+            );
+          },
+        )
+        .command(
+          "search",
+          "Possible duplicates of a finding (ISS-1431): needs --title or --finding, and --location or --components",
+          (y2) =>
+            addFormatOption(
+              arrayOptions(
+                y2
+                  .option("title", { type: "string", describe: "Title of the finding" })
+                  .option("finding", { type: "string", describe: "Finding text: symbol, endpoint, error" }),
+                {
+                  components: { ...SPLIT_LIST, describe: "Affected components" },
+                  location: { ...LITERAL_DROP_BLANK, describe: "File locations" },
+                },
+              ),
+            ),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            await runReadCommand(format, (ctx) =>
+              handleIssueSearch(
+                {
+                  title: argv.title as string | undefined,
+                  finding: argv.finding as string | undefined,
+                  location: argv.location as string[] | undefined,
+                  components: argv.components as string[] | undefined,
                 },
                 ctx,
               ),

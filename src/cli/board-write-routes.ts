@@ -49,6 +49,7 @@ export const CLI_NON_BOARD_HANDLERS: Readonly<Record<string, string>> = {
   handleHookStatus: "read",
   handleIssueGetWithGit: "read",
   handleIssueList: "read",
+  handleIssueSearch: "read",
   handleIssueMetaGet: "read",
   handleLandings: "read",
   handleLessonDigest: "read",

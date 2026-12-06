@@ -67,7 +67,7 @@ describe("ISS-1431 matcher: normalisation", () => {
 describe("ISS-1431 matcher: the rule", () => {
   it("a shared file and overlapping words match, with the evidence", () => {
     const [m] = matchIssues([CACHE], { title: "Cache drops records after partial write", locations: ["src/core/cache.ts:44"] }, OP);
-    expect(m).toMatchObject({ id: "ISS-001", displayId: "ISS-001", status: "open", sharedLocations: ["storybloq/src/core/cache.ts"], sharedComponents: [] });
+    expect(m).toMatchObject({ id: "ISS-001", displayId: "ISS-001", status: "open", sharedLocations: ["storybloq/src/core/cache.ts:40-52"], sharedComponents: [] });
     expect(m!.titleOverlap).toBeGreaterThanOrEqual(0.25);
   });
 

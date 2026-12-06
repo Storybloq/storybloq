@@ -4,6 +4,7 @@
  * Storybloq tools use a shared read/write pipeline:
  *   loadProject(root) → build CommandContext → call handler → classify result
  */
+import { handleIssueSearch, refuseMatchWithFilters } from "../cli/commands/issue-search.js";
 import { handleReceiptAdd } from "../cli/commands/receipt.js";
 import { BRIEF_BUDGET_MAX, BRIEF_BUDGET_MIN, handleBrief } from "../cli/commands/brief.js";
 import { z } from "zod";
@@ -876,6 +877,12 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       resolutionKind: z.string().optional().describe("Effective resolution kind"),
       priority: z.enum(PRIORITIES).optional().describe("p2 includes unset"),
       waitingOn: z.enum(WAITING_ON).optional().describe("none includes unset"),
+      match: z.object({
+        title: z.string().max(2000).optional(),
+        finding: z.string().max(2000).optional(),
+        location: z.array(z.string().max(2000)).max(50).optional(),
+        components: z.array(z.string().max(2000)).max(50).optional(),
+      }).optional().describe("Possible duplicates instead of a list; no other filter"),
       format: z.enum(["md", "json"]).optional().describe("default: md"),
       node: nodeParam,
     },
@@ -883,6 +890,12 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     const eff = resolveEffectiveRoot(pinnedRoot, args.node);
     if ("content" in eff) return eff;
     return runMcpReadTool(pinnedRoot, (ctx) => {
+      // ISS-1431: match mode, refused with any list filter before the
+      // ordinary validation below.
+      if (args.match !== undefined) {
+        refuseMatchWithFilters(args);
+        return handleIssueSearch(args.match, ctx);
+      }
       // ISS-739: validate phase at the tool layer like storybloq_ticket_list;
       // the CLI handler itself stays unvalidated for parity with ticket list.
       if (args.phase) {

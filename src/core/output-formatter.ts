@@ -3902,7 +3902,7 @@ export function formatReference(
   lines.push("");
   lines.push('`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`. Partial loads add `warnings` and exit 3. `--raw` emits only `data`, keeps error envelopes, drops partial-load warnings; the exit code still signals them. Exceptions: `gc`, `conflicts list/show`, `resolve`, and `team reserve` return `{"ok","data"}`; `team init` and `team setup` return bare objects; `session list/show` have their own text/json shapes; Bus commands use their versioned wire format. These reject `--raw` before execution. `--help` names each command\'s shape. Round-trip description/impact/content via JSON: markdown fences grow through `update --stdin`; updates strip them and warn.');
   lines.push("");
-  lines.push("Run `storybloq <command>`. Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.");
+  lines.push("? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.");
   lines.push("");
   for (const cmd of commands) {
     // A usage with alternatives ("storybloq x <a> | storybloq x --b") renders each form with its own flags.
@@ -3922,7 +3922,7 @@ export function formatReference(
 
   lines.push("## MCP Tools");
   lines.push("");
-  lines.push("The base tools below are registered in full mode (a .story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.");
+  lines.push("Base tools below register in full mode (.story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.");
   lines.push("");
   lines.push("? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.");
   lines.push("");
@@ -3943,7 +3943,7 @@ export function formatReference(
   lines.push("- **storybloq_setup_apply** (payload?, resume?, setup?, resolutions?) -- run an approved setup; the full tool set follows");
   lines.push("- **storybloq_status** (format?) -- setup guidance, not a project summary");
   lines.push("");
-  lines.push("Destructive, admin, and git-integration workflows (delete, reconcile, conflicts, resolve, merge-driver, team, gc, repair, config, feedback) are CLI-only in both modes.");
+  lines.push("Destructive, admin, and git-integration workflows (delete, reconcile, conflicts, resolve, merge-driver, team, gc, repair, config, feedback) are CLI-only.");
 
   lines.push("");
   lines.push("## Review verdict artifacts");

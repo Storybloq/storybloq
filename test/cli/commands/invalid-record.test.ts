@@ -109,6 +109,30 @@ describe("ISS-1430 commit 2: get and meta get", () => {
     expect(err(handleIssueGet("ISS-099", c).output).message).toBe("Issue ISS-099 not found. 1 record file(s) on this board could not be identified: .story/issues/i-garbage.json; run storybloq validate");
   });
 
+  it("1,500 unidentifiable files: the count, three names, the rest counted, a bounded message, the guidance kept", async () => {
+    const root = await board();
+    for (let n = 0; n < 1500; n++) await writeFile(join(root, ".story", "tickets", `t-junk${String(n).padStart(4, "0")}${"x".repeat(180)}.json`), "{");
+    const m = err(handleTicketGet("T-099", await ctx(root)).output).message;
+    expect(m).toMatch(/^Ticket T-099 not found\. 1500 record file\(s\) on this board could not be identified: /);
+    expect(m).toContain("t-junk0000");
+    expect(m).toContain("t-junk0002");
+    expect(m).not.toContain("t-junk0003");
+    expect(m).toContain(", and 1497 more; run storybloq validate");
+    expect(m.length).toBeLessThan(1500);
+  });
+
+  it("five excluded files claiming one id: the count, three described, the rest counted", async () => {
+    const root = await board();
+    for (let n = 0; n < 4; n++) {
+      const h = `t-${n}923456789abcdef`;
+      await writeFile(join(root, ".story", "tickets", `${h}.json`), ticket({ id: h, displayId: "T-005", status: "in_progress" }));
+    }
+    const m = err(handleTicketGet("T-005", await ctx(root)).output).message;
+    expect(m).toMatch(/^Ticket T-005 exists but could not be loaded: 6 files claim it: /);
+    expect(m).toContain("; and 3 more; run storybloq validate");
+    expect(m.split("fails the ticket schema").length - 1).toBe(3);
+  });
+
   it("meta get gives the same answers", async () => {
     const c = await ctx(await board({ unidentified: true }));
     expect(handleTicketMetaGet("T-003", undefined, c).errorCode).toBe("invalid_record");

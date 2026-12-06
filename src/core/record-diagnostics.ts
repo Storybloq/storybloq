@@ -165,14 +165,28 @@ export function excludedRecordFor(state: ExcludedSource, kind: ExcludedKind, ref
   return { matches: k.byKey.get(ref) ?? [], unidentified: k.unidentified };
 }
 
+/** ISS-1430 (A1): replies name at most this many files, then a count of the rest. */
+export const EXCLUDED_SAMPLE = 3;
+/** ISS-1430 (A1): the listed part of a reply never exceeds this many characters. */
+export const EXCLUDED_DETAIL_CHARS = 1200;
+
+/** A bounded list: the first EXCLUDED_SAMPLE items, "and N more", cut at EXCLUDED_DETAIL_CHARS. */
+export function boundedList(items: readonly string[], separator: string): string {
+  const shown = items.slice(0, EXCLUDED_SAMPLE).join(separator);
+  const more = items.length > EXCLUDED_SAMPLE ? `${separator}and ${items.length - EXCLUDED_SAMPLE} more` : "";
+  const text = shown + more;
+  return text.length <= EXCLUDED_DETAIL_CHARS ? text : `${text.slice(0, EXCLUDED_DETAIL_CHARS - 3)}...`;
+}
+
 /** The message for a ref that names excluded records. */
 export function invalidRecordMessage(kind: ExcludedKind, ref: string, matches: readonly ExcludedRecord[]): string {
   const noun = kind === "ticket" ? "Ticket" : "Issue";
-  return `${noun} ${ref} exists but could not be loaded: ${matches.map(describeExcluded).join("; ")}; run storybloq validate`;
+  const count = matches.length > 1 ? `${matches.length} files claim it: ` : "";
+  return `${noun} ${ref} exists but could not be loaded: ${count}${boundedList(matches.map(describeExcluded), "; ")}; run storybloq validate`;
 }
 
 /** The suffix a not_found message gains when unidentifiable excluded files exist. */
 export function unidentifiedSuffix(unidentified: readonly ExcludedRecord[]): string {
   if (unidentified.length === 0) return "";
-  return `. ${unidentified.length} record file(s) on this board could not be identified: ${unidentified.map((r) => r.file).join(", ")}; run storybloq validate`;
+  return `. ${unidentified.length} record file(s) on this board could not be identified: ${boundedList(unidentified.map((r) => r.file), ", ")}; run storybloq validate`;
 }

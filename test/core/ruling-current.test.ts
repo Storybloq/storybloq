@@ -21,7 +21,7 @@ import {
   handleRulingSupersede,
 } from "../../src/cli/commands/ruling.js";
 import { loadProject } from "../../src/core/project-loader.js";
-import { formatRulingCurrentMd, type RulingCurrent } from "../../src/core/ruling-current.js";
+import { formatRulingCurrentMd, supersedesChain, type RulingCurrent } from "../../src/core/ruling-current.js";
 import { extendedByFor } from "../../src/core/ruling.js";
 import { loadRulingsSafe } from "../../src/core/ruling-loader.js";
 
@@ -343,5 +343,15 @@ describe("T-567 Codex minors on ruling current (m1, m2)", () => {
     // Equal to the per-head full scan the index replaced.
     const all = loadRulingsSafe(root).rulings;
     for (const h of heads.values()) expect(h.extendedBy).toEqual(extendedByFor(all, h.id));
+  });
+});
+
+describe("T-567 N3: the chain walk", () => {
+  it("returns the chain oldest first, and stops at a supersedes loop instead of spinning", () => {
+    const r = (id: string, supersedes: string | null) => [id, { id, supersedes }] as const;
+    const line = new Map([r("a", null), r("b", "a"), r("c", "b")]) as never;
+    expect(supersedesChain({ rulingsById: line }, "c")).toEqual(["a", "b", "c"]);
+    const loop = new Map([r("x", "z"), r("y", "x"), r("z", "y")]) as never;
+    expect(supersedesChain({ rulingsById: loop }, "z")).toEqual(["x", "y", "z"]);
   });
 });

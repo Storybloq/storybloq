@@ -79,35 +79,21 @@ function descendants(ctx: CitationResolutionContext, start: readonly string[]): 
 
 /** The rulings a head replaced, oldest first, walking `supersedes` back with a visited set. */
 /**
- * The supersedes chain ending at a head, oldest first. Memoised per board
- * (Codex minor m2): each id's chain is computed once, so heads that share
- * ancestors never walk a long chain twice. A walk that meets an id already
- * on its own path stops there, as before.
+ * The supersedes chain ending at a head, oldest first. One backward walk with
+ * a visited set, so a loop in the data stops instead of spinning, and one
+ * reverse at the end (Codex N3: no memo; valid current heads never share an
+ * ancestor, so a per-board cache only held quadratic references).
  */
-function ancestryOf(ctx: CitationResolutionContext): (head: string) => string[] {
-  const memo = new Map<string, readonly string[]>();
-  return (head) => {
-    const path: string[] = [];
-    const seen = new Set<string>();
-    let base: readonly string[] = [];
-    let cur: string | null = head;
-    while (cur !== null && !seen.has(cur)) {
-      const known = memo.get(cur);
-      if (known !== undefined && !known.some((id) => seen.has(id))) {
-        base = known;
-        break;
-      }
-      seen.add(cur);
-      path.push(cur);
-      cur = ctx.rulingsById.get(cur)?.supersedes ?? null;
-    }
-    let chain: readonly string[] = base;
-    for (let i = path.length - 1; i >= 0; i--) {
-      chain = [...chain, path[i]!];
-      memo.set(path[i]!, chain);
-    }
-    return [...chain];
-  };
+export function supersedesChain(ctx: Pick<CitationResolutionContext, "rulingsById">, head: string): string[] {
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let cur: string | null = head;
+  while (cur !== null && !seen.has(cur)) {
+    seen.add(cur);
+    chain.push(cur);
+    cur = ctx.rulingsById.get(cur)?.supersedes ?? null;
+  }
+  return chain.reverse();
 }
 
 /** Which rulings extend each id, built once per board (Codex minor m2). */
@@ -189,7 +175,6 @@ function boardCurrent(
         tainted.add(r.id);
     }
   }
-  const ancestry = ancestryOf(ctx);
   const extendedBy = extendedByIndex(ctx);
   return candidates.filter((id) => !tainted.has(id)).map((id) => {
     const r = ctx.rulingsById.get(id)!;
@@ -200,7 +185,7 @@ function boardCurrent(
       date: r.date,
       createdAt: r.createdAt ?? null,
       scopeTags: r.scopeTags,
-      chain: ancestry(id),
+      chain: supersedesChain(ctx, id),
       extends: sorted(r.extends ?? []),
       extendedBy: [...(extendedBy.get(id) ?? [])],
     };

@@ -91,7 +91,8 @@ export function listAfter(output: string, label: string): string[] {
   let current = "";
   for (const ch of after) {
     if (ch === "(") depth += 1;
-    if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === ")") depth -= 1;
+    if (depth < 0) throw new Error(`unbalanced parentheses in the ${label} line: ${after.trim()}`);
     if (ch === "," && depth === 0) {
       entries.push(current);
       current = "";
@@ -99,10 +100,21 @@ export function listAfter(output: string, label: string): string[] {
       current += ch;
     }
   }
+  if (depth !== 0) throw new Error(`unbalanced parentheses in the ${label} line: ${after.trim()}`);
   entries.push(current);
-  return entries
-    .map((entry) => entry.trim().replace(/\s*\([^()]*\)$/, ""))
-    .filter((entry) => entry.length > 0);
+  return entries.map((entry) => withoutTrailingGroup(entry.trim())).filter((entry) => entry.length > 0);
+}
+
+/** Drops an entry's final balanced "(...)" group, nested groups included; a group in the middle stays. */
+function withoutTrailingGroup(entry: string): string {
+  if (!entry.endsWith(")")) return entry;
+  let depth = 0;
+  for (let i = entry.length - 1; i >= 0; i -= 1) {
+    if (entry[i] === ")") depth += 1;
+    if (entry[i] === "(") depth -= 1;
+    if (depth === 0) return entry.slice(0, i).trimEnd();
+  }
+  return entry;
 }
 
 /**
@@ -286,6 +298,19 @@ describe("ISS-1507 the client's list lines, parsed without the client", () => {
 
   it("P4: a call with a comma inside its (via ...) stays one entry", () => {
     expect(listAfter("  mod.ts calls: a (via readHeader, startScan), b", "mod.ts calls")).toEqual(["a", "b"]);
+  });
+
+  it("P5: a nested trailing annotation is dropped whole", () => {
+    expect(listAfter("  mod.ts hooks: a (note: x (y, z)), b", "mod.ts hooks")).toEqual(["a", "b"]);
+  });
+
+  it("P6: a group in the middle of an entry is kept; only the final one is dropped", () => {
+    expect(listAfter("  mod.ts hooks: a (x) b, c (x) d (y)", "mod.ts hooks")).toEqual(["a (x) b", "c (x) d"]);
+  });
+
+  it("P7: unbalanced parentheses are refused, not guessed", () => {
+    expect(() => listAfter("  mod.ts hooks: a (note, b", "mod.ts hooks")).toThrow(/unbalanced parentheses in the mod.ts hooks line/);
+    expect(() => listAfter("  mod.ts hooks: a), b", "mod.ts hooks")).toThrow(/unbalanced parentheses/);
   });
 });
 

@@ -11,7 +11,7 @@ import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
 import { handleTicketCreate, handleTicketUpdate } from "../../src/cli/commands/ticket.js";
 import { handleCheckpointCreate, handleCheckpointEnable } from "../../src/cli/commands/checkpoint.js";
 import { withProjectLock, PENDING_JOURNAL_MESSAGE } from "../../src/core/project-loader.js";
-import { commit, fixture, g, network, pushes, runLand, sha256, writePendingJournal, type Fx, type LandRun } from "./land-fixtures.js";
+import { commit, fixture, g, network, pushes, runLand, storySnapshot, writePendingJournal, type Fx, type LandRun } from "./land-fixtures.js";
 
 let restoreGit: () => void;
 beforeEach(() => { restoreGit = isolateGit(); });
@@ -35,18 +35,6 @@ function commitBoard(fx: Fx, message: string): string {
   g(fx.repo, "add", "-A");
   g(fx.repo, "commit", "-q", "-m", message);
   return g(fx.repo, "rev-parse", "HEAD").trim();
-}
-
-function storyHashes(fx: Fx): Record<string, string> {
-  const out: Record<string, string> = {};
-  const walk = (dir: string, rel: string) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.isDirectory()) walk(join(dir, e.name), `${rel}${e.name}/`);
-      else out[`${rel}${e.name}`] = sha256(join(dir, e.name));
-    }
-  };
-  walk(join(fx.board, ".story"), "");
-  return out;
 }
 
 const idOf = (output: string): string => (JSON.parse(output) as { data: { id: string } }).data.id;
@@ -112,13 +100,13 @@ describe("the live board against the reviewed head, under the close lock (T-576 
   it("J1: a pending journal is refused by the close lock, never recovered", async () => {
     const fx = await fixture();
     const c1 = reviewed(fx);
-    let before: Record<string, string> = {};
+    let before: ReturnType<typeof storySnapshot> | undefined;
     const run = await runLand(fx, {
       sha: c1, item: fx.ticket.display,
-      close: { hooks: { beforeLock: () => { writePendingJournal(fx.board, fx.issue.path); before = storyHashes(fx); } } },
+      close: { hooks: { beforeLock: () => { writePendingJournal(fx.board, fx.issue.path); before = storySnapshot(fx); } } },
     });
     expectCloseHold(run, PENDING_JOURNAL_MESSAGE);
-    expect(storyHashes(fx)).toEqual(before);
+    expect(storySnapshot(fx)).toEqual(before);
   });
 
   it("I1: a prerequisite checkpoint deleted on the board holds, naming it", async () => {

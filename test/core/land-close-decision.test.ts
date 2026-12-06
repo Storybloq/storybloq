@@ -21,7 +21,7 @@ import { handleCheckpointCreate, handleCheckpointEnable } from "../../src/cli/co
 import { resolveCheckpoint } from "../../src/core/checkpoint-lifecycle.js";
 import { withProjectLockForReceipt } from "../../src/core/project-loader.js";
 import { writeLandingReceipt } from "../../src/cli/commands/land.js";
-import { commit, fixture, g, pushes, runLand, sha256, type Fx } from "./land-fixtures.js";
+import { commit, fixture, g, pushes, runLand, storySnapshot, type Fx } from "./land-fixtures.js";
 
 let restoreGit: () => void;
 const seam = { ...completionGuardSeams };
@@ -221,10 +221,6 @@ describe("the close's completion matches the update handler (T-576 P rows)", () 
 });
 
 describe("the closing record through land (T-576 G and V rows)", () => {
-  function storyHashes(fx: Fx): string {
-    return g(fx.repo, "ls-files", "-s", "--", ".story") + sha256(fx.ticket.path);
-  }
-
   it("G1a: an earlier landing is kept, byte for byte and first, beside the new one; the record is complete", async () => {
     const fx = await base();
     await writeLandingReceipt(fx.board, { kind: "ticket", id: fx.ticket.id, displayId: fx.ticket.display, path: fx.ticket.path }, {
@@ -247,7 +243,7 @@ describe("the closing record through land (T-576 G and V rows)", () => {
   it("G1c and V3: nothing under .story changes, and the validator saw exactly the prepared bytes, once", async () => {
     const fx = await base();
     const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
-    const before = storyHashes(fx);
+    const before = storySnapshot(fx);
     const seen: string[] = [];
     let prepared = "";
     const run = await runLand(fx, {
@@ -256,13 +252,13 @@ describe("the closing record through land (T-576 G and V rows)", () => {
     });
     expect(run.result.held?.reason).toBe("the closing commit is not built in this build (T-576 part 2b)");
     expect(seen).toEqual([prepared]);
-    expect(storyHashes(fx)).toBe(before);
+    expect(storySnapshot(fx)).toEqual(before);
   });
 
   it("V2: a rejecting validator holds at close with its message, with no push and no change", async () => {
     const fx = await base();
     const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
-    const before = storyHashes(fx);
+    const before = storySnapshot(fx);
     const run = await runLand(fx, {
       sha: c1, item: fx.ticket.display,
       close: { validatePreparedContent: () => { throw new Error("policy says no"); } },
@@ -270,6 +266,6 @@ describe("the closing record through land (T-576 G and V rows)", () => {
     expect(run.result.held?.step).toBe("close");
     expect(run.result.held?.reason).toBe("policy says no");
     expect(pushes(run.calls)).toHaveLength(0);
-    expect(storyHashes(fx)).toBe(before);
+    expect(storySnapshot(fx)).toEqual(before);
   });
 });

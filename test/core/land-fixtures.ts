@@ -258,6 +258,24 @@ export function listFiles(dir: string): string[] {
 }
 
 /**
+ * T-576: everything under the board's `.story`, for "nothing changed" rows:
+ * every file's path (relative, posix) and content hash, recursively, beside
+ * the repository index's `.story` entries. Excluded: only the project lock
+ * directory `.story/.lock`, which the lock creates and removes around each
+ * locked call (project-loader withLock).
+ */
+export function storySnapshot(fx: Fx): { readonly files: Record<string, string>; readonly index: string } {
+  const dir = join(fx.board, ".story");
+  const files: Record<string, string> = {};
+  for (const rel of listFiles(dir)) {
+    const posix = rel.split("\\").join("/");
+    if (posix === ".lock" || posix.startsWith(".lock/")) continue;
+    files[posix] = sha256(join(dir, rel));
+  }
+  return { files, index: g(fx.repo, "ls-files", "-s", "--", ".story") };
+}
+
+/**
  * Writes a valid pending transaction journal that would rewrite `target`
  * (recovery renames the temp file over it). Returns the journal path.
  */

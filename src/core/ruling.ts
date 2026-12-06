@@ -140,7 +140,17 @@ export type CitationResolution =
       status: "branch"; citedId: string; chain: readonly string[];
       competingSuccessors: readonly string[]; board?: "orchestrator";
     }
-  | { status: "cycle"; citedId: string; chain: readonly string[]; board?: "orchestrator" };
+  | { status: "cycle"; citedId: string; chain: readonly string[]; board?: "orchestrator" }
+  /**
+   * T-567: the chain resolved, but its terminal head has ended (a recorded
+   * ending, or an expiresOn before the operation date). The walk passes
+   * through ended ANCESTORS; only the head decides, so an ended ancestor with
+   * a live successor is still `resolved` (stale). Never rendered as current.
+   */
+  | {
+      status: "ended"; citedId: string; cited: RulingView; head: RulingView;
+      chain: readonly string[]; ending: EndingView; board?: "orchestrator";
+    };
 
 export interface SuccessorIndex {
   readonly successorsByTarget: ReadonlyMap<string, readonly string[]>;
@@ -409,6 +419,12 @@ export function resolveCitation(citedId: string, ctx: CitationResolutionContext)
   }
 
   const currentRuling = ctx.rulingsById.get(current)!;
+  // T-567: checked after every taint above, so an unverifiable chain is still
+  // reported as unverifiable rather than as ended.
+  const ending = endingOf(currentRuling, ctx.opDate ?? todayUtc());
+  if (ending !== null) {
+    return { status: "ended", citedId, cited: toView(citedRuling), head: toView(currentRuling), chain, ending };
+  }
   return {
     status: "resolved",
     citedId,
@@ -439,9 +455,11 @@ function resolveUpward(
   if (upward.kind === "unreadable") {
     return { status: "indeterminate", citedId, reason: "unreadable-orchestrator" };
   }
-  const resolved = resolveCitation(citedId, upward.ctx);
+  // T-567: the root board's head is judged on THIS operation's date, so one
+  // command never mixes two clocks.
+  const resolved = resolveCitation(citedId, local.opDate !== undefined ? { ...upward.ctx, opDate: local.opDate } : upward.ctx);
   if (resolved.status === "missing") return resolved;
-  if (resolved.status !== "resolved") {
+  if (resolved.status !== "resolved" && resolved.status !== "ended") {
     // Everything else is a statement about the ORCHESTRATOR's ledger -- an
     // unreadable file there, a branched or cyclic chain there -- and is
     // labelled with the board it is about. `missing` above is the exception:
@@ -523,6 +541,13 @@ export function citationWarningText(resolution: CitationResolution): string {
       return resolution.stale
         ? `ruling ${resolution.citedId} has been superseded by ${resolution.current.id}`
         : "";
+    case "ended": {
+      const e = resolution.ending;
+      const what = e.source === "date"
+        ? `ruling ${resolution.head.id} expired by expiresOn ${e.expiresOn} and no longer binds`
+        : `ruling ${resolution.head.id} is ${e.kind} (${e.reason}, ${e.date}) and no longer binds`;
+      return resolution.head.id === resolution.citedId ? what : `${what} (reached from ${resolution.citedId})`;
+    }
   }
 }
 

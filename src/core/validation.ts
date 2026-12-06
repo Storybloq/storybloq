@@ -10,7 +10,7 @@ import { isTeamModeConfig } from "./team-capabilities.js";
 import { isTicketEarmarkStale, isIssueEarmarkStale } from "./earmarks.js";
 import type { Ruling } from "../models/ruling.js";
 import type { RulingScanCompleteness } from "./ruling-loader.js";
-import { buildSuccessorIndex, buildCitationResolutionContext, lifecycleMapFor, resolveCitation, type UpwardBoard } from "./ruling.js";
+import { buildSuccessorIndex, buildCitationResolutionContext, citationWarningText, lifecycleMapFor, resolveCitation, type UpwardBoard } from "./ruling.js";
 import { classifyLifecycle, endingEvidenceProblems, endingOf, isEffectivelyAccepted, todayUtc } from "./ruling-lifecycle.js";
 import { RESERVED_RESPONSE_KEYS, dispositionEvidenceView, dispositionRefForm, effectiveResolutionKind, resolutionKindView, ticketResolutionKindView } from "./resolution-kind.js";
 import { hasOwnerCheckpoint, parseEvidenceMode } from "./owner-checkpoint.js";
@@ -1328,7 +1328,7 @@ function validateRulings(
   // Citation checks: every ticket/issue citesRulings entry, resolved to its
   // current state. Arrangements are off the strict ProjectState load path
   // (T-473 binding item 2) and are not part of this pure function's input.
-  const baseCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries);
+  const baseCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, opDate);
   // T-520: attached rather than folded into the builder's signature, so every
   // other caller of `buildCitationResolutionContext` is untouched.
   const ctx = upwardBoard ? { ...baseCtx, upward: upwardBoard } : baseCtx;
@@ -1430,6 +1430,16 @@ function validateRulings(
             : `${entity.id} cites ${citedId}, whose supersedes chain is cyclic${boardSuffix(resolution.board)}: ${resolution.chain.join(" -> ")}. Reconcile it there.`,
           entity: entity.id,
           board: resolution.board,
+        });
+      } else if (resolution.status === "ended") {
+        // T-567: the cited guidance no longer binds. A warning, like a
+        // superseded citation: the item is fine, its citation is out of date.
+        findings.push({
+          level: "warning",
+          code: "ended_ruling_citation",
+          message: `${entity.id} cites ${citedId}: ${citationWarningText(resolution)}${boardSuffix(resolution.board)}.`,
+          entity: entity.id,
+          ...(resolution.board !== undefined && { board: resolution.board }),
         });
       } else if (resolution.status === "indeterminate") {
         findings.push({

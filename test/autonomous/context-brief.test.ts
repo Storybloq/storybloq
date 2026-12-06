@@ -108,6 +108,13 @@ describe("case 1: delivery tiers", () => {
     expect(brief.disclosure).not.toContain("no capability inventory");
   });
 
+  it("an ended ruling is never suggested, though its keys still match (T-567)", async () => {
+    const root = copy(1);
+    editJson(root, `.story/rulings/${R.R2}.json`, (r) => ({ ...r, ending: { kind: "spent", reason: "the logging migration shipped", date: "2026-09-30", recordedBy: { client: "claude", id: "aaa3eb21" }, createdAt: "2026-09-30T09:00:00.000Z" } }));
+    const brief = await buildContextBrief(root, "T-2");
+    expect(brief.suggested.map((s) => s.id)).toEqual([R.R1]);
+  });
+
   it("a cited ruling binds and is never also suggested", async () => {
     const root = copy(1);
     editJson(root, ".story/tickets/T-2.json", (t) => ({ ...t, citesRulings: [R.R2] }));

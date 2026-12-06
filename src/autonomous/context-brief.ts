@@ -34,7 +34,7 @@ import {
   type CitationResolution,
   type CitationResolutionContext,
 } from "../core/ruling.js";
-import { isEffectivelyAccepted, payloadDigest, proposalsFor, type RulingLifecycle } from "../core/ruling-lifecycle.js";
+import { endingOf, isEffectivelyAccepted, payloadDigest, proposalsFor, todayUtc, type RulingLifecycle } from "../core/ruling-lifecycle.js";
 import { buildLessonDigest } from "../core/lessons.js";
 import {
   escapeMarkdownInline,
@@ -671,6 +671,8 @@ export async function buildContextBrief(root: string, itemRef: string, opts: Bui
     if (tr.reasons.length === 0) continue;
     const lc = lifecycle(ruling.id);
     if (lc === "accepted" || lc === "accepted-legacy") {
+      // T-567: an ended ruling no longer binds, so it is not suggested.
+      if (endingOf(ruling, ctx.opDate ?? todayUtc()) !== null) continue;
       add(ruling, tr.reasons, tr.titleWordHits, tr.nonTitle);
     } else if (lc === "superseded") {
       // A superseded ruling is never suggested itself; its current successor is.

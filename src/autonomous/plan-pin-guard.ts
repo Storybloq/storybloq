@@ -69,6 +69,11 @@ function refusalFor(resolution: CitationResolution, planText: string): string | 
       return `${resolution.citedId} has competing successors (${resolution.competingSuccessors.join(", ")}), so no single ruling is current`;
     case "cycle":
       return `${resolution.citedId} sits in a supersede cycle (${resolution.chain.join(" -> ")})`;
+    case "ended":
+      // T-567: a spent or expired ruling no longer binds, so there is no
+      // current ruling for the plan to name. The citation is out of date, which
+      // validate reports (ended_ruling_citation); it is not a plan defect.
+      return null;
   }
 }
 

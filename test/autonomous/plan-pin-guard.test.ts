@@ -20,7 +20,7 @@ import { PlanReviewStage } from "../../src/autonomous/stages/plan-review.js";
 import type { FullSessionState } from "../../src/autonomous/session-types.js";
 import { initProject } from "../../src/core/init.js";
 import { handleTicketCreate } from "../../src/cli/commands/ticket.js";
-import { handleRulingCreate, handleRulingPropose, handleRulingSupersede } from "../../src/cli/commands/ruling.js";
+import { handleRulingComplete, handleRulingCreate, handleRulingPropose, handleRulingSupersede } from "../../src/cli/commands/ruling.js";
 import { guardPlanNamesCitedRulings } from "../../src/autonomous/plan-pin-guard.js";
 import * as planPinGuardModule from "../../src/autonomous/plan-pin-guard.js";
 import { writeRulingUnlocked } from "../../src/core/ruling-loader.js";
@@ -145,6 +145,15 @@ describe("the guard's table, per citation status", () => {
     expect(onlyOld.ok === false && onlyOld.instruction).toContain(oldId);
 
     expect(await guardPlanNamesCitedRulings(root, "T-001", `# Plan\n\nPer ${newId}.`)).toEqual({ ok: true });
+  });
+
+  it("does not demand an ENDED ruling: a spent citation binds nothing for the plan to name (T-567)", async () => {
+    const root = await newProject();
+    const id = await cite(root, "Ship the first migration wave behind the flag.");
+    const before = await guardPlanNamesCitedRulings(root, "T-001", "# Plan\n\nDo the thing.");
+    expect(before.ok).toBe(false);
+    await handleRulingComplete(id, { reason: "the wave shipped", clientTaskId: CALLER }, "json", root);
+    expect(await guardPlanNamesCitedRulings(root, "T-001", "# Plan\n\nDo the thing.")).toEqual({ ok: true });
   });
 
   it("REFUSES a citation that is missing from the ledger", async () => {

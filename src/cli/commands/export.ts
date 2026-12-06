@@ -7,7 +7,7 @@ import type { Term } from "../../models/glossary.js";
 import { CliValidationError } from "../helpers.js";
 import type { CommandContext, CommandResult } from "../types.js";
 import { loadRulingsSafe } from "../../core/ruling-loader.js";
-import { buildCitationResolutionContext, buildSuccessorIndex, endingMapFor, resolveCitation } from "../../core/ruling.js";
+import { buildCitationResolutionContext, buildSuccessorIndex, citationWarningText, endingMapFor, resolveCitation } from "../../core/ruling.js";
 import { proposalsFor, todayUtc } from "../../core/ruling-lifecycle.js";
 import { formatDecisionsListing, type DecisionsListingItem } from "../../core/decisions-listing.js";
 import type { Ruling } from "../../models/ruling.js";
@@ -224,6 +224,9 @@ export function decisionsSection(
             break;
           case "unreadable":
             diagnostics.push(`${item.id} cites ${citedId}: unreadable`);
+            break;
+          case "ended":
+            diagnostics.push(`${item.id} cites ${citedId}: ${citationWarningText(res)}`);
             break;
         }
       }

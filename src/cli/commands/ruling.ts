@@ -211,7 +211,11 @@ export function handleRulingList(
     }
     filtered = filtered.filter((r) => {
       const resolution = resolveCitation(r.id, rulingCtx);
-      return resolution.status === "resolved" && resolution.stale === filters.superseded;
+      if (resolution.status === "resolved") return resolution.stale === filters.superseded;
+      // T-567: an ended head is never current; a ruling whose chain reaches a
+      // later (ended) head is still superseded.
+      if (resolution.status === "ended") return filters.superseded === true && resolution.head.id !== resolution.citedId;
+      return false;
     });
   }
   if (ctx.format === "md") {

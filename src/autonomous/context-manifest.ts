@@ -332,6 +332,14 @@ export async function diffContextManifest(
       }
       continue;
     }
+    if (res.status === "ended") {
+      // T-567: the ruling no longer binds. Reported as the existing
+      // "withdrawn" obligation (the closed kind set older readers parse), with
+      // the ending kind as `to`, so the plan is revisited exactly as for a
+      // withdrawal.
+      governing.push({ id, kind: "withdrawn", from: before?.lifecycle ?? "accepted", to: res.ending.kind });
+      continue;
+    }
     if (res.status === "nonaccepted") {
       if (res.lifecycle === "withdrawn") {
         governing.push({ id, kind: "withdrawn", from: before?.lifecycle ?? "accepted", to: "withdrawn" });
@@ -628,7 +636,7 @@ export async function rebaseContextManifest(
       const ids = [...new Set([...pointer.governingIds, ...governingIds(provisional), ...pointer.outstanding.map((o) => o.id)])];
       const unavailable = ids.filter((id) => {
         const res = resolveCitation(id, ctx);
-        if (res.status === "resolved") return false;
+        if (res.status === "resolved" || res.status === "ended") return false;
         return !(res.status === "nonaccepted" && (res.lifecycle === "proposed" || res.lifecycle === "withdrawn"));
       });
       if (unavailable.length > 0) throw new RebaseRefusal(`rebase refused: these governing rulings cannot be resolved now: ${unavailable.join(", ")}`);

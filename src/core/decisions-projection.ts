@@ -464,6 +464,11 @@ export function projectResolution(res: CitationResolution, upwardDependency: boo
       return { kind: "missing", message, ...base };
     case "unreadable":
       return { kind: "unreadable", message, ...base };
+    case "ended":
+      // T-567 (G1): an existing kind the Mac decoder already reads; the reason
+      // is a free string to it. No target, ids or lifecycle: an ended head is
+      // not a place to go and not a lifecycle the decoder knows.
+      return { kind: "indeterminate", message, reason: "ended-ruling", ...base };
     case "indeterminate":
       return {
         kind: "indeterminate",

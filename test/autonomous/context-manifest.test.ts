@@ -188,6 +188,13 @@ describe("the diff: governing versus incidental", () => {
     expect(diff.governing).toContainEqual(expect.objectContaining({ id: R.R2, kind: "withdrawn", to: "withdrawn" }));
   });
 
+  it("an ended ruling is governing, as the withdrawn kind carrying the ending kind (T-567)", async () => {
+    const { root, dir, pointer } = await published();
+    editRuling(root, R.R2, (r) => ({ ...r, ending: { kind: "spent", reason: "the logging migration shipped", date: "2026-09-30", recordedBy: { client: "claude", id: "aaa3eb21" }, createdAt: "2026-09-30T09:00:00.000Z" } }));
+    const diff = await diffContextManifest(root, dir, pointer, "T-2");
+    expect(diff.governing).toContainEqual(expect.objectContaining({ id: R.R2, kind: "withdrawn", to: "spent" }));
+  });
+
   it("a newly accepted ruling the item's keys reach is governing", async () => {
     const { root, dir, pointer } = await published();
     addRuling(root, NEW_ID, { scopeTags: ["jobs"], date: "2026-09-21", text: "Owner: every job logs its attempt number.", createdAt: "2026-09-21T09:00:00.000Z" });

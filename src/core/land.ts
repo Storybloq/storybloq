@@ -436,12 +436,18 @@ export async function land(opts: LandOptions): Promise<LandResult> {
   /** T-576: the landing a close published inside C; the board itself is not written. */
   let closeLanding: LandReceiptEntry | null = null;
   /** T-576: after C exists, the result names it, the reviewed head and what to run next. */
-  const describeClose = (outcome: "landed" | "unknown" | "held"): void => {
+  /** T-576: the push reported its destination already at the pushed commit ("="). */
+  let pushFoundPresent = false;
+  const describeClose = (held: Held | null): void => {
     if (result.closingCommit === undefined || closePlan === null || target === null) return;
+    const outcome: CloseOutcome = held === null ? "landed"
+      : held.outcomeUnknown ? "unknown"
+      : held.step === "push" ? (pushFoundPresent ? "present" : "refused")
+      : "held";
     result.reviewedHead = result.sha;
     result.recovery = closeRecoveryText({
       outcome, displayId: target.displayId, closingCommit: result.closingCommit, reviewedHead: result.sha,
-      destination, branch: opts.branch, recordPath: closePlan.recordPath,
+      destination, branch: opts.branch, localBranch: closePlan.branchRef.slice("refs/heads/".length), recordPath: closePlan.recordPath,
     });
   };
   const runGitleaks = async (from: string, to: string, timeoutMs: number): Promise<void> => {
@@ -823,7 +829,10 @@ export async function land(opts: LandOptions): Promise<LandResult> {
       const record = records.length === 1 ? records[0]! : null;
       if (pushed.code === 0) {
         if (!record) throw new Held("push", "unexpected push result", true);
-        if (record[1] === "=") throw new Held("push", `already on ${destination} ${opts.branch} when pushed`, false);
+        if (record[1] === "=") {
+          pushFoundPresent = true;
+          throw new Held("push", `already on ${destination} ${opts.branch} when pushed`, false);
+        }
         if (record[1] !== " ") throw new Held("push", "unexpected push result", true);
       } else {
         if (record && record[1] === "!") {
@@ -941,11 +950,11 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     result.held = { step: err.step, number: STEP_NUMBER[err.step], reason, outcomeUnknown: err.outcomeUnknown };
     result.status = "held";
     if (opts.item !== undefined) result.receipt = { status: "not-attempted", item: opts.item, reason: `held at step ${STEP_NUMBER[err.step]} ${err.step}` };
-    describeClose(err.outcomeUnknown ? "unknown" : "held");
+    describeClose(err);
     return result;
   }
 
-  describeClose("landed");
+  describeClose(null);
 
   // ---- step 7: receipt (only after a confirmed landing) ----------------------
   if (closeLanding !== null && opts.item !== undefined) {
@@ -987,31 +996,52 @@ export function shellWord(s: string): string {
  * T-576: the text after a close built C. Commands name the pinned destination
  * and the full C sha, never a remote alias or a tracking ref.
  */
+/**
+ * After C exists: landed; unknown (the push may have gone through); present
+ * (the push found the destination already at C); refused (the push was
+ * attempted and refused, so this close did not publish C); held (stopped
+ * before any push).
+ */
+export type CloseOutcome = "landed" | "unknown" | "present" | "refused" | "held";
+
 export function closeRecoveryText(r: {
-  readonly outcome: "landed" | "unknown" | "held";
+  readonly outcome: CloseOutcome;
   readonly displayId: string;
   readonly closingCommit: string;
   readonly reviewedHead: string;
   readonly destination: string;
+  /** The destination branch, on the remote. */
   readonly branch: string;
+  /** The branch checked out where the close ran; it may differ from `branch`. */
+  readonly localBranch: string;
   readonly recordPath: string;
 }): string {
   const c = r.closingCommit;
+  const local = r.localBranch;
   const fetch = `  git fetch ${shellWord(r.destination)} ${shellWord(`refs/heads/${r.branch}`)}`;
-  if (r.outcome === "landed") {
+  const update = [
+    `To update it, in the worktree where ${local} is checked out:`,
+    fetch,
+    `If you changed ${r.recordPath} and did not commit it, set it aside first:`,
+    `  git stash push -- ${shellWord(r.recordPath)}`,
+    `Then, if you made no new commits on ${local}:`,
+    `  git merge --ff-only ${c}`,
+    "or, if you did:",
+    `  git rebase ${c}`,
+    "If you set a change aside, bring it back (it may conflict with the closed record):",
+    "  git stash pop",
+  ];
+  if (r.outcome === "present") {
     return [
-      `Landed and closed ${r.displayId} at ${c}. Your ${r.branch} is still at ${r.reviewedHead.slice(0, 8)}.`,
-      `To update it, in the worktree where ${r.branch} is checked out:`,
-      fetch,
-      `If you changed ${r.recordPath} and did not commit it, set it aside first:`,
-      `  git stash push -- ${shellWord(r.recordPath)}`,
-      `Then, if you made no new commits on ${r.branch}:`,
-      `  git merge --ff-only ${c}`,
-      "or, if you did:",
-      `  git rebase ${c}`,
-      "If you set a change aside, bring it back (it may conflict with the closed record):",
-      "  git stash pop",
+      `${c} is already on ${r.destination} ${r.branch}: it was published before this close's push. Your ${local} is still at ${r.reviewedHead.slice(0, 8)}.`,
+      ...update,
     ].join("\n");
+  }
+  if (r.outcome === "refused") {
+    return `The push of ${c} to ${r.destination} ${r.branch} was refused, so this close did not publish it. Your local files and branches are unchanged.`;
+  }
+  if (r.outcome === "landed") {
+    return [`Landed and closed ${r.displayId} at ${c}. Your ${local} is still at ${r.reviewedHead.slice(0, 8)}.`, ...update].join("\n");
   }
   if (r.outcome === "unknown") {
     return [
@@ -1025,7 +1055,7 @@ export function closeRecoveryText(r: {
       `Anything else: this checkout cannot tell (for example it lacks ${c}); the outcome is still unknown.`,
     ].join("\n");
   }
-  return `The closing commit ${c} was built but not pushed; nothing references it. Your local files and branches are unchanged.`;
+  return `The closing commit ${c} was built but not pushed; no branch references it. Your local files and branches are unchanged.`;
 }
 
 /** The exit code for a result: 0 landed, 1 held, 3 landed with a failed receipt. */

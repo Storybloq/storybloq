@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
-import { defaultRunner } from "../../src/core/land.js";
+import { defaultRunner, shellWord } from "../../src/core/land.js";
 import { commit, fixture, g, network, pushes, remoteTip, runLand, type Fx, type LandRun } from "./land-fixtures.js";
 
 let restoreGit: () => void;
@@ -195,6 +195,95 @@ describe("the unknown outcome, run verbatim (T-576 O1 rows)", () => {
   });
 });
 
+describe("the local branch and the push's own outcome (T-576 2d fixup)", () => {
+  it("H5: a feature branch landed onto main: the guidance names the feature branch, and running it puts that branch at C", async () => {
+    const fx = await fixture();
+    g(fx.repo, "checkout", "-q", "-b", "feature");
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    const run = await runLand(fx, { sha: `${fx.T}..${c1}`, item: fx.ticket.display, close: {} });
+    expect(run.result.status).toBe("landed");
+    const closing = run.result.closingCommit!;
+    const text = run.result.recovery!;
+    expect(text.split("\n")[0]).toBe(`Landed and closed ${fx.ticket.display} at ${closing}. Your feature is still at ${c1.slice(0, 8)}.`);
+    expect(text).toContain("in the worktree where feature is checked out:");
+    expect(text).toContain(`git fetch ${fx.origin} refs/heads/main`);
+    expect(sh(fx.repo, line(text, "git fetch")).status).toBe(0);
+    expect(sh(fx.repo, line(text, "git merge --ff-only")).status).toBe(0);
+    expect(g(fx.repo, "rev-parse", "refs/heads/feature").trim()).toBe(closing);
+    expect(g(fx.repo, "rev-parse", "refs/heads/main").trim()).toBe(fx.T);
+  });
+
+  it("O6: C published by another process before this close's push: the text says C is already there", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    const run = await runLand(fx, {
+      sha: `${fx.T}..${c1}`, item: fx.ticket.display,
+      close: { hooks: { afterBuild: (c) => { g(fx.repo, "push", "-q", fx.origin, `${c}:refs/heads/main`); } } },
+    });
+    const closing = run.result.closingCommit!;
+    expect(run.result.held?.step).toBe("push");
+    expect(run.result.held?.outcomeUnknown).toBe(false);
+    expect(remoteTip(fx)).toBe(closing);
+    const text = run.result.recovery!;
+    expect(text.split("\n")[0]).toBe(`${closing} is already on ${fx.origin} main: it was published before this close's push. Your main is still at ${c1.slice(0, 8)}.`);
+    expect(text).not.toMatch(/not pushed|references it|did not publish/);
+    expect(sh(fx.repo, line(text, "git fetch")).status).toBe(0);
+    expect(sh(fx.repo, line(text, "git merge --ff-only")).status).toBe(0);
+    expect(head(fx)).toBe(closing);
+  });
+
+  it("O7: the remote moved between the reread and the push: the lease refuses, and the text says only that this close did not publish C", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    const other = join(fx.base, "racer");
+    g(fx.base, "clone", "-q", fx.origin, other);
+    const run = await runLand(fx, {
+      sha: `${fx.T}..${c1}`, item: fx.ticket.display,
+      close: { hooks: { afterBuild: () => {
+        writeFileSync(join(other, "race.txt"), "r\n");
+        g(other, "add", "-A");
+        g(other, "-c", "user.email=r@example.test", "-c", "user.name=r", "commit", "-q", "-m", "race");
+        g(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+      } } },
+    });
+    const closing = run.result.closingCommit!;
+    expect(run.result.held?.step).toBe("push");
+    expect(run.result.held?.outcomeUnknown).toBe(false);
+    expect(run.result.held?.reason).toMatch(/moved since step 1/);
+    expect(pushes(run.calls)).toHaveLength(1);
+    expect(remoteTip(fx)).not.toBe(closing);
+    expect(run.result.recovery).toBe(`The push of ${closing} to ${fx.origin} main was refused, so this close did not publish it. Your local files and branches are unchanged.`);
+  });
+});
+
+describe("quoting (T-576 2d fixup, the pen's shellWord criteria)", () => {
+  it("S1: a single quote, a leading dash and a newline survive the shell as one word each", () => {
+    for (const w of ["it's", "-x", "a\nb", "with space", "'", "plain-word_1.2"]) {
+      const r = spawnSync("/bin/sh", ["-c", `printf '%s\\0' ${shellWord(w)}`], { encoding: "utf-8" });
+      expect(r.stdout, w).toBe(`${w}\0`);
+    }
+    expect(shellWord("plain-word_1.2")).toBe("plain-word_1.2");
+  });
+
+  it("S2: a destination path with a quote, a space and a dash, and a branch with a quote: the printed lines run verbatim", async () => {
+    const fx = await fixture();
+    const odd = join(fx.base, "it's a -dest.git");
+    renameSync(fx.origin, odd);
+    g(fx.repo, "config", "remote.origin.url", odd);
+    g(odd, "branch", "it's", "main");
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    const run = await runLand(fx, { sha: `${fx.T}..${c1}`, item: fx.ticket.display, close: {}, branch: "it's" });
+    expect(run.result.status).toBe("landed");
+    const closing = run.result.closingCommit!;
+    const text = run.result.recovery!;
+    expect(line(text, "git fetch")).toBe(`git fetch ${shellWord(odd)} 'refs/heads/it'\\''s'`);
+    expect(sh(fx.repo, line(text, "git fetch")).status).toBe(0);
+    expect(g(fx.repo, "rev-parse", "FETCH_HEAD").trim()).toBe(closing);
+    expect(sh(fx.repo, line(text, "git merge --ff-only")).status).toBe(0);
+    expect(head(fx)).toBe(closing);
+  });
+});
+
 describe("destinations and the branch (T-576 O2, O3, O5)", () => {
   it("O2: a custom fetch refspec: the printed commands still put the branch at C", async () => {
     const fx = await fixture();
@@ -230,6 +319,6 @@ describe("destinations and the branch (T-576 O2, O3, O5)", () => {
     expect(run.result.held?.reason).toBe("the checked-out branch changed to elsewhere during the close");
     expect(pushes(run.calls)).toHaveLength(0);
     expect(remoteTip(fx)).toBe(fx.T);
-    expect(run.result.recovery).toBe(`The closing commit ${run.result.closingCommit} was built but not pushed; nothing references it. Your local files and branches are unchanged.`);
+    expect(run.result.recovery).toBe(`The closing commit ${run.result.closingCommit} was built but not pushed; no branch references it. Your local files and branches are unchanged.`);
   });
 });

@@ -215,8 +215,10 @@ describe("storybloq_land (ISS-1488 commit 2)", () => {
     const ticket = readFileSync(fx.ticket.path, "utf-8");
     // Only the board check asks for --show-toplevel without --git-dir; land's own discovery adds it.
     const shim = join(fx.fake, "git");
+    // The replacement keeps useFixtureEnv's push logging first, so the zero-attempt assertion below can fail.
     writeFileSync(shim, [
       "#!/bin/sh",
+      `for a in "$@"; do [ "$a" = push ] && echo push >> "${pushLog(fx)}"; done`,
       "top=; dir=",
       'for a in "$@"; do case "$a" in --show-toplevel) top=1;; --git-dir) dir=1;; esac; done',
       '[ -n "$top" ] && [ -z "$dir" ] && sleep 3',

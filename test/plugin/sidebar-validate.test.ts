@@ -76,20 +76,32 @@ function validateOutput(): string {
 }
 
 /**
- * "a, b (via f), c" to ["a", "b", "c"]: the scan names where a call came from.
- * The label carries the module name because "Validating hooks: <path>" is also
- * a line with "hooks:" in it, and it comes first.
+ * "a, b (via f, g), c (note: x, y)" to ["a", "b", "c"]: entries are split on
+ * commas outside parentheses, and each entry's one trailing parenthesised
+ * annotation (where a call came from, or since 2.1.337 a hook's default
+ * matcher key) is dropped, leaving the bare name for an exact comparison
+ * (ISS-1507).
  */
-function listAfter(output: string, label: string): string[] {
+export function listAfter(output: string, label: string): string[] {
   const line = output.split("\n").find((row) => row.includes(`${label}:`));
   if (line === undefined) return [];
   const after = line.slice(line.indexOf(`${label}:`) + label.length + 1);
-  // "(via readHeader, startScan)" carries a comma of its own, so the
-  // parenthetical goes before the split, not after it.
-  return after
-    .replace(/\s*\(via[^)]*\)/g, "")
-    .split(",")
-    .map((entry) => entry.trim())
+  const entries: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of after) {
+    if (ch === "(") depth += 1;
+    if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      entries.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  entries.push(current);
+  return entries
+    .map((entry) => entry.trim().replace(/\s*\([^()]*\)$/, ""))
     .filter((entry) => entry.length > 0);
 }
 
@@ -246,6 +258,34 @@ describe("sidebar Mod contract, as the client scans it (T-508)", () => {
 
   it("ships the Mod's own tests beside it", () => {
     expect(existsSync(join(PLUGIN_DIR, "hooks", "sidebar.test.ts"))).toBe(true);
+  });
+});
+
+describe("ISS-1507 the client's list lines, parsed without the client", () => {
+  const sample = (name: string): string =>
+    readFileSync(join(__dirname, "..", "fixtures", "sidebar-validate", name), "utf8");
+
+  it("P1: 2.1.337's annotated hooks line parses to exactly the design's hooks, and its calls to the pinned calls", () => {
+    const out = sample("2.1.337.txt");
+    expect(listAfter(out, "mod.ts hooks")).toEqual(EXPECTED_HOOKS);
+    expect(listAfter(out, "mod.ts calls").slice().sort()).toEqual(EXPECTED_CALLS);
+  });
+
+  it("P2: the older, unannotated shape parses to the same lists", () => {
+    const out = sample("pinned-shape.txt");
+    expect(listAfter(out, "mod.ts hooks")).toEqual(EXPECTED_HOOKS);
+    expect(listAfter(out, "mod.ts calls").slice().sort()).toEqual(EXPECTED_CALLS);
+  });
+
+  it("P3: an annotated hook whose name only starts with a design hook is not that hook", () => {
+    const out = "  mod.ts hooks: ui.render.extra (default matcher key: plugin, component), session.start";
+    const hooks = listAfter(out, "mod.ts hooks");
+    expect(hooks).toEqual(["ui.render.extra", "session.start"]);
+    expect(hooks).not.toContain("ui.render");
+  });
+
+  it("P4: a call with a comma inside its (via ...) stays one entry", () => {
+    expect(listAfter("  mod.ts calls: a (via readHeader, startScan), b", "mod.ts calls")).toEqual(["a", "b"]);
   });
 });
 

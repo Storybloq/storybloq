@@ -1,0 +1,3 @@
+# Captured 2026-12-06 from claude plugin validate on Claude Code 2.1.337 (the two list lines only, verbatim).
+  ❯ ../hooks/mod.ts hooks: ui.render (default matcher key: plugin, component), session.start, turn.start, turn.complete, tool.call, session.compact, ui.close, config.set, prompt.submit
+  ❯ ../hooks/mod.ts calls: $.clock.every (via startTimer), $.config.list (via readThemeLight), $.fs.exists (via readHeader, resolveLedgerRoot), $.fs.list (via beginScan, readHeader), $.fs.read (via drainChunk, readHeader), $.fs.stat (via drainChunk, ledgerMtimes), $.session.usage (via readContextFill), $.store.get (via loadCache), $.store.set (via saveCache), $.ui.invalidate, $.ui.log, $.ui.open, $.ui.resolve

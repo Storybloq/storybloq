@@ -5,17 +5,26 @@
  * push and the remote at C.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
 import { handleIssueUpdate } from "../../src/cli/commands/issue.js";
 import { handleSessionCompactPrepare } from "../../src/cli/commands/session-compact.js";
 import { CLOSE_PREPUSH_DEADLINE_MS } from "../../src/core/land-close.js";
+import { closeSnapshotSeams } from "../../src/core/close-snapshot.js";
 import { commit, fixture, g, gitleaksCalls, isLockTransient, pushes, remoteTip, runLand, sha256, storySnapshot, type Fx, type LandRun } from "./land-fixtures.js";
 
 let restoreGit: () => void;
+const snapshotSeams = { ...closeSnapshotSeams };
 beforeEach(() => { restoreGit = isolateGit(); });
-afterEach(() => { restoreGit(); cleanupTempDirs(); });
+afterEach(() => { Object.assign(closeSnapshotSeams, snapshotSeams); restoreGit(); cleanupTempDirs(); });
+
+/** The git subcommand and its arguments of a runner call or a spawned child. */
+const gitArgs = (args: readonly string[]): string[] => {
+  const i = args.findIndex((a, k) => !a.startsWith("--") && args[k - 1] !== "--git-dir" && args[k - 1] !== "--work-tree");
+  return i < 0 ? [] : args.slice(i);
+};
 
 const rel = (fx: Fx, abs: string): string => abs.slice(fx.repo.length + 1);
 
@@ -42,6 +51,8 @@ function expectRefused(fx: Fx, run: LandRun, before: unknown, reason: string | R
 function expectLanded(fx: Fx, run: LandRun, head: string): string {
   expect(run.result.held?.reason ?? "landed").toBe("landed");
   expect(run.result.status).toBe("landed");
+  // The landing is carried by C; the live board was not written.
+  expect(run.result.receipt.status).toBe("in-closing-commit");
   expect(pushes(run.calls)).toHaveLength(1);
   const closing = run.result.closingCommit!;
   expect(remoteTip(fx)).toBe(closing);
@@ -239,6 +250,114 @@ describe("the final gate (T-576 V and K rows)", () => {
   });
 });
 
+describe("no await between the last gate check and the push (T-576 2c fixup)", () => {
+  it("F1: the lock taken during the final branch check holds, with no push", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    const lock = join(fx.board, ".story", ".lock");
+    const before = localState(fx);
+    let built = false;
+    const run = await runLand(fx, {
+      sha: c1, item: fx.ticket.display,
+      close: { hooks: { afterBuild: () => { built = true; } } },
+      intercept: (req) => {
+        // The final gate's branch check: the second symbolic-ref of the locked phase, after C.
+        if (built && gitArgs(req.args)[0] === "symbolic-ref" && existsSync(lock) && !existsSync(`${lock}.stolen`)) {
+          renameSync(lock, `${lock}.stolen`);
+          mkdirSync(lock);
+        }
+        return undefined;
+      },
+    });
+    rmSync(`${lock}.stolen`, { recursive: true, force: true });
+    rmSync(lock, { recursive: true, force: true });
+    expectRefused(fx, run, before, /no longer owns \.story\/\.lock; prepare it again$/);
+  });
+
+  it("F2: a beforePush hook that spends the budget holds, with no push", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    let t = 0;
+    const before = localState(fx);
+    const run = await runLand(fx, {
+      sha: c1, item: fx.ticket.display,
+      close: { now: () => t },
+      hooks: { beforePush: () => { t = CLOSE_PREPUSH_DEADLINE_MS + 1; } },
+    });
+    expectRefused(fx, run, before, "close deadline passed before push");
+  });
+
+  it("F3: the budget gone between the record check's git calls holds before its next call", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    let t = 0;
+    let locked = false;
+    let expired = false;
+    const after: string[][] = [];
+    closeSnapshotSeams.onSpawn = (proc: ChildProcess) => {
+      const args = gitArgs(proc.spawnargs.slice(1));
+      if (expired) after.push(args);
+      if (locked && !expired && args[0] === "ls-tree" && args.includes(rel(fx, fx.ticket.path))) {
+        t = CLOSE_PREPUSH_DEADLINE_MS + 1;
+        expired = true;
+      }
+    };
+    const before = localState(fx);
+    const run = await runLand(fx, {
+      sha: c1, item: fx.ticket.display,
+      close: { now: () => t, hooks: { beforeLock: () => { locked = true; } } },
+    });
+    expectRefused(fx, run, before, "close deadline passed before push");
+    expect(expired).toBe(true);
+    expect(after).toEqual([]);
+  });
+
+  it("F4: the budget gone between the closing scan's git calls holds before its next call", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    let t = 0;
+    let closing = "";
+    let expired = false;
+    const after: string[] = [];
+    const before = localState(fx);
+    const run = await runLand(fx, {
+      sha: c1, item: fx.ticket.display,
+      close: { now: () => t, hooks: { afterPrepare: () => { closing = "pending"; } } },
+      intercept: (req) => {
+        const args = gitArgs(req.args);
+        if (expired) after.push(req.cmd === "git" ? args[0]! : req.cmd);
+        // The closing scan's first call: the trailer read of C.
+        if (closing !== "" && args[0] === "log" && args.includes("--format=%B") && args.at(-1) !== c1) {
+          t = CLOSE_PREPUSH_DEADLINE_MS + 1;
+          expired = true;
+        }
+        return undefined;
+      },
+    });
+    expectRefused(fx, run, before, "close deadline passed before push");
+    expect(expired).toBe(true);
+    expect(after).toEqual([]);
+  });
+
+  it("F5: the remote-tip reread gets at most the remaining budget", async () => {
+    const fx = await fixture();
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    let locked = false;
+    const timeouts: number[] = [];
+    const run = await runLand(fx, {
+      sha: c1, item: fx.ticket.display,
+      close: { prepushDeadlineMs: 3_000, hooks: { beforeLock: () => { locked = true; } } },
+      intercept: (req) => {
+        if (locked && gitArgs(req.args)[0] === "ls-remote" && timeouts.length === 0) timeouts.push(req.timeoutMs);
+        return undefined;
+      },
+    });
+    expectLanded(fx, run, c1);
+    expect(timeouts).toHaveLength(1);
+    expect(timeouts[0]).toBeLessThanOrEqual(3_000);
+  });
+});
+
 describe("other writers during the push (T-576 K1, K2, K6)", () => {
   it("K1: a ticket write during the push fails on the lock and leaves its target byte-identical", async () => {
     const fx = await fixture();
@@ -277,8 +396,7 @@ describe("other writers during the push (T-576 K1, K2, K6)", () => {
       } },
     });
     expectLanded(fx, run, c1);
-    console.log(`K2 PreCompact during the push: ${outcome}`);
-    expect(outcome).not.toBe("");
+    expect(outcome).toBe("succeeded");
     expect(readFileSync(fx.ticket.path, "utf-8")).toBe(ticketBefore);
   }, 30_000);
 

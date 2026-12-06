@@ -447,12 +447,14 @@ export function describeLedgerDifference(diff: LedgerDifference, head: string): 
  * equal head's blob and nothing is staged for it. `recordPath` is relative to
  * `repoTop`, posix separators.
  */
-export async function assertRecordCleanAtHead(src: HeadLedgerSource, recordPath: string, worktreeBytes: Buffer): Promise<void> {
-  const entries = (await gitOnce(src, ["ls-tree", "-z", "--full-tree", src.head, "--", recordPath], closeSnapshotSeams.limits.maxListingBytes)).toString("utf-8").split("\0").filter(Boolean);
+export async function assertRecordCleanAtHead(src: HeadLedgerSource, recordPath: string, worktreeBytes: Buffer, timeoutFor?: () => number): Promise<void> {
+  /** Each git process gets a fresh timeout; `timeoutFor` may refuse instead. */
+  const at = (): HeadLedgerSource => (timeoutFor ? { ...src, timeoutMs: timeoutFor() } : src);
+  const entries = (await gitOnce(at(), ["ls-tree", "-z", "--full-tree", src.head, "--", recordPath], closeSnapshotSeams.limits.maxListingBytes)).toString("utf-8").split("\0").filter(Boolean);
   const m = entries.length === 1 ? /^(\d{6}) blob ([0-9a-f]+)\t/.exec(entries[0]!) : null;
   if (!m) throw new CloseSnapshotRefusal(`${recordPath} is not a file in ${src.head.slice(0, 8)}`);
-  const blob = await readBlob(src, m[2]!);
+  const blob = await readBlob(at(), m[2]!);
   if (!blob.equals(worktreeBytes)) throw new CloseSnapshotRefusal(`${recordPath} has uncommitted changes; commit or discard them, then retry`);
-  const staged = (await gitOnce(src, ["diff", "--cached", "--no-renames", "--name-only", "-z", src.head, "--", recordPath], closeSnapshotSeams.limits.maxListingBytes)).toString("utf-8");
+  const staged = (await gitOnce(at(), ["diff", "--cached", "--no-renames", "--name-only", "-z", src.head, "--", recordPath], closeSnapshotSeams.limits.maxListingBytes)).toString("utf-8");
   if (staged !== "") throw new CloseSnapshotRefusal(`${recordPath} has a staged change; commit or unstage it, then retry`);
 }

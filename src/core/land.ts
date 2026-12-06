@@ -53,6 +53,8 @@ export type LandReceipt =
   | { status: "not-requested" }
   | { status: "not-attempted"; item: string; reason: string }
   | { status: "written"; item: string; entry: LandReceiptEntry }
+  /** T-576: a close published the landing inside its closing commit; the live board was not written. */
+  | { status: "in-closing-commit"; item: string; entry: LandReceiptEntry; closingCommit: string }
   | { status: "failed"; item: string; error: string };
 
 export interface LandResult {
@@ -643,8 +645,8 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     // ---- step 1: fast-forward, exactly one commit --------------------------
     current = "fast-forward";
     const remoteRef = `refs/heads/${opts.branch}`;
-    const readTip = async (stepUnknown: boolean): Promise<string | null> => {
-      const ls = await git(["ls-remote", destination, remoteRef], NETWORK_TIMEOUT_MS);
+    const readTip = async (stepUnknown: boolean, timeoutMs = NETWORK_TIMEOUT_MS): Promise<string | null> => {
+      const ls = await git(["ls-remote", destination, remoteRef], timeoutMs);
       if (ls.kind === "failed") {
         throw new Held(current, ls.reason === "timeout" ? (stepUnknown ? "" : "ls-remote timed out") : `ls-remote failed (${ls.reason}): ${ls.detail}`, stepUnknown);
       }
@@ -696,8 +698,9 @@ export async function land(opts: LandOptions): Promise<LandResult> {
 
     // ---- step 2: trailers --------------------------------------------------
     current = "trailers";
-    const checkTrailers = async (commitSha: string): Promise<void> => {
-      const message = decodeUtf8((await need("log", git(["log", "-1", "--format=%B", commitSha]))).stdout, "trailers", "commit message");
+    /** `timeoutFor` (a close's budget) gives each subprocess its timeout; land's own default otherwise. */
+    const checkTrailers = async (commitSha: string, timeoutFor: (own: number) => number = (own) => own): Promise<void> => {
+      const message = decodeUtf8((await need("log", git(["log", "-1", "--format=%B", commitSha], timeoutFor(LOCAL_TIMEOUT_MS)))).stdout, "trailers", "commit message");
       for (const line of message.split("\n")) {
         for (const p of trailerPatterns) {
           if (p.re.test(line)) throw new Held("trailers", `${commitSha.slice(0, 12)} carries "${line.trimEnd()}"`);
@@ -714,23 +717,23 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     // file that one commit breaks and the next repairs. Every check runs on each
     // parent..commit pair against that commit; a range hold names the commit.
     const named = (reason: string, commitSha: string): string => (rangeBase === null ? reason : `${commitSha.slice(0, 12)}: ${reason}`);
-    const checkHygiene = async (parent: string, commitSha: string): Promise<void> => {
+    const checkHygiene = async (parent: string, commitSha: string, timeoutFor: (own: number) => number = (own) => own): Promise<void> => {
       const diff = await need("diff", git([
         "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0",
         "--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
         parent, commitSha,
-      ]));
+      ], timeoutFor(LOCAL_TIMEOUT_MS)));
       const hit = scanAddedLines(new TextDecoder("utf-8", { fatal: false }).decode(diff.stdout), hygienePatterns);
       if (hit) throw new Held("hygiene", named(hit, commitSha));
-      const names = (await need("diff --name-only", git(["diff", "--no-renames", "--name-only", "-z", "--diff-filter=AMT", parent, commitSha, "--", ".story"])))
+      const names = (await need("diff --name-only", git(["diff", "--no-renames", "--name-only", "-z", "--diff-filter=AMT", parent, commitSha, "--", ".story"], timeoutFor(LOCAL_TIMEOUT_MS))))
         .stdout.toString("utf-8").split("\0").filter(Boolean);
       for (const path of names) {
         if (!path.endsWith(".json")) continue;
-        const entry = (await need("ls-tree", run("git", ["--literal-pathspecs", "--git-dir", gitDir, "--work-tree", top, "ls-tree", "-z", commitSha, "--", path], top, LOCAL_TIMEOUT_MS)))
+        const entry = (await need("ls-tree", run("git", ["--literal-pathspecs", "--git-dir", gitDir, "--work-tree", top, "ls-tree", "-z", commitSha, "--", path], top, timeoutFor(LOCAL_TIMEOUT_MS))))
           .stdout.toString("utf-8").split("\0").filter(Boolean);
         const m = entry.length === 1 ? /^(\d{6}) (\w+) ([0-9a-f]+)\t/.exec(entry[0]!) : null;
         if (!m || (m[1] !== "100644" && m[1] !== "100755") || m[2] !== "blob") throw new Held("hygiene", named(`${path} is not a regular file`, commitSha));
-        const blob = await need("cat-file blob", git(["cat-file", "blob", m[3]!]));
+        const blob = await need("cat-file blob", git(["cat-file", "blob", m[3]!], timeoutFor(LOCAL_TIMEOUT_MS)));
         let text: string;
         try {
           text = new TextDecoder("utf-8", { fatal: true }).decode(blob.stdout);
@@ -782,9 +785,9 @@ export async function land(opts: LandOptions): Promise<LandResult> {
 
     // ---- steps 5 and 6: push, verify ------------------------------------------
     /** Pushes `sha` with the lease on the tip read at step 1, then verifies. */
-    const pushAndVerify = async (sha: string, afterSend?: () => void): Promise<void> => {
+    const pushAndVerify = async (sha: string, afterSend?: () => void, runHook = true): Promise<void> => {
       current = "push";
-      await opts.hooks?.beforePush?.();
+      if (runHook) await opts.hooks?.beforePush?.();
       const unknown = `outcome unknown, check ${destination} ${opts.branch} by hand`;
       const pushed = await git([
         "push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no",
@@ -875,11 +878,11 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         return { code: r.code, stdout: r.stdout.toString("utf-8") };
       };
       /** C's own change through land's checks; a hold names the closing commit and stays at step close. */
-      const scanClosing = async (parent: string, commitSha: string, budgetMs: number): Promise<void> => {
+      const scanClosing = async (parent: string, commitSha: string, timeoutFor: (own: number) => number): Promise<void> => {
         try {
-          await checkTrailers(commitSha);
-          await checkHygiene(parent, commitSha);
-          if (gitleaksBin !== null) await runGitleaks(parent, commitSha, Math.max(1, Math.min(GITLEAKS_TIMEOUT_MS, Math.ceil(budgetMs))));
+          await checkTrailers(commitSha, timeoutFor);
+          await checkHygiene(parent, commitSha, timeoutFor);
+          if (gitleaksBin !== null) await runGitleaks(parent, commitSha, timeoutFor(GITLEAKS_TIMEOUT_MS));
         } catch (err) {
           if (err instanceof Held) throw new Held("close", `closing commit ${commitSha.slice(0, 12)}: ${err.reason}`, err.outcomeUnknown);
           throw err;
@@ -891,9 +894,10 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         plan, head: result.sha, base: tip, where: `${destination} ${opts.branch}`, env,
         snapshotTimeoutMs: LOCAL_TIMEOUT_MS, localTimeoutMs: LOCAL_TIMEOUT_MS, options: opts.close!, landing: { ...landing },
         io: {
-          tipNow: async () => {
+          networkTimeoutMs: NETWORK_TIMEOUT_MS,
+          tipNow: async (timeoutMs) => {
             try {
-              return await readTip(false);
+              return await readTip(false, timeoutMs);
             } catch (err) {
               if (err instanceof Held) throw new Held("close", `the remote tip could not be read again: ${err.reason}`);
               throw err;
@@ -902,9 +906,11 @@ export async function land(opts: LandOptions): Promise<LandResult> {
           git: closeGit,
           scan: scanClosing,
           onBuilt: (c) => { result.closingCommit = c; },
+          beforePush: async () => { await opts.hooks?.beforePush?.(); },
+          // No await before pushAndVerify spawns the push (its hook already ran).
           publish: async (c, afterSend) => {
             pass("close");
-            await pushAndVerify(c, afterSend);
+            await pushAndVerify(c, afterSend, false);
             published = true;
           },
         },
@@ -929,7 +935,7 @@ export async function land(opts: LandOptions): Promise<LandResult> {
   if (closeLanding !== null && opts.item !== undefined) {
     // The closing commit carries the landing; writing the live board would
     // put it ahead of the branch the user updates from C.
-    result.receipt = { status: "written", item: opts.item, entry: closeLanding };
+    result.receipt = { status: "in-closing-commit", item: opts.item, entry: closeLanding, closingCommit: result.closingCommit! };
     steps.push({ step: "receipt", number: 7, outcome: "passed", detail: "in the closing commit" });
   } else if (opts.item !== undefined && target && opts.boardRoot) {
     await opts.hooks?.afterVerify?.();

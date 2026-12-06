@@ -137,10 +137,21 @@ export type CloseGit = (args: readonly string[], timeoutMs: number, extraEnv?: R
 export interface CloseIo {
   /** The remote branch tip now, read with at most `timeoutMs`. */
   readonly tipNow: (timeoutMs: number) => Promise<string | null>;
+  /** Network calls' own timeout, before the budget cuts it. */
+  readonly networkTimeoutMs: number;
   readonly git: CloseGit;
-  /** Land's trailer, hygiene and ledger-file checks plus gitleaks on `parent..commit`. */
-  readonly scan: (parent: string, commit: string, timeoutMs: number) => Promise<void>;
-  /** Pushes `commit` with the lease on the base, then verifies; `afterSend` runs as soon as the push returns. */
+  /**
+   * Land's trailer, hygiene and ledger-file checks plus gitleaks on
+   * `parent..commit`. `timeoutFor(own)` is called before every subprocess and
+   * returns its timeout, cut to the remaining budget, or refuses.
+   */
+  readonly scan: (parent: string, commit: string, timeoutFor: (own: number) => number) => Promise<void>;
+  /** Land's beforePush hook; for a close it runs before the final gate. */
+  readonly beforePush: () => Promise<void>;
+  /**
+   * Pushes `commit` with the lease on the base, then verifies. It must spawn
+   * the push before its first await. `afterSend` runs as soon as the push returns.
+   */
   readonly publish: (commit: string, afterSend: () => void) => Promise<void>;
   /** Records C on the result as soon as it exists. */
   readonly onBuilt: (commit: string) => void;
@@ -244,12 +255,12 @@ export async function closeUnderLock(ctx: CloseContext): Promise<void> {
     if (remaining() < 0) throw new CloseRefusal(DEADLINE);
   };
   /** A subprocess timeout: its own, cut to what is left of the budget. */
-  const within = (own: number) => (): number => {
+  const cut = (own: number): number => {
     const left = remaining();
     if (left <= 0) throw new CloseRefusal(DEADLINE);
     return Math.max(1, Math.min(own, Math.ceil(left)));
   };
-  const local = within(ctx.localTimeoutMs);
+  const local = (): number => cut(ctx.localTimeoutMs);
   let passthrough: unknown;
   const io = async <T>(f: () => Promise<T>): Promise<T> => {
     try {
@@ -264,7 +275,7 @@ export async function closeUnderLock(ctx: CloseContext): Promise<void> {
   try {
     await withProjectLockForReceipt(ctx.plan.boardRoot, async ({ state }) => {
       checkDeadline();
-      const tipNow = await io(() => ctx.io.tipNow(local()));
+      const tipNow = await io(() => ctx.io.tipNow(cut(ctx.io.networkTimeoutMs)));
       if (tipNow !== ctx.base) {
         throw new CloseRefusal(`${ctx.where} moved from ${ctx.base.slice(0, 8)} to ${tipNow === null ? "nothing" : tipNow.slice(0, 8)} since step 1; fetch and retry`);
       }
@@ -275,7 +286,7 @@ export async function closeUnderLock(ctx: CloseContext): Promise<void> {
       checkDeadline();
       const recordClean = async () => {
         try {
-          await assertRecordCleanAtHead(source, ctx.plan.recordPath, await readFile(ctx.plan.recordAbs));
+          await assertRecordCleanAtHead(source, ctx.plan.recordPath, await readFile(ctx.plan.recordAbs), local);
         } catch (err) {
           throw new CloseRefusal((err as Error).message);
         }
@@ -295,11 +306,12 @@ export async function closeUnderLock(ctx: CloseContext): Promise<void> {
       const closing = await buildClosingCommit(ctx, prepared.op.content, local);
       ctx.io.onBuilt(closing);
       checkDeadline();
-      await io(() => ctx.io.scan(ctx.head, closing, remaining()));
+      await io(() => ctx.io.scan(ctx.head, closing, cut));
       checkDeadline();
       await ctx.options.hooks?.afterBuild?.(closing);
+      await io(() => ctx.io.beforePush());
 
-      // The final gate, immediately before the push.
+      // The final gate.
       await assertCloseInputsFresh(ctx, state.config);
       await recordClean();
       const current = () => {
@@ -309,11 +321,13 @@ export async function closeUnderLock(ctx: CloseContext): Promise<void> {
           throw new CloseRefusal((err as Error).message);
         }
       };
-      current();
       await assertBranchAtHead(branchGit, ctx.head, ctx.plan.branchRef);
       await ctx.options.hooks?.beforeFinalDeadline?.();
+      // INVARIANT: no await from here to the spawn of git push. The ownership
+      // and deadline checks below are the last word; publish spawns the push
+      // before its first await, so nothing can change between them.
+      current();
       checkDeadline();
-
       await io(() => ctx.io.publish(closing, () => {
         // Ownership lost while the push was in flight: io.publish reports it.
         current();

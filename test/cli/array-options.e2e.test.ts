@@ -1507,9 +1507,11 @@ const MATRIX: Coverage[] = [
       const oldId = (JSON.parse(created.out) as { data: { id: string } }).data.id;
       const res = run(dir, "ruling", "supersede", oldId, "--text", RULE_B, "--attribution", "owner-direct", "--date", "2026-08-28",
         "--client-task-id", "e2e-test-session", "--extends", `${x},${y}`, "--format", "json");
-      expect(res.code, res.out).toBe(0);
-      const id = (JSON.parse(res.out) as { data: { id: string } }).data.id;
-      expect(readEntities(dir, "rulings").find((r) => r.id === id)!.extends).toEqual([x, y]);
+      // A supersede already names its relation, so the parsed list reaches the
+      // relation gate and is refused as a second relation; nothing is written.
+      expect(res.code, res.out).not.toBe(0);
+      expect(res.out).toContain("ruling_relation_ambiguous");
+      expect(readEntities(dir, "rulings")).toHaveLength(3);
     },
   },
   {

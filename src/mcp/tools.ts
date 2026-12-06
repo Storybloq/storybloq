@@ -1165,7 +1165,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
   registerLandTool(server, "storybloq_land", {
     description: "Push one reviewed commit to a git remote after checks, as storybloq land. A hold is isError; data.held names step and reason. held.outcomeUnknown true: the push may have landed; verify the remote before retrying. Status landed with a failed receipt: the push succeeded. Never forces; never commits the receipt.",
     inputSchema: {
-      sha: z.string().describe("Commit to land"),
+      sha: z.string().describe("Commit to land, or base..head (linear)"),
       remote: z.string().optional().describe("default origin"),
       branch: z.string().optional().describe("default main"),
       repo: z.string().optional().describe("Repository to land from; default this project"),

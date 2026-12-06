@@ -380,6 +380,10 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     receipt: { status: "not-requested" },
   };
   let current: LandStep = "preflight";
+  /** The range base when the caller gave `<base>..<head>`; null for a bare sha. */
+  let rangeBase: string | null = null;
+  /** The commits landed, oldest first: the bare sha, or the range's linear path. */
+  let rangeCommits: string[] = [];
   let top = "";
   let gitDir = "";
 
@@ -531,10 +535,26 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     }
     result.remoteUrl = destination;
 
-    const resolved = await need("rev-parse", git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${opts.sha}^{commit}`]), [0, 1, 128]);
-    const full = resolved.stdout.toString("utf-8").trim();
-    if (resolved.code !== 0 || !SHA_LINE.test(full)) throw new Held("preflight", `${opts.sha} does not resolve to a commit`);
-    result.sha = full;
+    const resolveCommit = async (ref: string): Promise<string> => {
+      const resolved = await need("rev-parse", git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]), [0, 1, 128]);
+      const full = resolved.stdout.toString("utf-8").trim();
+      if (resolved.code !== 0 || !SHA_LINE.test(full)) throw new Held("preflight", `${ref} does not resolve to a commit`);
+      return full;
+    };
+    // ISS-1488: `<base>..<head>` lands a linear range; a bare sha is the range sha^..sha.
+    const dots = opts.sha.indexOf("..");
+    if (dots >= 0) {
+      const baseRef = opts.sha.slice(0, dots);
+      const headRef = opts.sha.slice(dots + 2);
+      if (baseRef === "" || headRef === "" || headRef.startsWith(".")) {
+        throw new Held("preflight", `invalid range ${opts.sha}: expected <base>..<head>`);
+      }
+      rangeBase = await resolveCommit(baseRef);
+      result.sha = await resolveCommit(headRef);
+      if (rangeBase === result.sha) throw new Held("preflight", `empty range ${opts.sha}: base and head are the same commit`);
+    } else {
+      result.sha = await resolveCommit(opts.sha);
+    }
 
     if (opts.item !== undefined) {
       if (opts.boardError !== undefined) throw new Held("preflight", `board could not be discovered: ${opts.boardError}`);
@@ -598,32 +618,64 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     if (tip === result.sha) throw new Held("fast-forward", `already on ${destination} ${opts.branch}`);
     const known = await need("cat-file", git(["cat-file", "-e", `${tip}^{commit}`]), [0, 1, 128]);
     if (known.code !== 0) throw new Held("fast-forward", `${destination} ${opts.branch} is at ${tip}, which this clone lacks; fetch first`);
-    const parentsOut = (await need("rev-list --parents", git(["rev-list", "--parents", "-n", "1", result.sha]))).stdout.toString("utf-8").trim().split(/\s+/);
-    const parents = parentsOut.slice(1);
-    if (parents.length !== 1 || parents[0] !== tip) {
-      throw new Held("fast-forward", `${result.sha} is not exactly one commit on top of ${destination} ${opts.branch} (${tip}); parents: ${parents.join(" ") || "none"}`);
+    const parentsOf = async (sha: string): Promise<string[]> =>
+      (await need("rev-list --parents", git(["rev-list", "--parents", "-n", "1", sha]))).stdout.toString("utf-8").trim().split(/\s+/).slice(1);
+    if (rangeBase === null) {
+      const parents = await parentsOf(result.sha);
+      if (parents.length !== 1 || parents[0] !== tip) {
+        throw new Held("fast-forward", `${result.sha} is not exactly one commit on top of ${destination} ${opts.branch} (${tip}); parents: ${parents.join(" ") || "none"}`);
+      }
+      rangeCommits = [result.sha];
+    } else {
+      // The base must be the remote tip read above, never the local branch.
+      if (tip !== rangeBase) throw new Held("fast-forward", `range base ${rangeBase} is not ${destination} ${opts.branch} (${tip})`);
+      const ancestor = await need("merge-base --is-ancestor", git(["merge-base", "--is-ancestor", rangeBase, result.sha]), [0, 1]);
+      if (ancestor.code !== 0) throw new Held("fast-forward", `range base ${rangeBase} is not an ancestor of ${result.sha}`);
+      const count = Number((await need("rev-list --count", git(["rev-list", "--count", `${rangeBase}..${result.sha}`]))).stdout.toString("utf-8").trim());
+      // Each commit's own parent list, walked from head: a merge anywhere on the path holds.
+      const path: string[] = [];
+      let cur = result.sha;
+      while (cur !== rangeBase) {
+        if (path.length >= count) throw new Held("fast-forward", `range ${rangeBase}..${result.sha} is not a linear path`);
+        const parents = await parentsOf(cur);
+        if (parents.length !== 1) {
+          throw new Held("fast-forward", `${cur} in range ${rangeBase}..${result.sha} has ${parents.length} parents; land a linear range`);
+        }
+        path.push(cur);
+        cur = parents[0]!;
+      }
+      if (path.length !== count) throw new Held("fast-forward", `range ${rangeBase}..${result.sha} has commits off its first-parent path`);
+      rangeCommits = path.reverse();
     }
     pass("fast-forward");
 
     // ---- step 2: trailers --------------------------------------------------
     current = "trailers";
-    const message = decodeUtf8((await need("log", git(["log", "-1", "--format=%B", result.sha]))).stdout, "trailers", "commit message");
-    for (const line of message.split("\n")) {
-      for (const p of trailerPatterns) {
-        if (p.re.test(line)) throw new Held("trailers", `${result.sha.slice(0, 12)} carries "${line.trimEnd()}"`);
+    for (const commitSha of rangeCommits) {
+      const message = decodeUtf8((await need("log", git(["log", "-1", "--format=%B", commitSha]))).stdout, "trailers", "commit message");
+      for (const line of message.split("\n")) {
+        for (const p of trailerPatterns) {
+          if (p.re.test(line)) throw new Held("trailers", `${commitSha.slice(0, 12)} carries "${line.trimEnd()}"`);
+        }
       }
     }
     pass("trailers");
 
     // ---- step 3: hygiene ---------------------------------------------------
     current = "hygiene";
-    const diff = await need("diff", git([
-      "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0",
-      "--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
-      tip, result.sha,
-    ]));
-    const hit = scanAddedLines(new TextDecoder("utf-8", { fatal: false }).decode(diff.stdout), hygienePatterns);
-    if (hit) throw new Held("hygiene", hit);
+    // Per commit, never the net range diff: a line added in one commit and removed
+    // in the next is still pushed, inside the earlier commit.
+    let parent = tip;
+    for (const commitSha of rangeCommits) {
+      const diff = await need("diff", git([
+        "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0",
+        "--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
+        parent, commitSha,
+      ]));
+      const hit = scanAddedLines(new TextDecoder("utf-8", { fatal: false }).decode(diff.stdout), hygienePatterns);
+      if (hit) throw new Held("hygiene", rangeBase === null ? hit : `${commitSha.slice(0, 12)}: ${hit}`);
+      parent = commitSha;
+    }
     const names = (await need("diff --name-only", git(["diff", "--no-renames", "--name-only", "-z", "--diff-filter=AMT", tip, result.sha, "--", ".story"])))
       .stdout.toString("utf-8").split("\0").filter(Boolean);
     for (const path of names) {
@@ -707,7 +759,22 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     } else {
       if (record && record[1] === "!") {
         const summary = record[4] ?? "";
-        if (summary.includes("stale info")) throw new Held("push", `${destination} ${opts.branch} moved since step 1`, false);
+        if (summary.includes("stale info")) {
+          let reason = `${destination} ${opts.branch} moved since step 1`;
+          // ISS-1488: for a range, one extra read names the new tip; a failed read never guesses one.
+          if (rangeBase !== null) {
+            let now: string | null = null;
+            try {
+              now = await readTip(false);
+            } catch {
+              now = null;
+            }
+            reason += now !== null
+              ? `; the remote moved from ${rangeBase} to ${now}; fetch and retry`
+              : `; the remote moved from ${rangeBase}; its new tip could not be read`;
+          }
+          throw new Held("push", reason, false);
+        }
         const remoteLines = pushed.stderr.split("\n").filter((l) => l.startsWith("remote:")).map((l) => l.slice(7).trim()).filter(Boolean);
         throw new Held("push", `rejected ${summary}${remoteLines.length ? `: ${remoteLines.join("; ")}` : ""}`, false);
       }

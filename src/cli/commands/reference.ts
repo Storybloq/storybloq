@@ -1010,7 +1010,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "land",
-    description: "Push one reviewed commit after checks",
+    description: "Push one reviewed commit or base..head after checks",
     usage: "storybloq land <sha> [--remote <value>] [--branch <value>] [--repo <value>] [--item <value>] [--secrets-scan=false] [--trailer-pattern <value>] [--hygiene-pattern <value>] [--format <json|md>]",
     flags: ["--remote", "--branch", "--repo", "--item", "--secrets-scan", "--trailer-pattern", "--hygiene-pattern", "--format"],
   },
@@ -1223,7 +1223,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_review_lenses_judge", description: "Three-value verdict over synthesize's ReviewVerdict and the convergence history. Returns capReasons, coverageOnlyCap and uncoveredCoreLenses; report capReasons with the round, or a coverage cap routes like a findings cap", params: ["reviewVerdict?","convergenceHistory?"] },
   { name: "storybloq_autonomous_guide", description: "Autonomous session orchestrator -- call at every decision point to drive PICK_TICKET through COMPLETE", params: ["sessionId","action","clientTaskId?","takeover?","ownerGoneCandidateTakeover?","ownerGoneCandidateCancel?","mode?","reviewEffort?","ticketId?","targetWork?","report?"] },
   { name: "storybloq_session_guard", description: "Session ownership verdict: is anything running, and may I write? Reads only .story/sessions/, no ledger load", params: ["clientTaskId?"] },
-  { name: "storybloq_session_milestone", description: "Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold requires gateName. Lock contention or write failure returns a retryable error.", params: ["kind","gateName?","note?","clientTaskId?"] },
+  { name: "storybloq_session_milestone", description: "Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold requires gateName. Lock contention or write failure is retryable.", params: ["kind","gateName?","note?","clientTaskId?"] },
   { name: "storybloq_session_report", description: "Structured analysis of an autonomous session (works even if project state is corrupted)", params: ["sessionId"] },
   { name: "storybloq_session_intel", description: "Context usage, expected auto-compaction point with provenance, pressure (ok/advisory/imperative/compact-needed) and session facts. Works without .story/; sessionId or transcript inspects another session read-only", params: ["format?","sessionId?","transcript?","callerModel?","full?","clientTaskId?"] },
   { name: "storybloq_register_subprocess", description: "Register a running subprocess so monitors can tell slow builds from hung agents", params: ["pid","cmd","category","sessionId"] },

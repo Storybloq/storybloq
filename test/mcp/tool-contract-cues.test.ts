@@ -471,6 +471,7 @@ describe("tool description contract (T-460)", () => {
     // (the tool is 1,008 bytes: eight fields, no commit, and a description that
     // says it pushes, how a hold is reported, and that an unknown outcome or a
     // failed receipt may follow a push that landed). Ceiling unchanged.
+    // ISS-1488 commit 3: the sha field names the base..head form, 91,546.
     expect(bytes).toBeLessThan(99_000);
   });
 

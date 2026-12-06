@@ -4589,7 +4589,7 @@ export function registerLandCommand(yargs: Argv): Argv {
     (y) =>
       arrayOptions(addFormatOption(
         y
-          .positional("sha", { type: "string", demandOption: true, describe: "The commit to land" })
+          .positional("sha", { type: "string", demandOption: true, describe: "The commit to land, or <base>..<head> for a linear range" })
           .option("remote", { type: "string", default: "origin", describe: "Remote whose URL is the destination" })
           .option("branch", { type: "string", default: "main", describe: "Remote branch to land on" })
           .option("repo", { type: "string", describe: "Repository to land from (default: the current directory)" })

@@ -70,22 +70,14 @@ function sortedUnique(values: readonly string[] | undefined): string[] {
  * after. Narrative, dates and recorder identity are deliberately outside it:
  * they describe the decision, they are not the decision.
  */
-export function payloadDigest(ruling: Pick<Ruling, "text" | "attribution" | "scopeTags" | "proposesToSupersede" | "proposedFor" | "proposedAnswers">): string {
-  const projection: unknown[] = [
+export function payloadDigest(ruling: Pick<Ruling, "text" | "attribution" | "scopeTags" | "proposesToSupersede" | "proposedFor">): string {
+  const projection = [
     ruling.text,
     ruling.attribution,
     sortedUnique(ruling.scopeTags),
     ruling.proposesToSupersede ?? null,
     sortedUnique(ruling.proposedFor),
   ];
-  // ISS-1436: appended only when present, so every digest without answers is unchanged.
-  if (ruling.proposedAnswers !== undefined && ruling.proposedAnswers.length > 0) {
-    projection.push(
-      [...ruling.proposedAnswers]
-        .map((a) => [a.id, a.generation, a.revision, a.digest, a.artifactRef ?? null])
-        .sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1)),
-    );
-  }
   return createHash("sha256").update(JSON.stringify(projection)).digest("hex");
 }
 

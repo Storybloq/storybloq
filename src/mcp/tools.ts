@@ -580,12 +580,6 @@ function resolveEffectiveRootForWrite(pinnedRoot: string, nodeName?: string): { 
   return { root: resolved.root };
 }
 
-/** ISS-1436: a proposal's plain entries stay proposedFor; checkpoint-answer entries are answered at accept. */
-function rulingProposedForArgs(entries: Parameters<typeof rulingCitesArgs>[0]): { proposedFor?: string[]; citesAnswers?: CheckpointAnswer[] } {
-  const { cites, citesAnswers } = rulingCitesArgs(entries);
-  return { ...(cites !== undefined ? { proposedFor: cites } : {}), ...(citesAnswers ? { citesAnswers } : {}) };
-}
-
 /** ISS-1436: plain cites stay citations; checkpoint-answer entries also answer their checkpoint. */
 function rulingCitesArgs(
   cites: ReadonlyArray<string | { ref: string; generation: number; revision: number; digest: string; artifactRef?: string }> | undefined,
@@ -1652,7 +1646,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       date: z.string().min(1).describe("Proposal date (YYYY-MM-DD)"),
       scopeTags: z.array(z.string()).optional(),
       proposesToSupersede: RulingIdSchema.optional().describe("Accepted ruling this would replace once accepted"),
-      proposedFor: z.array(z.union([z.string(), z.object({ ref: TicketRefSchema, kind: z.literal("checkpoint-answer"), ...rulingAnswerState })])).optional().describe("Tickets or issues the proposal is for; they gain the citation at accept, never before. A checkpoint-answer entry is answered at accept"),
+      proposedFor: z.array(z.string()).optional().describe("Tickets or issues the proposal is for; they gain the citation at accept, never before"),
       clientTaskId: z.string().max(128).optional().describe("Caller identity, if not inferable from the environment"),
       context: z.string().optional().describe("Narrative: the situation the decision answers; recorded beside the verbatim text, never inside it"),
       alternatives: z.string().optional().describe("Narrative: what else was considered"),
@@ -1670,7 +1664,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         date: args.date,
         scopeTags: args.scopeTags ?? [],
         proposesToSupersede: args.proposesToSupersede,
-        ...rulingProposedForArgs(args.proposedFor),
+        proposedFor: args.proposedFor,
         clientTaskId: args.clientTaskId,
         context: args.context,
         alternatives: args.alternatives,

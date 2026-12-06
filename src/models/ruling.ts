@@ -108,15 +108,6 @@ export const RulingSchema = z
      */
     proposesToSupersede: RulingIdSchema.nullable().optional(),
     proposedFor: z.array(z.string()).optional(),
-    /**
-     * ISS-1436: checkpoints a proposal answers once it is accepted, each at
-     * the state it was proposed against. Part of the revision digest when
-     * present, so an accept binds the answers it reviewed; the accept
-     * re-checks each state and refuses when one is stale.
-     */
-    proposedAnswers: z
-      .array(z.object({ id: z.string(), generation: z.number().int(), revision: z.number().int(), digest: z.string(), artifactRef: z.string().optional() }))
-      .optional(),
     narrative: RulingNarrativeSchema.optional(),
     acceptance: RulingAcceptanceSchema.optional(),
     withdrawal: RulingWithdrawalSchema.optional(),

@@ -182,32 +182,10 @@ describe("a ruling that answers a checkpoint", () => {
   });
 });
 
-describe("a proposal that answers a checkpoint", () => {
+describe("a proposal does not answer a checkpoint", () => {
   const BASE = { attribution: "owner-direct", date: "2026-12-06", scopeTags: [] as string[], clientTaskId: PEN };
   const accept = (dir: string, p: { id: string; revision: string }) =>
     handleRulingAccept(p.id, { revision: p.revision, attribution: "owner-direct", date: "2026-12-07", clientTaskId: PEN }, "json", dir);
-
-  it("R8a: proposing resolves nothing; the accept resolves it with the proposal's text, and cites it", async () => {
-    const dir = await project();
-    const t = await cpIn(dir);
-    const p = JSON.parse((await handleRulingPropose({ ...BASE, text: "Ship it", citesAnswers: [answerOf(t)] }, "json", dir)).output).data;
-    expect(checkpointOf(await disk(dir, t.id)).resolution).toBeUndefined();
-    expect(p.proposedAnswers).toEqual([answerOf(t)]);
-    await accept(dir, p);
-    const raw = await disk(dir, t.id);
-    expect(checkpointOf(raw).resolution).toMatchObject({ response: "Ship it", rulingId: p.id });
-    expect(raw.citesRulings).toEqual([p.id]);
-  });
-
-  it("R8b: a triple stale at accept refuses the accept; the proposal stays proposed and nothing is written", async () => {
-    const dir = await project();
-    const t = await cpIn(dir);
-    const p = JSON.parse((await handleRulingPropose({ ...BASE, text: "Ship it", citesAnswers: [answerOf(t)] }, "json", dir)).output).data;
-    await resolveCheckpoint(dir, t.id, expectedOf(t), { response: "answered directly", actor: ACTOR });
-    const before = [await disk(dir, t.id), await readFile(join(dir, ".story", "rulings", `${p.id}.json`), "utf-8")];
-    await expect(accept(dir, p)).rejects.toThrow(/changed since you read it/);
-    expect([await disk(dir, t.id), await readFile(join(dir, ".story", "rulings", `${p.id}.json`), "utf-8")]).toEqual(before);
-  });
 
   it("R8c: an unannotated proposal for a checkpoint resolves nothing at accept", async () => {
     const dir = await project();
@@ -219,14 +197,6 @@ describe("a proposal that answers a checkpoint", () => {
     expect(checkpointOf(raw).resolution).toBeUndefined();
   });
 
-  it("R8d: the answers are part of the revision, and a proposal stale when proposed is refused", async () => {
-    const dir = await project();
-    const t = await cpIn(dir);
-    const plain = JSON.parse((await handleRulingPropose({ ...BASE, text: "Ship it", proposedFor: [t.id] }, "json", dir)).output).data;
-    const typed = JSON.parse((await handleRulingPropose({ ...BASE, text: "Ship it", citesAnswers: [answerOf(t)] }, "json", dir)).output).data;
-    expect(typed.revision).not.toBe(plain.revision);
-    await expect(handleRulingPropose({ ...BASE, text: "Ship it", citesAnswers: [{ ...answerOf(t), revision: 9 }] }, "json", dir)).rejects.toThrow();
-  });
 });
 
 async function runRulingCli(root: string, args: string[]): Promise<string> {
@@ -297,13 +267,4 @@ describe("CLI and MCP parity (R9)", () => {
     expect(await rulingFiles(dir)).toEqual([]);
   });
 
-  it("R9d: CLI propose --cites-answer stores the answer; accept resolves it", async () => {
-    const dir = await project();
-    const t = await cpIn(dir);
-    const e = answerOf(t);
-    const p = JSON.parse(await runRulingCli(dir, ["ruling", "propose", "--text", "Ship it", "--attribution", "owner-direct", "--date", "2026-12-06", "--client-task-id", PEN, "--format", "json", "--cites-answer", `${e.id}:${e.generation}:${e.revision}:${e.digest}`])).data;
-    expect(p.proposedAnswers).toEqual([e]);
-    await handleRulingAccept(p.id, { revision: p.revision, attribution: "owner-direct", date: "2026-12-07", clientTaskId: PEN }, "json", dir);
-    expect(checkpointOf(await disk(dir, t.id)).resolution).toMatchObject({ rulingId: p.id });
-  });
 });

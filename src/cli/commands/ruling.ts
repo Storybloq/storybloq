@@ -909,8 +909,6 @@ export async function handleRulingPropose(
     scopeTags: string[];
     proposesToSupersede?: string;
     proposedFor?: string[];
-    /** ISS-1436: checkpoints this proposal answers when accepted; each is also proposed for. */
-    citesAnswers?: readonly CheckpointAnswer[];
     clientTaskId?: string;
     extends?: string[];
     unrelated?: boolean;
@@ -1005,7 +1003,6 @@ export async function handleRulingAccept(
     date: string;
     branch?: boolean;
     clientTaskId?: string;
-    actor?: string;
   },
   format: OutputFormat,
   root: string,
@@ -1121,23 +1118,11 @@ export async function handleRulingAccept(
           : await prepareTicketWrite({ ...target.item, citesRulings: next }, root, { touch: false });
       itemOps.push({ op: "write", target: prepared.target, content: prepared.content });
     }
-    // ISS-1436: a proposal's answers resolve now, each re-checked against
-    // today's state; a stale one refuses the accept and nothing is written.
-    const answersAt = existing.proposedAnswers ?? [];
-    const answered = answersAt.length > 0
-      ? await prepareRulingAnswersUnlocked(state, root, answersAt, existing.text, accepted.id, await resolveActor(root, args.actor), (tid) => {
-          const t = state.tickets.find((x) => x.id === tid);
-          const cur = t?.citesRulings ?? [];
-          return cur.includes(accepted.id) ? undefined : [...cur, accepted.id];
-        })
-      : { ticketIds: new Set<string>(), ops: [] as { op: "write"; target: string; content: string }[] };
-    const answeredPaths = new Set(answered.ops.map((o) => o.target));
     const rulingPrepared = await prepareRulingWrite(accepted, root);
     try {
       await runTransactionUnlocked(root, [
-        ...itemOps.filter((o) => !answeredPaths.has(o.target)),
+        ...itemOps,
         { op: "write", target: rulingPrepared.target, content: rulingPrepared.content },
-        ...answered.ops,
       ]);
     } catch (err) {
       // ISS-1399: the marker may not have reached disk, so recovery can roll

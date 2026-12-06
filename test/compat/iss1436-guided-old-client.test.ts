@@ -31,6 +31,8 @@ import {
 import { EVIDENCE_MODE_FIELD, checkpointDigest, checkpointState, parseOwnerCheckpoint, type OwnerCheckpoint } from "../../src/core/owner-checkpoint.js";
 import { checkpointSummary } from "../../src/core/checkpoint-display.js";
 import { handleResolve } from "../../src/cli/commands/conflicts.js";
+import { handleRulingCreate } from "../../src/cli/commands/ruling.js";
+import { handleTicketCreate } from "../../src/cli/commands/ticket.js";
 import { CHECKPOINT_SCHEMA_VERSION, IMMUTABLE_EVIDENCE_SCHEMA_VERSION } from "../../src/core/errors.js";
 import { requireOldDists } from "./old-dists.js";
 
@@ -217,4 +219,27 @@ describe.skipIf(skip !== null)(`a CLI without guidance (${WITHOUT_GUIDANCE}) on 
     expect(settled[EVIDENCE_MODE_FIELD]).toBe("guided");
     expect(checkpointState(await loaded(dir))).toBe("retired");
   });
+
+  it("O8: a plain checkpoint answered by ruling create reads as approved and releases its dependent under 1.16.0; validate is clean", async () => {
+    const dir = await board();
+    const t = await guided(dir, { kind: "decision", question: "Ship it?", evidenceRefs: [] });
+    await handleTicketCreate({ title: "Dependent", type: "task", phase: "p0", description: "", blockedBy: [t.id], parentTicket: null }, "json", dir);
+    const out = await handleRulingCreate(
+      { text: "Ship it", attribution: "owner-direct", date: "2026-12-06", scopeTags: [], clientTaskId: "pen-o8", actor: ACTOR, answers: { id: t.id, ...expectedOf(t) } },
+      "json",
+      dir,
+    );
+    const rid = (JSON.parse(out.output) as { data: { id: string } }).data.id;
+    expect(cpOf(await raw(dir)).resolution).toMatchObject({ rulingId: rid, response: "Ship it" });
+    expect((await raw(dir))[EVIDENCE_MODE_FIELD]).toBeUndefined();
+    const list = old(dir, ["checkpoint", "list", "--format", "json"]);
+    expect(list.status, list.out).toBe(0);
+    expect(list.out).toContain('"approved"');
+    const v = old(dir, ["validate", "--format", "json"]);
+    expect(v.status, v.out).toBe(0);
+    const upd = old(dir, ["ticket", "update", "T-002", "--status", "complete"]);
+    expect(upd.status, upd.out).toBe(0);
+    expect((await loadProject(dir)).state.tickets.find((x) => x.id === "T-002")!.status).toBe("complete");
+  });
+
 });

@@ -23,6 +23,7 @@
  * diagnostics.
  */
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { loadProject } from "../src/core/project-loader.js";
 import { loadRulingsSafe, loadUpwardBoard } from "../src/core/ruling-loader.js";
 import { buildCitationResolutionContext } from "../src/core/ruling.js";
@@ -30,14 +31,8 @@ import { endingOf, isEffectivelyAccepted, todayUtc } from "../src/core/ruling-li
 import { overlapCandidates, rootViewOf, rulingTextProblem } from "../src/core/ruling-gates.js";
 import { rulingCurrent } from "../src/core/ruling-current.js";
 
-async function main(): Promise<void> {
-  const arg = process.argv[2];
-  if (!arg) {
-    console.error("usage: npx tsx scripts/t567-ruling-dryrun.ts <project-root>");
-    process.exit(2);
-  }
-  const root = resolve(arg);
-  const opDate = todayUtc();
+/** The dry run's counts for one board, read-only. Exported for its test. */
+export async function rulingDryRun(root: string, opDate: string = todayUtc()) {
   const scan = loadRulingsSafe(root);
   // Built exactly as `ruling current` builds it (handleRulingCurrent).
   const base = buildCitationResolutionContext(scan.rulings, scan.unavailableIds, scan.scanCompleteness, scan.hasUnrecoverableEntries, opDate);
@@ -73,8 +68,8 @@ async function main(): Promise<void> {
     if (ending !== null) continue;
     counts.binding++;
 
-    const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-    const problem = rulingTextProblem({ text: r.text, context: str(r.context), alternatives: str(r.alternatives) });
+    // Context and alternatives are stored under narrative, as every gated write records them.
+    const problem = rulingTextProblem({ text: r.text, context: r.narrative?.context, alternatives: r.narrative?.alternatives });
     if (problem?.code === "ruling_context_required") counts.context_required++;
     else if (problem?.code === "ruling_text_question_shaped") counts.question_shaped++;
     else if (problem?.code === "ruling_option_text_required") counts.option_text_required++;
@@ -93,7 +88,7 @@ async function main(): Promise<void> {
   const heads = new Set(current.groups.flatMap((g) => g.heads.map((h) => `${h.origin}:${h.id}`)));
   const diagnostics: Record<string, number> = {};
   for (const d of current.diagnostics) diagnostics[`${d.kind}:${d.origin}`] = (diagnostics[`${d.kind}:${d.origin}`] ?? 0) + 1;
-  const output = {
+  return {
     opDate,
     presentDayPotentialConflicts: counts,
     rulingCurrent: {
@@ -104,10 +99,18 @@ async function main(): Promise<void> {
       diagnostics,
     },
   };
-  console.log(JSON.stringify(output, null, 2));
 }
 
-main().catch((e: unknown) => {
+async function main(): Promise<void> {
+  const arg = process.argv[2];
+  if (!arg) {
+    console.error("usage: npx tsx scripts/t567-ruling-dryrun.ts <project-root>");
+    process.exit(2);
+  }
+  console.log(JSON.stringify(await rulingDryRun(resolve(arg)), null, 2));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch((e: unknown) => {
   console.error(e instanceof Error ? e.message : String(e));
   process.exit(1);
 });

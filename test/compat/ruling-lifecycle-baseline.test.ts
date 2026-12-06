@@ -9,7 +9,8 @@
  * version, not latestPublished, which moves past T-567 once T-567 ships.
  * BL1: on a board the new CLI wrote, the baseline proposes, accepts and
  * supersedes; every new field survives, and the new reader recognises the
- * baseline's acceptances. BL2: the baseline writes a proposal and an accepted
+ * baseline's acceptances, including its acceptance of the new code's proposal
+ * (reviewedCandidates and unrelatedTo unchanged). BL2: the baseline writes a proposal and an accepted
  * ruling, the new CLI accepts the one (no reviewedCandidates, so only the
  * graph runs) and supersedes the other, and the baseline validates the
  * result. BL3: the baseline validates a board with ended, date-expired and
@@ -144,15 +145,22 @@ describe.skipIf(baseline.skip !== null)(`BL1 to BL3: the lifecycle baseline${bas
     const accepted = ok(run(bin, root, "ruling", "accept", String(proposed.id), "--revision", String(proposed.revision), "--attribution", "owner-direct", "--date", WHO.date, "--client-task-id", "bl1", "--format", "json"));
     expect(accepted.id).toBe(proposed.id);
     const successor = ok(run(bin, root, "ruling", "supersede", ids.b, "--text", `${TEXT}, and in traces too`, "--attribution", "owner-direct", "--date", WHO.date, "--client-task-id", "bl1", "--format", "json"));
+    // The new code's proposal carries reviewedCandidates and unrelatedTo; the baseline accepts it on its own reviewed digest.
+    const pidBefore = newKeys(files[`${ids.pid}.json`]!);
+    expect(Object.keys(pidBefore).sort()).toEqual(["reviewedCandidates", "unrelatedTo"]);
+    const reviewed = ok(run(bin, root, "ruling", "get", ids.pid, "--format", "json"));
+    const pidAccepted = ok(run(bin, root, "ruling", "accept", ids.pid, "--revision", String(reviewed.revision), "--attribution", "owner-direct", "--date", WHO.date, "--client-task-id", "bl1", "--format", "json"));
+    expect(pidAccepted.id).toBe(ids.pid);
 
     const now = rulingFiles(root);
     for (const [name, raw] of Object.entries(files)) expect(newKeys(now[name]!), name).toEqual(newKeys(raw));
     // A file the baseline did not rewrite is byte-equal.
-    const touched = new Set([`${String(proposed.id)}.json`, `${String(successor.id)}.json`, `${ids.b}.json`]);
+    const touched = new Set([`${String(proposed.id)}.json`, `${String(successor.id)}.json`, `${ids.b}.json`, `${ids.pid}.json`]);
     for (const [name, raw] of Object.entries(files)) if (!touched.has(name)) expect(now[name], name).toBe(raw);
 
     const loaded = loadRulingsSafe(root).rulings;
-    for (const id of [String(proposed.id), String(successor.id)]) {
+    expect(now[`${ids.pid}.json`], "the baseline rewrote the new proposal").not.toBe(files[`${ids.pid}.json`]);
+    for (const id of [String(proposed.id), String(successor.id), ids.pid]) {
       expect(classifyLifecycle(loaded.find((r) => r.id === id)!).lifecycle, id).toBe("accepted");
     }
   });

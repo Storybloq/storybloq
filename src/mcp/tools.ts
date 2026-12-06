@@ -886,6 +886,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       resolutionKind: z.string().optional().describe("Effective resolution kind"),
       priority: z.enum(PRIORITIES).optional().describe("p2 includes unset"),
       waitingOn: z.enum(WAITING_ON).optional().describe("none includes unset"),
+      possibleDuplicates: z.boolean().optional().describe("true: open issues filed beside possible duplicates"),
       match: z.object({
         title: z.string().max(2000).optional(),
         finding: z.string().max(2000).optional(),
@@ -918,7 +919,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         }
       }
       return handleIssueList(
-        { status: args.status, severity: args.severity, component: args.component, phase: args.phase, disposition: args.disposition, actionable: args.actionable, resolutionKind: args.resolutionKind, priority: args.priority, waitingOn: args.waitingOn },
+        { status: args.status, severity: args.severity, component: args.component, phase: args.phase, disposition: args.disposition, actionable: args.actionable, resolutionKind: args.resolutionKind, priority: args.priority, waitingOn: args.waitingOn, possibleDuplicates: args.possibleDuplicates },
         ctx,
       );
     }, eff.root, args.format ?? "md");

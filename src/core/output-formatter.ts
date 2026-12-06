@@ -985,6 +985,9 @@ export function formatStatus(
     // ISS-1112: open unphased leaves, appended last; the compact payload
     // (T-320's pinned schema) does not gain it.
     ...(unphasedOpenTickets !== undefined ? { unphasedOpenTickets } : {}),
+    // ISS-1509 B2: both present only when they have something to say.
+    ...(duplicatePolicyOf(state.config).policy === "refuse" ? { duplicatePolicy: "refuse" as const } : {}),
+    ...(possibleDuplicateIssueCount(state) > 0 ? { possibleDuplicateIssues: possibleDuplicateIssueCount(state) } : {}),
   };
 
   if (format === "json") {
@@ -997,6 +1000,7 @@ export function formatStatus(
     `Tickets: ${ticketCompletion(state)}, ${state.blockedCount} blocked`,
     ...checkpointStatusLines(data.checkpoints),
     issueLine(state),
+    ...possibleDuplicateStatusLines(state),
     `Notes: ${state.activeNoteCount} active, ${state.archivedNoteCount} archived`,
     `Lessons: ${state.activeLessonCount} active, ${state.deprecatedLessonCount} deprecated`,
     `Handovers: ${state.handoverFilenames.length}`,
@@ -1644,6 +1648,7 @@ export function formatIssue(
     lines.push(`Related: ${display}`);
   }
   lines.push("", "## Impact", "", fencedBlock(issue.impact));
+  lines.push(...possibleDuplicateGetLines(issue, state?.issues ?? []));
   lines.push(...formatAddendaSection(issue));
   if (issue.resolution) {
     lines.push("", "## Resolution", "", fencedBlock(issue.resolution));
@@ -3246,6 +3251,43 @@ export function formatHandoverContinue(result: ContinueResult, format: OutputFor
 
 import type { RecapResult, SnapshotDiff } from "./snapshot.js";
 import { addendaNewestFirst, readAddenda } from "./addenda.js";
+import { hasPossibleDuplicates, readPossibleDuplicates } from "./possible-duplicates.js";
+import { DUPLICATE_POLICY_STATUS_LINE, duplicatePolicyOf } from "./duplicate-policy.js";
+
+/** ISS-1509 B2: open or inprogress issues an unattended filer recorded beside possible duplicates. */
+export function isPossibleDuplicateListed(issue: Issue): boolean {
+  return (issue.status === "open" || issue.status === "inprogress") && hasPossibleDuplicates(issue);
+}
+function possibleDuplicateIssueCount(state: ProjectState): number {
+  // A counts-only partial state (package-root callers) carries no issue list.
+  return (state.activeIssues ?? []).filter(isPossibleDuplicateListed).length;
+}
+function possibleDuplicateStatusLines(state: ProjectState): string[] {
+  const lines: string[] = [];
+  if (duplicatePolicyOf(state.config).policy === "refuse") lines.push(DUPLICATE_POLICY_STATUS_LINE);
+  const n = possibleDuplicateIssueCount(state);
+  if (n > 0) lines.push(`${n} open issue${n === 1 ? "" : "s"} filed beside possible duplicates: storybloq issue list --possible-duplicates`);
+  return lines;
+}
+/** A stored id shown on one line: control characters flattened, 64 characters at most, escaped. */
+function shownStoredId(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  const flat = raw.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ");
+  return escapeMarkdownInline(flat.length > 64 ? `${flat.slice(0, 63)}\u2026` : flat);
+}
+function possibleDuplicateGetLines(issue: Issue, issues: readonly Issue[]): string[] {
+  const view = readPossibleDuplicates(issue, issues);
+  if (view.container === "absent") return [];
+  if (view.container === "malformed") return ["Possible duplicates recorded at filing: the stored value is not a list and is ignored (see storybloq validate)."];
+  const lines: string[] = [];
+  if (view.entries.length > 0) {
+    const shown = view.entries.map((e) =>
+      e.state === "found" && e.target ? `${shownStoredId(displayIdOf(e.target))} (${e.target.status})` : `${shownStoredId(e.raw)} (${e.state})`);
+    lines.push(`Possible duplicates recorded at filing: ${shown.join(", ")}`);
+  }
+  if (view.malformed.length > 0) lines.push(`Possible duplicates: ${view.malformed.length} malformed entr${view.malformed.length === 1 ? "y" : "ies"} skipped`);
+  return lines;
+}
 
 export function formatSnapshotResult(
   result: { filename: string; retained: number; pruned: number },

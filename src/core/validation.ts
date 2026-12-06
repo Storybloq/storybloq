@@ -17,6 +17,8 @@ import { hasOwnerCheckpoint, parseEvidenceMode } from "./owner-checkpoint.js";
 import { RULING_CANONICAL_ID_REGEX } from "../models/types.js";
 import { buildLineageGraph, type LineageScan, type ScannedFile } from "./handover-lineage.js";
 import { ADDENDA_LIMIT, AddendumSchema, readAddenda } from "./addenda.js";
+import { POSSIBLE_DUPLICATES_LIMIT, readPossibleDuplicates } from "./possible-duplicates.js";
+import { duplicatePolicyOf } from "./duplicate-policy.js";
 
 const DEFAULT_EARMARK_STALE_THRESHOLD_HOURS = 48;
 
@@ -201,6 +203,19 @@ export function validateProject(
         message: `${displayIdOf(issue)}: ${view.total} addenda, over the limit of ${ADDENDA_LIMIT}; further appends refuse.` });
     }
   }
+
+  // ISS-1509 B2: the recorded possible duplicates, and the project's policy.
+  for (const issue of state.issues as unknown as Array<Record<string, unknown> & { id: string }>) {
+    if (issue.possibleDuplicates === undefined) continue;
+    const view = readPossibleDuplicates(issue, state.issues);
+    const count = Array.isArray(issue.possibleDuplicates) ? issue.possibleDuplicates.length : 0;
+    if (view.container === "malformed" || view.malformed.length > 0 || count > POSSIBLE_DUPLICATES_LIMIT) {
+      findings.push({ level: "warning", code: "malformed_possible_duplicates", entity: issue.id,
+        message: `${displayIdOf(issue)}: possibleDuplicates is not a list of at most ${POSSIBLE_DUPLICATES_LIMIT} issue ids; unreadable entries are skipped. Run storybloq issue meta unset ${displayIdOf(issue)} possibleDuplicates to clear it.` });
+    }
+  }
+  const policyNote = duplicatePolicyOf(state.config).note;
+  if (policyNote) findings.push({ level: "warning", code: "duplicate_policy_ignored", entity: null, message: policyNote });
 
   // T-538: an evidence mode this CLI does not know refuses every resolve,
   // change and evidence write on that checkpoint until the file is fixed.

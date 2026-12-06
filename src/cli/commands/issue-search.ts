@@ -19,7 +19,7 @@ export interface IssueSearchInput {
 
 /** The ordinary issue_list filters; `match` is refused with any of them. */
 export const ISSUE_LIST_FILTERS = [
-  "status", "severity", "component", "phase", "disposition", "actionable", "resolutionKind", "priority", "waitingOn",
+  "status", "severity", "component", "phase", "disposition", "actionable", "resolutionKind", "priority", "waitingOn", "possibleDuplicates",
 ] as const;
 
 export const SEARCH_NEEDS = "search needs a title or finding with words, and a location or component";

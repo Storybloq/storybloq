@@ -145,6 +145,7 @@ describe("ISS-1431 storybloq_issue_list match mode (real MCP server)", () => {
   const FILTER_VALUES: Record<(typeof ISSUE_LIST_FILTERS)[number], unknown> = {
     status: "open", severity: "high", component: "core", phase: "no-such-phase", disposition: "none",
     actionable: false, resolutionKind: "fixed", priority: "p1", waitingOn: "owner",
+    possibleDuplicates: true,
   };
   it.each(ISSUE_LIST_FILTERS.map((f) => [f]))("match with the %s filter is refused by name, before the ordinary validation", async (filter) => {
     const root = await board();

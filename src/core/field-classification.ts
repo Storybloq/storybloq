@@ -103,6 +103,7 @@ const ISSUE_RULES: Record<string, MergeRule> = {
   // ISS-1509: an ordinary field until concurrent appends merge by entry
   // (a named follow-up); two-sided changes record a field conflict.
   addenda: { kind: "hard-conflict" },
+  possibleDuplicates: { kind: "hard-conflict" },
   resolution: { kind: "hard-conflict" },
   order: { kind: "hard-conflict" },
   phase: { kind: "hard-conflict" },

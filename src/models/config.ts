@@ -208,6 +208,10 @@ export const ConfigSchema = z
       // still valid in any config written before this ticket; it normalizes to
       // "current" when the recipe is resolved.
       branchStrategy: z.enum(["current", "per-ticket", "main", "none"]).optional(),
+      // ISS-1509 B2: "advise" (default) or "refuse". Declared so every parsed
+      // config write keeps it; unknown so a bad value never fails the load.
+      // Read only through duplicatePolicyOf (src/core/duplicate-policy.ts).
+      duplicatePolicy: z.unknown().optional(),
       maxParallelAgents: z.number().min(1).max(8).optional(),
       // T-461: the review-effort dial. Declared here because this object is a
       // plain z.object -- an undeclared key is STRIPPED by parse, which is what

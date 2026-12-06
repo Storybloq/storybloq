@@ -140,6 +140,8 @@ export const IssueSchema = z
     // malformed container never excludes the issue; readers go through
     // readAddenda (src/core/addenda.ts).
     addenda: z.unknown().optional(),
+    // ISS-1509 B2: ids an unattended filer recorded; read through readPossibleDuplicates.
+    possibleDuplicates: z.unknown().optional(),
     // T-475: pick-exclusion state, distinct from assignedTo (legacy free-text
     // attribution). Issues carry no claimedBySession/claim field at all (no
     // per-session acquisition state exists to match an `assigned` earmark's

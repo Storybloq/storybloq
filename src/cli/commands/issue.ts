@@ -47,6 +47,7 @@ import {
   successEnvelope,
   ExitCode,
   stripRenderFence,
+  isPossibleDuplicateListed,
 } from "../../core/output-formatter.js";
 import {
   ISSUE_STATUSES,
@@ -126,6 +127,8 @@ const ISSUE_CORE_METADATA_KEYS = new Set([
   "deletedAt",
   "deletedBy",
   "citesRulings",
+  // ISS-1509 B2: written only by the unattended filers; meta unset clears it.
+  "possibleDuplicates",
   // T-486: set through `issue update`, which checks them together.
   "disposition",
   "dispositionReason",
@@ -177,6 +180,8 @@ export function handleIssueList(
     priority?: string;
     /** T-481: through the view, so none includes absent. */
     waitingOn?: string;
+    /** ISS-1509 B2: true keeps open issues filed beside possible duplicates; false the rest. */
+    possibleDuplicates?: boolean;
   },
   ctx: CommandContext,
 ): CommandResult {
@@ -244,6 +249,10 @@ export function handleIssueList(
   }
   if (waitingOn !== undefined) {
     issues = issues.filter((i) => effectiveWaitingOn(i) === waitingOn);
+  }
+  if (filters.possibleDuplicates !== undefined) {
+    const want = filters.possibleDuplicates;
+    issues = issues.filter((i) => isPossibleDuplicateListed(i) === want);
   }
 
   return { output: withNotes(withListDiagnostics(formatIssueList(issues, ctx.format, citationMapFor(issues, loadCitationContext(ctx.root))), ctx.format, "issue", ctx.state.excludedIssues), ctx.format, listNotes) };
@@ -453,6 +462,9 @@ export async function handleIssueCreate(
 
   const metadataRefusal = validateIssueCreateMetadata(args);
   if (metadataRefusal) throw new CliValidationError("invalid_input", metadataRefusal.message);
+  if (args.metadata !== undefined && Object.prototype.hasOwnProperty.call(args.metadata, "possibleDuplicates")) {
+    throw new CliValidationError("invalid_input", "possibleDuplicates is recorded by storybloq, not set through metadata");
+  }
   const priority = args.priority !== undefined ? parsePriority(args.priority) : undefined;
   const waitingOn = args.waitingOn !== undefined ? parseWaitingOn(args.waitingOn) : undefined;
 
@@ -993,8 +1005,12 @@ export async function handleIssueMetaUnset(
     // ISS-1509 repair: a malformed addenda container (not an array) can be
     // removed; a valid array never can.
     const repair = path === "addenda" && readAddenda(existing).container === "malformed";
+    // ISS-1509 B2: unset is how possibleDuplicates is cleared, once reviewed.
+    const clear = path === "possibleDuplicates" && (existing as { possibleDuplicates?: unknown }).possibleDuplicates !== undefined;
     const issue = (repair
       ? (({ addenda: _removed, ...rest }) => rest)(existing as Record<string, unknown>)
+      : clear
+      ? (({ possibleDuplicates: _cleared, ...rest }) => rest)(existing as Record<string, unknown>)
       : unsetMetadata(existing as Record<string, unknown>, path, ISSUE_CORE_METADATA_KEYS)) as Issue;
     validatePostWriteIssueState(issue, state, false);
     await writeIssueUnlocked(issue, root);

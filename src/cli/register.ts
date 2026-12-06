@@ -2266,6 +2266,10 @@ export function registerIssueCommand(yargs: Argv): Argv {
                 .option("waiting-on", {
                   type: "string",
                   describe: "Filter by who the issue waits on (owner, external, none; none includes unset)",
+                })
+                .option("possible-duplicates", {
+                  type: "boolean",
+                  describe: "Only open issues filed beside possible duplicates (ISS-1509)",
                 }),
             ),
           async (argv) => {
@@ -2283,6 +2287,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   resolutionKind: argv["resolution-kind"] as string | undefined,
                   priority: argv.priority as string | undefined,
                   waitingOn: argv["waiting-on"] as string | undefined,
+                  possibleDuplicates: argv["possible-duplicates"] as boolean | undefined,
                 },
                 ctx,
               ),

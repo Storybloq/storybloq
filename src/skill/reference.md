@@ -28,7 +28,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **checkpoint retire <id>** (--generation, --revision, --digest, --actor?, --reason, --format?, --commit?) - Retire a checkpoint, releasing dependents; needs a reason
 - **checkpoint resolve-conflict <id>** (--use?, --field?, --value?, --actor?, --format?, --commit?) - Settle a checkpoint merge conflict; a selected approval returns to pending (CLI-only)
 - **checkpoint list** (--state?, --format?) - Owner checkpoints with the state a change must name (CLI-only)
-- **issue list** (--status?, --severity?, --component?, --phase?, --disposition?, --actionable?, --non-actionable?, --resolution-kind?, --priority?, --waiting-on?, --format?) - List issues with optional filters
+- **issue list** (--status?, --severity?, --component?, --phase?, --disposition?, --actionable?, --non-actionable?, --resolution-kind?, --priority?, --waiting-on?, --possible-duplicates?, --format?) - List issues with optional filters
 - **issue search** (--title?, --finding?, --location?, --components?, --format?) - Possible duplicates: --title or --finding, and --location or --components
 - **issue get <id>** (--format?) - Get issue details by ID
 - **issue create** (--title, --severity, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --format?, --commit?) | **issue create** (--template, --format?) - Create a new issue
@@ -220,7 +220,7 @@ Base tools below register in full mode (a .story/ project); storybloq_bus_* alwa
 - **storybloq_ticket_meta_get** (id, path?) - Get custom passthrough metadata from a ticket
 - **storybloq_ticket_next** (count?, node?) - Highest-priority unblocked ticket(s)
 - **storybloq_ticket_blocked** (node?) - All blocked tickets with dependencies
-- **storybloq_issue_list** (status?, severity?, component?, phase?, disposition?, actionable?, resolutionKind?, priority?, waitingOn?, match?, format?, node?) - List issues with optional filters
+- **storybloq_issue_list** (status?, severity?, component?, phase?, disposition?, actionable?, resolutionKind?, priority?, waitingOn?, possibleDuplicates?, match?, format?, node?) - List issues with optional filters
 - **storybloq_issue_get** (id, format?, withActionability?, receiptsPage?, proofPage?, candidate?, node?) - Get an issue by ID
 - **storybloq_issue_meta_get** (id, path?) - Get custom passthrough metadata from an issue
 - **storybloq_handover_list** - List handover filenames (newest first)

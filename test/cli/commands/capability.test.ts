@@ -980,9 +980,9 @@ describe("capability add and update refuse an unknown surface (ISS-1301)", () =>
     const res = await handleCapabilityAdd({ ...BASE, cli: ["ruling"] }, "md", root);
     expect(res.errorCode).toBe("invalid_input");
     expect(res.output).toContain("no such CLI command in storybloq reference: ruling");
-    // T-567's ending verbs (ruling complete, ruling expire) now sort into the
-    // five names offered, ahead of ruling list.
-    expect(res.output).toContain("ruling get");
+    // T-567's ending verbs and ruling current (complete, current, expire) now
+    // sort into the five names offered, ahead of ruling get and ruling list.
+    expect(res.output).toContain("ruling current");
     expect(res.output).toContain("--skip-check");
     expect(existsSync(catalogPath(root))).toBe(false);
     expect(storyBytes(root)).toEqual(before);

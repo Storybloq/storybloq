@@ -4117,7 +4117,6 @@ const RULING_NARRATIVE_OPTIONS = {
 const RULING_RELATION_OPTIONS = {
   unrelated: { type: "boolean", describe: "The overlapping rulings are unrelated" },
 } as const;
-const RULING_EXTENDS_LIST = { extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" } } as const;
 
 function relationArgs(argv: Record<string, unknown>): { extends?: string[]; unrelated?: boolean } {
   return { extends: argv.extends as string[] | undefined, unrelated: argv.unrelated as boolean | undefined };
@@ -4238,7 +4237,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   .options(RULING_NARRATIVE_OPTIONS)
                   .options(RULING_RELATION_OPTIONS),
                 {
-                  ...RULING_EXTENDS_LIST,
+                  extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" },
                   "scope-tag": { ...SPLIT_LIST, describe: "Scope tag (repeatable)" },
                   cites: {
                     ...SPLIT_LIST,
@@ -4313,7 +4312,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   .conflicts("with", "text")
                   .conflicts("with", "attribution")
                   .conflicts("with", "date"),
-                { ...RULING_EXTENDS_LIST, "scope-tag": { ...SPLIT_LIST, describe: "Scope tag for a new superseding ruling (repeatable)" } },
+                { extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" }, "scope-tag": { ...SPLIT_LIST, describe: "Scope tag for a new superseding ruling (repeatable)" } },
               ),
             ))(y)),
           async (argv) => {
@@ -4377,7 +4376,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   .options(RULING_NARRATIVE_OPTIONS)
                   .options(RULING_RELATION_OPTIONS),
                 {
-                  ...RULING_EXTENDS_LIST,
+                  extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" },
                   "scope-tag": { ...SPLIT_LIST, describe: "Scope tag (repeatable)" },
                   for: { ...SPLIT_LIST, describe: "Ticket or issue the proposal is for (repeatable). Written on the proposal only; the item gains the citation at accept, never before" },
                 },
@@ -7832,7 +7831,7 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
                 .option("as-question", { type: "boolean", describe: "--no-as-question records text that reads as a question" })
                 .option("supersedes", { type: "string", describe: "Local ruling the ruling replaces" })
                 .options(RULING_RELATION_OPTIONS),
-              { ...RULING_EXTENDS_LIST, "ruling-scope-tag": { ...SPLIT_LIST, describe: "Scope tags for that ruling" } },
+              { extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" }, "ruling-scope-tag": { ...SPLIT_LIST, describe: "Scope tags for that ruling" } },
             )))(y)),
           async (argv) => {
             const format = parseOutputFormat(argv.format);

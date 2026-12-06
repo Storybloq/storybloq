@@ -21,6 +21,9 @@ import { git as fixtureGit } from "../helpers/git-fixture.js";
 vi.setConfig({ testTimeout: 30_000 });
 
 const cliPath = CLI_PATH;
+// T-567: a ruling is a full answer; a bare word now needs the question it answers (ruling_context_required).
+const RULE_A = "Keep every log line free of customer ids, always";
+const RULE_B = "Keep every log and trace line free of customer ids";
 
 // ISS-1091: isolated HOME/CODEX_HOME/STORYBLOQ_GLOBAL_DIR/XDG_CONFIG_HOME
 // (test/helpers/e2e-cli.ts) so these subprocesses can never touch the real
@@ -528,6 +531,17 @@ function resolveWithRuling(dir: string, id: string, expected: CheckpointState, .
 
 function evidenceRefs(dir: string, id: string): unknown {
   return (byDisplayId(dir, "tickets", id).ownerCheckpoint as { evidenceRefs?: unknown }).evidenceRefs;
+}
+
+/** T-567: two accepted rulings for an --extends list to name. */
+function twoRulings(dir: string): [string, string] {
+  const ids = ["Keep every metrics label free of customer ids", "Keep every audit entry free of customer ids"].map((text) => {
+    const r = run(dir, "ruling", "create", "--text", text, "--attribution", "owner-direct", "--date", "2026-08-27",
+      "--client-task-id", "e2e-test-session", "--format", "json");
+    expect(r.code, r.out).toBe(0);
+    return (JSON.parse(r.out) as { data: { id: string } }).data.id;
+  });
+  return [ids[0]!, ids[1]!];
 }
 
 const MATRIX: Coverage[] = [
@@ -1341,7 +1355,7 @@ const MATRIX: Coverage[] = [
   {
     key: "ticket create --cites-ruling",
     check: (dir) => {
-      const ruling = run(dir, "ruling", "create", "--text", "t", "--attribution", "owner-direct",
+      const ruling = run(dir, "ruling", "create", "--text", RULE_A, "--attribution", "owner-direct",
         "--date", "2026-08-28", "--client-task-id", "e2e-test-session", "--format", "json");
       expect(ruling.code, ruling.out).toBe(0);
       const rulingId = (JSON.parse(ruling.out) as { data: { id: string } }).data.id;
@@ -1354,7 +1368,7 @@ const MATRIX: Coverage[] = [
   {
     key: "ticket update --cites-ruling",
     check: (dir) => {
-      const ruling = run(dir, "ruling", "create", "--text", "t", "--attribution", "owner-direct",
+      const ruling = run(dir, "ruling", "create", "--text", RULE_A, "--attribution", "owner-direct",
         "--date", "2026-08-28", "--client-task-id", "e2e-test-session", "--format", "json");
       const rulingId = (JSON.parse(ruling.out) as { data: { id: string } }).data.id;
       seedTickets(dir, 1);
@@ -1367,7 +1381,7 @@ const MATRIX: Coverage[] = [
   {
     key: "issue create --cites-ruling",
     check: (dir) => {
-      const ruling = run(dir, "ruling", "create", "--text", "t", "--attribution", "owner-direct",
+      const ruling = run(dir, "ruling", "create", "--text", RULE_A, "--attribution", "owner-direct",
         "--date", "2026-08-28", "--client-task-id", "e2e-test-session", "--format", "json");
       const rulingId = (JSON.parse(ruling.out) as { data: { id: string } }).data.id;
       const res = run(dir, "issue", "create", "--title", "i", "--severity", "low", "--impact", "x",
@@ -1379,7 +1393,7 @@ const MATRIX: Coverage[] = [
   {
     key: "issue update --cites-ruling",
     check: (dir) => {
-      const ruling = run(dir, "ruling", "create", "--text", "t", "--attribution", "owner-direct",
+      const ruling = run(dir, "ruling", "create", "--text", RULE_A, "--attribution", "owner-direct",
         "--date", "2026-08-28", "--client-task-id", "e2e-test-session", "--format", "json");
       const rulingId = (JSON.parse(ruling.out) as { data: { id: string } }).data.id;
       seedIssue(dir);
@@ -1398,7 +1412,7 @@ const MATRIX: Coverage[] = [
       seedTickets(dir, 1);
       seedIssue(dir);
       const res = run(dir, "ruling", "create",
-        "--text", "verbatim text", "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-08-28",
         "--client-task-id", "e2e-test-session",
         "--cites", "T-001,ISS-001", "--format", "json");
       expect(res.code, res.out).toBe(0);
@@ -1413,7 +1427,7 @@ const MATRIX: Coverage[] = [
       seedTickets(dir, 1);
       seedIssue(dir);
       const res = run(dir, "ruling", "propose",
-        "--text", "proposed text", "--attribution", "owner-direct", "--date", "2026-09-22",
+        "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-09-22",
         "--client-task-id", "e2e-test-session",
         "--for", "T-001,ISS-001", "--format", "json");
       expect(res.code, res.out).toBe(0);
@@ -1426,7 +1440,7 @@ const MATRIX: Coverage[] = [
     key: "ruling propose --scope-tag",
     check: (dir) => {
       const res = run(dir, "ruling", "propose",
-        "--text", "proposed text", "--attribution", "owner-direct", "--date", "2026-09-22",
+        "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-09-22",
         "--client-task-id", "e2e-test-session",
         "--scope-tag", "alpha,beta");
       expect(res.code, res.out).toBe(0);
@@ -1437,7 +1451,7 @@ const MATRIX: Coverage[] = [
     key: "ruling create --scope-tag",
     check: (dir) => {
       const res = run(dir, "ruling", "create",
-        "--text", "verbatim text", "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-08-28",
         "--client-task-id", "e2e-test-session",
         "--scope-tag", "alpha,beta");
       expect(res.code, res.out).toBe(0);
@@ -1448,17 +1462,65 @@ const MATRIX: Coverage[] = [
     key: "ruling supersede --scope-tag",
     check: (dir) => {
       const created = run(dir, "ruling", "create",
-        "--text", "old", "--attribution", "owner-direct", "--date", "2026-08-27",
+        "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-08-27",
         "--client-task-id", "e2e-test-session", "--format", "json");
       expect(created.code, created.out).toBe(0);
       const oldId = (JSON.parse(created.out) as { data: { id: string } }).data.id;
       const res = run(dir, "ruling", "supersede", oldId,
-        "--text", "new", "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--text", RULE_B, "--attribution", "owner-direct", "--date", "2026-08-28",
         "--client-task-id", "e2e-test-session",
         "--scope-tag", "gamma,delta");
       expect(res.code, res.out).toBe(0);
       const superseding = readEntities(dir, "rulings").find((r) => r.id !== oldId)!;
       expect(superseding.scopeTags).toEqual(["gamma", "delta"]);
+    },
+  },
+  {
+    key: "ruling create --extends",
+    check: (dir) => {
+      const [x, y] = twoRulings(dir);
+      const res = run(dir, "ruling", "create", "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--client-task-id", "e2e-test-session", "--extends", `${x},${y}`, "--format", "json");
+      expect(res.code, res.out).toBe(0);
+      const id = (JSON.parse(res.out) as { data: { id: string } }).data.id;
+      expect(readEntities(dir, "rulings").find((r) => r.id === id)!.extends).toEqual([x, y]);
+    },
+  },
+  {
+    key: "ruling propose --extends",
+    check: (dir) => {
+      const [x, y] = twoRulings(dir);
+      const res = run(dir, "ruling", "propose", "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--client-task-id", "e2e-test-session", "--extends", `${x},${y}`, "--format", "json");
+      expect(res.code, res.out).toBe(0);
+      const id = (JSON.parse(res.out) as { data: { id: string } }).data.id;
+      expect(readEntities(dir, "rulings").find((r) => r.id === id)!.extends).toEqual([x, y]);
+    },
+  },
+  {
+    key: "ruling supersede --extends",
+    check: (dir) => {
+      const [x, y] = twoRulings(dir);
+      const created = run(dir, "ruling", "create", "--text", RULE_A, "--attribution", "owner-direct", "--date", "2026-08-27",
+        "--client-task-id", "e2e-test-session", "--format", "json");
+      expect(created.code, created.out).toBe(0);
+      const oldId = (JSON.parse(created.out) as { data: { id: string } }).data.id;
+      const res = run(dir, "ruling", "supersede", oldId, "--text", RULE_B, "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--client-task-id", "e2e-test-session", "--extends", `${x},${y}`, "--format", "json");
+      expect(res.code, res.out).toBe(0);
+      const id = (JSON.parse(res.out) as { data: { id: string } }).data.id;
+      expect(readEntities(dir, "rulings").find((r) => r.id === id)!.extends).toEqual([x, y]);
+    },
+  },
+  {
+    key: "checkpoint resolve --extends",
+    check: (dir) => {
+      enableCheckpoints(dir);
+      const [x, y] = twoRulings(dir);
+      const { id, expected } = createCheckpoint(dir);
+      const res = resolveWithRuling(dir, id, expected, "--extends", `${x},${y}`);
+      expect(res.code, res.out).toBe(0);
+      expect(readEntities(dir, "rulings").find((r) => r.id !== x && r.id !== y)!.extends).toEqual([x, y]);
     },
   },
   {

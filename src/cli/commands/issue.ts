@@ -86,7 +86,7 @@ import {
   unsetMetadata,
 } from "./metadata.js";
 import { LANDING_APPEND_AUTHORITY } from "../../core/receipts-guard.js";
-import { ADDENDA_LIMIT, readAddenda } from "../../core/addenda.js";
+import { ADDENDA_LIMIT, AddendumSchema, readAddenda } from "../../core/addenda.js";
 import { normalizeLocation } from "../../core/issue-match.js";
 import { createHash } from "node:crypto";
 
@@ -921,6 +921,13 @@ export async function handleIssueAppend(id: string, input: IssueAppendInput, for
       ...(locations.length > 0 ? { location: locations } : {}),
       ...(input.createdBy !== undefined ? { createdBy: input.createdBy } : {}),
     };
+    // The entry must be one readers accept, or it would vanish from get and
+    // matching and its retry would append again instead of replaying.
+    const checked = AddendumSchema.safeParse(entry);
+    if (!checked.success) {
+      const member = checked.error.issues[0]?.path.join(".") || "entry";
+      throw new CliValidationError("invalid_input", `The append makes an invalid entry (${member}); keys are 1 to 128 of A-Z a-z 0-9 . _ : -. Nothing written.`);
+    }
     const held = new Set(existing.location.map(normalizeLocation));
     const added = locations.filter((l) => !held.has(l));
     const stored = (existing as { addenda?: unknown }).addenda;

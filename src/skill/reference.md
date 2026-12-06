@@ -4,7 +4,7 @@
 
 ### JSON output envelope
 
-`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` emits only `data` and drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes and reject `--raw`; `--help` names each shape. Round-trip text via JSON: `update --stdin` strips render fences and warns.
+`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` unwraps success `data`, preserves errors, drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes; all of these reject `--raw`. `--help` names each shape. Round-trip text via JSON: `update --stdin` strips render fences and warns.
 
 Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.
 
@@ -33,7 +33,7 @@ Positionals follow the command; ? marks optional flags. `<command> --help` gives
 - **issue get <id>** (--format?) - Get issue details by ID
 - **issue create** (--title, --severity, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --format?, --commit?) | **issue create** (--template, --format?) - Create a new issue
 - **issue update <id>** (--status?, --title?, --severity?, --impact?, --stdin?, --resolution?, --order?, --phase?, --keep-absent?, --clear-cites-rulings?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --resolution-kind?, --duplicate-of?, --disposition?, --reason?, --ref?, --clear-disposition?, --priority?, --waiting-on?, --format?, --commit?) - Update an issue
-- **issue append <id>** (--finding?, --stdin?, --location?, --key?, --created-by?, --commit?, --format?) - Add a dated finding to an issue
+- **issue append <id>** (--finding?, --stdin?, --location?, --key?, --created-by?, --commit?, --format?) - Add a finding to an issue
 - **issue meta <operation> <id> [path] [value]** (--format?, --commit?) - Get, set, or unset custom passthrough metadata on an issue
 - **issue delete <id>** (--hard?, --format?, --commit?) - Delete an issue
 - **phase list** (--format?, --node?) - List all phases with derived status
@@ -244,7 +244,7 @@ The base tools below are registered in full mode (in a .story/ project). The sto
 - **storybloq_issue_create** (title, severity, impact, components?, relatedTickets?, location?, sourceRefs?, dedupeKey?, createdBy?, phase?, citesRuling?, priority?, waitingOn?, node?, commit?) - Create issue; optional review provenance and retry dedupe
 - **storybloq_issue_update** (id, status?, title?, severity?, impact?, resolution?, components?, relatedTickets?, location?, sourceRefs?, order?, phase?, citesRuling?, clearCitesRulings?, resolutionKind?, duplicateOf?, disposition?, dispositionReason?, dispositionRef?, priority?, waitingOn?, node?, commit?) - Update issue
 - **storybloq_issue_meta_set** (id, path, value?, commit?) - Set custom passthrough metadata on an issue
-- **storybloq_issue_append** (id, finding, location?, appendKey?, createdBy?, commit?) - Add a dated finding to an open issue
+- **storybloq_issue_append** (id, finding, location?, appendKey?, createdBy?, commit?) - Add a finding to an open issue
 - **storybloq_issue_meta_unset** (id, path, commit?) - Unset custom passthrough metadata from an issue
 - **storybloq_land** (sha, remote?, branch?, repo?, item?, trailerPatterns?, hygienePatterns?, noSecretsScan?) - As CLI land
 - **storybloq_receipt_add** (target, kind, sha, result, base?, unitRef?, covers?, attestation?, supersedes?, data?, command?, evidence?, repo?, commit?) - Append a proof receipt

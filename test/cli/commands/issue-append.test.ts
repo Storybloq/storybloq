@@ -86,6 +86,65 @@ describe("ISS-1509: append", () => {
   });
 });
 
+describe("ISS-1509 K1: the constructed entry is validated before the write", () => {
+  it("an empty, invalid-character or over-length key writes nothing", async () => {
+    const { dir, file } = await board();
+    const before = await readFile(file, "utf-8");
+    for (const appendKey of ["", "bad key", "k".repeat(129), "a/b"]) {
+      await expect(append(dir, "x", { appendKey }), JSON.stringify(appendKey)).rejects.toThrow(/invalid entry/);
+    }
+    expect(await readFile(file, "utf-8")).toBe(before);
+  });
+
+  it("a valid 128-character key appends and then replays", async () => {
+    const { dir } = await board();
+    const appendKey = "k".repeat(128);
+    expect(JSON.parse((await append(dir, "x", { appendKey })).output).data.appended).toEqual({ id: appendKey, replayed: false });
+    expect(JSON.parse((await append(dir, "x", { appendKey })).output).data.appended).toEqual({ id: appendKey, replayed: true });
+  });
+
+  it("through the built CLI and the MCP tool, a bad key writes nothing; a 128-character key appends then replays", async () => {
+    const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
+    const { dir, file } = await board();
+    const before = await readFile(file, "utf-8");
+    for (const key of ["bad key", "k".repeat(129)]) {
+      const r = spawnSync(process.execPath, [CLI, "issue", "append", "ISS-001", "--finding", "x", "--key", key], { cwd: dir, encoding: "utf-8" });
+      expect(r.status, key).not.toBe(0);
+    }
+    expect(await readFile(file, "utf-8")).toBe(before);
+    const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const { registerAllTools } = await import("../../../src/mcp/tools.js");
+    const server = new McpServer({ name: "storybloq", version: "0.0.0" });
+    registerAllTools(server, dir);
+    const client = new Client({ name: "t", version: "0.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      for (const appendKey of ["", "bad key", "k".repeat(129)]) {
+        const r = await client.callTool({ name: "storybloq_issue_append", arguments: { id: "ISS-001", finding: "x", appendKey } });
+        expect(r.isError, JSON.stringify(appendKey)).toBe(true);
+      }
+      expect(await readFile(file, "utf-8")).toBe(before);
+      const k = "m".repeat(128);
+      const one = await client.callTool({ name: "storybloq_issue_append", arguments: { id: "ISS-001", finding: "y", appendKey: k } });
+      expect(one.isError ?? false).toBe(false);
+      const two = await client.callTool({ name: "storybloq_issue_append", arguments: { id: "ISS-001", finding: "y", appendKey: k } });
+      expect(JSON.stringify(two.content)).toContain("Already appended");
+      expect((await rec(file)).addenda).toHaveLength(1);
+    } finally { await client.close(); }
+  });
+
+  it("a lone surrogate in the finding appends and replays, never a raw error", async () => {
+    const { dir, file } = await board();
+    const first = JSON.parse((await append(dir, "odd \ud800 text")).output).data.appended;
+    expect(first.replayed).toBe(false);
+    expect(JSON.parse((await append(dir, "odd \ud800 text")).output).data.appended).toEqual({ id: first.id, replayed: true });
+    expect((await rec(file)).addenda).toHaveLength(1);
+  });
+});
+
 describe("ISS-1509 Y3: replay covers retained entries only", () => {
   const discard = (file: string, key: string) => patch(file, (r) => { r.addenda = (r.addenda as Array<{ id: string }>).filter((e) => e.id !== key); });
 

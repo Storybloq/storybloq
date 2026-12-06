@@ -239,16 +239,49 @@ describe("T-567 C4: diagnostics, never a current head", () => {
     }
   });
 
-  it("cross-board: a local claim on a root ruling holds the root ruling back", async () => {
-    const { node, orch } = await linked();
-    const rr = await create(orch, ["logs"]);
-    const l = await create(node, ["logs"]);
-    legacy(node, l, rr);
-    const r = await current(node);
-    expect(headIds(r)).not.toContain(rr);
-    const d = r.diagnostics.find((k) => k.kind === "cross-board")!;
-    expect(d.origin).toBe("root");
-    expect(d.ids).toEqual([rr]);
+  it("cross-board, both directions: the target, the claimant and its successor are held back; an unrelated ruling stays", async () => {
+    // Local claim on a root ruling: rr <- l <- l2 (l and l2 on the node).
+    {
+      const { node, orch } = await linked();
+      const rr = await create(orch, ["logs"]);
+      const l = await create(node, ["logs"]);
+      const l2 = await create(node, ["logs"]);
+      const u = await create(node, ["logs"]);
+      legacy(node, l, rr);
+      legacy(node, l2, l);
+      const r = await current(node);
+      expect(headIds(r)).toEqual([u]);
+      const ds = r.diagnostics.filter((k) => k.kind === "cross-board");
+      expect(ds.map((d) => `${d.origin}:${d.ids.join(",")}`).sort()).toEqual([`local:${l}`, `root:${rr}`]);
+    }
+    // Root claim on a local ruling: ln <- r1 <- r2 (r1 and r2 on the root).
+    {
+      const { node, orch } = await linked();
+      const ln = await create(node, ["logs"]);
+      const r1 = await create(orch, ["logs"]);
+      const r2 = await create(orch, ["logs"]);
+      const u = await create(node, ["logs"]);
+      legacy(orch, r1, ln);
+      legacy(orch, r2, r1);
+      const r = await current(node);
+      expect(headIds(r)).toEqual([u]);
+      const ds = r.diagnostics.filter((k) => k.kind === "cross-board");
+      expect(ds.map((d) => `${d.origin}:${d.ids.join(",")}`).sort()).toEqual([`local:${ln}`, `root:${r1}`]);
+    }
+    // An uncertain local claim on a root ruling: a claimant edited after
+    // acceptance still holds back its successor.
+    {
+      const { node, orch } = await linked();
+      const rr = await create(orch, ["logs"]);
+      const l = await create(node, ["logs"]);
+      const l2 = await create(node, ["logs"]);
+      const u = await create(node, ["logs"]);
+      rewrite(node, l, (r) => ({ ...r, supersedes: rr }));
+      legacy(node, l2, l);
+      const r = await current(node);
+      expect(headIds(r)).toEqual([u]);
+      expect(r.diagnostics.some((d) => d.kind === "cross-board" && d.origin === "local" && d.ids.includes(l))).toBe(true);
+    }
   });
 
   it("root not configured is a diagnostic beside the heads; root unreadable lists nothing", async () => {

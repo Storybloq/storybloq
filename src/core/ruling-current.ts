@@ -172,6 +172,39 @@ function boardCurrent(
   });
 }
 
+/**
+ * Rulings on `claimant` that claim to supersede a ruling which lives only on
+ * `target`: the claimants and every ruling after them on `claimant`, and the
+ * claimed ruling and every ruling after it on `target`. Each claim is reported
+ * as a cross-board diagnostic on the claimant's board.
+ */
+function crossBoardClaimants(
+  claimant: CitationResolutionContext,
+  target: CitationResolutionContext,
+  origin: CurrentOrigin,
+  diagnostics: CurrentDiagnostic[],
+): { claimant: Set<string>; target: Set<string> } {
+  const held = new Set<string>();
+  const targetHeld = new Set<string>();
+  for (const targetId of [...target.rulingsById.keys()].sort()) {
+    if (claimant.rulingsById.has(targetId)) continue;
+    const claims = [
+      ...(claimant.index.successorsByTarget.get(targetId) ?? []),
+      ...(claimant.index.uncertainSuccessorsByTarget.get(targetId) ?? []),
+    ];
+    if (claims.length === 0) continue;
+    diagnostics.push({
+      kind: "cross-board",
+      origin,
+      ids: sorted(claims),
+      detail: `${sorted(claims).join(", ")} claims to supersede ${targetId} on the other board; neither board alone settles it`,
+    });
+    for (const id of descendants(claimant, claims)) held.add(id);
+    for (const id of descendants(target, [targetId])) targetHeld.add(id);
+  }
+  return { claimant: held, target: targetHeld };
+}
+
 function newestFirst(a: CurrentHead, b: CurrentHead): number {
   if (a.date !== b.date) return a.date < b.date ? 1 : -1;
   const ac = a.createdAt ?? "";
@@ -212,6 +245,17 @@ export function rulingCurrent(local: CitationResolutionContext, opDate: string, 
       // A local scan that is not whole could hide a local claim on a root
       // ruling, so the root's heads are held back with the local ones.
       heads.push(...boardCurrent(rootCtx, "root", (id) => (local.rulingsById.has(id) ? resolveCitation(id, rootCtx) : resolveCitation(id, local)), diagnostics));
+      // A cross-board claim leaves both chains unsettled. The resolver holds
+      // the target back only for an accepted claim, and the claimant (with
+      // everything after it) lives on the OTHER board, where it resolves
+      // cleanly, so both sides are held back here.
+      const up = crossBoardClaimants(local, rootCtx, "local", diagnostics);
+      const down = crossBoardClaimants(rootCtx, local, "root", diagnostics);
+      const localHeld = new Set([...up.claimant, ...down.target]);
+      const rootHeld = new Set([...down.claimant, ...up.target]);
+      const kept = heads.filter((h) => !(h.origin === "local" ? localHeld : rootHeld).has(h.id));
+      heads.length = 0;
+      heads.push(...kept);
     }
   }
 

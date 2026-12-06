@@ -1,7 +1,8 @@
 /**
  * ISS-1430 (Codex minor on commit 3): on a clean board, the ticket and issue
  * list replies (JSON and Markdown) and the full and compact status replies,
- * through a real MCP server, are byte-identical to the replies captured at
+ * through a real MCP server (storybloq_ticket_list takes no format, so its
+ * JSON reply is captured through the CLI handler), are byte-identical to the replies captured at
  * 162e9482, before commit 3. Volatile status values are frozen first.
  * W16_WRITE_GOLDEN=<path> writes the capture instead of comparing.
  */
@@ -14,13 +15,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { initProject } from "../../../src/core/init.js";
 import { registerAllTools } from "../../../src/mcp/tools.js";
+import { loadProject } from "../../../src/core/project-loader.js";
+import { handleTicketListWithGit } from "../../../src/cli/commands/ticket.js";
 
 const GOLDEN = join(__dirname, "..", "..", "fixtures", "iss1430-clean-golden.json");
 const dirs: string[] = [];
 afterAll(async () => { for (const d of dirs) await rm(d, { recursive: true, force: true }); });
 
 const CALLS: Array<[string, string, Record<string, unknown>]> = [
-  ["ticket list json", "storybloq_ticket_list", { format: "json" }],
   ["ticket list md", "storybloq_ticket_list", {}],
   ["issue list json", "storybloq_issue_list", { format: "json" }],
   ["issue list md", "storybloq_issue_list", {}],
@@ -46,6 +48,9 @@ async function capture(): Promise<Record<string, string>> {
   await writeFile(join(root, ".story", "tickets", "T-001.json"), JSON.stringify({ id: "T-001", title: "t", type: "task", status: "open", phase: null, order: 10, description: "", createdDate: "2026-11-01", completedDate: null, blockedBy: [] }, null, 2));
   await writeFile(join(root, ".story", "issues", "ISS-001.json"), JSON.stringify({ id: "ISS-001", title: "i", status: "open", severity: "low", components: [], impact: "x", resolution: null, location: [], discoveredDate: "2026-11-01", resolvedDate: null, relatedTickets: [] }, null, 2));
   const out: Record<string, string> = {};
+  const { state, warnings } = await loadProject(root);
+  const cli = await handleTicketListWithGit({}, { state, warnings, root, handoversDir: join(root, ".story", "handovers"), format: "json" });
+  out["ticket list json (CLI)"] = freeze(cli.output, root);
   for (const [label, name, args] of CALLS) {
     const server = new McpServer({ name: "t", version: "0" });
     registerAllTools(server, root);
@@ -54,6 +59,8 @@ async function capture(): Promise<Record<string, string>> {
     await Promise.all([server.connect(b), client.connect(a)]);
     const r = await client.callTool({ name, arguments: args });
     await client.close();
+    // Every capture here is meant to succeed: an SDK validation error must never become a golden.
+    if (r.isError === true) throw new Error(`${label}: the call failed`);
     out[label] = freeze((r.content as Array<{ text: string }>).map((c) => c.text).join("\n"), root);
   }
   return out;

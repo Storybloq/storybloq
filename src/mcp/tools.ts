@@ -1461,8 +1461,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       scopeTag: z.string().optional(),
       superseded: z.boolean().optional().describe("true = only superseded rulings, false = only current rulings, omit for all"),
       status: z.enum(RULING_LIST_FILTERS as unknown as [RulingListFilter, ...RulingListFilter[]]).optional().describe(
-        "Lifecycle filter (T-522): `accepted` is what binds now; `proposed` binds nothing; `superseded` is its own bucket. " +
-          "T-567: `current` excludes spent and expired rulings; omitting the filter hides them; `spent`, `expired` or `all` shows them",
+        "Lifecycle filter: `accepted` includes spent and expired rulings; `current` is what binds now; `proposed` binds nothing; " +
+          "`superseded` is its own bucket. Omitting the filter hides spent and expired; `spent`, `expired` or `all` shows them",
       ),
     },
   }, (args) => runMcpReadTool(pinnedRoot, (ctx) => handleRulingList({ scopeTag: args.scopeTag, superseded: args.superseded, status: args.status }, ctx)));

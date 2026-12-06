@@ -2297,7 +2297,7 @@ export function formatRuling(
     lines.push(
       "",
       lifecycle === "superseded"
-        ? `Ended before it was superseded: ${escapeMarkdownInline(endingText(ended))}.`
+        ? `Ending information: ${escapeMarkdownInline(endingText(ended))}.`
         : `ENDED: ${escapeMarkdownInline(endingText(ended))}. It no longer binds.${
             ended.source === "date" ? " Record it with `storybloq ruling expire " + ruling.id + " --reason ...`." : ""
           }`,

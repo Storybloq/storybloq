@@ -477,7 +477,9 @@ describe("tool description contract (T-460)", () => {
     // ruling_list. Measured: 98,719 without the two tools, 100,130 with them
     // (feature cost 1,411, all schema and one-line description), so the
     // ceiling is the floor plus that cost per T-523's rule: 101,541, rounded
-    // up to 101,600.
+    // up to 101,600. Round-1 review (F6) reworded the ruling_list `status`
+    // description: 100,128 bytes, 2 fewer, so floor plus cost is 101,539,
+    // which still rounds up to 101,600.
     expect(bytes).toBeLessThan(101_600);
   });
 

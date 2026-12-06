@@ -22,6 +22,7 @@ import {
   endingMapFor,
   extendedByFor,
   resolveCitation,
+  type CitationResolution,
   validateAcceptCandidate,
   validateSupersedeCandidate,
 } from "../../core/ruling.js";
@@ -151,6 +152,18 @@ function validateOrThrow(candidate: unknown): Ruling {
 // T-473 binding item 2): both read handlers call the fail-safe loader
 // directly.
 
+/**
+ * T-567 round 1 (F1, F8): whether a resolution verifies that `id` is the head
+ * of its own chain. "live" binds now; "date-ended" is a head whose only ending
+ * is derived from expiresOn (it may still record that ending); null is
+ * anything else: superseded, ended by record, or unverifiable.
+ */
+function verifiedHeadOf(res: CitationResolution, id: string): "live" | "date-ended" | null {
+  if (res.status === "resolved") return !res.stale && res.current.id === id ? "live" : null;
+  if (res.status === "ended") return res.head.id === id && res.ending.source === "date" ? "date-ended" : null;
+  return null;
+}
+
 export function handleRulingList(
   filters: { scopeTag?: string; superseded?: boolean; status?: string },
   ctx: CommandContext,
@@ -161,9 +174,23 @@ export function handleRulingList(
     filtered = filtered.filter((r) => r.scopeTags.includes(filters.scopeTag!));
   }
   const allWarnings = [...warnings];
-  // T-567: one operation date for every ending this call derives.
+  // T-567: one operation date for every ending this call derives, and one
+  // citation context (built on that date) for every chain this call checks.
   const opDate = todayUtc();
   const endingById = endingMapFor(rulings, lifecycleById, opDate);
+  const rulingCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, opDate);
+  const ledgerUnverifiable = scanCompleteness !== "complete" || unavailableIds.size > 0 || hasUnrecoverableEntries;
+  const resolutions = new Map<string, CitationResolution>();
+  const resolutionOf = (id: string): CitationResolution => {
+    let res = resolutions.get(id);
+    if (res === undefined) { res = resolveCitation(id, rulingCtx); resolutions.set(id, res); }
+    return res;
+  };
+  // Ids a chain filter dropped because their chain state could not be verified.
+  const unverified = new Set<string>();
+  const noteUnverified = (id: string, res: CitationResolution): void => {
+    if (res.status !== "resolved" && res.status !== "ended") unverified.add(id);
+  };
   const shownAs = (r: Ruling) => {
     const lc = lifecycleById.get(r.id);
     return lc === undefined ? undefined : displayStateOf(lc, endingById.get(r.id) ?? null);
@@ -181,7 +208,15 @@ export function handleRulingList(
       switch (filters.status as RulingListFilter) {
         case "all": return true;
         case "accepted": return binding;
-        case "current": return binding && !endingById.has(r.id);
+        case "current": {
+          // T-567 round 1 (F1): a lifecycle says nothing about an unreadable
+          // or unverifiable successor. Current means the chain verifiably
+          // ends here and the ruling has not ended.
+          if (!binding) return false;
+          const res = resolutionOf(r.id);
+          noteUnverified(r.id, res);
+          return verifiedHeadOf(res, r.id) === "live";
+        }
         case "spent":
         case "expired": return shownAs(r) === filters.status;
         default: return lc === filters.status;
@@ -203,20 +238,26 @@ export function handleRulingList(
     // only counts as current/superseded when its OWN chain state actually
     // resolves; anything indeterminate is excluded from both filtered sets
     // rather than guessed into either one.
-    const rulingCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries);
-    if (scanCompleteness !== "complete" || unavailableIds.size > 0 || hasUnrecoverableEntries) {
-      allWarnings.push(
-        "ruling ledger scan is incomplete or contains unreadable files; entries whose chain state cannot be verified are excluded from this superseded/current filter",
-      );
-    }
     filtered = filtered.filter((r) => {
-      const resolution = resolveCitation(r.id, rulingCtx);
+      const resolution = resolutionOf(r.id);
+      noteUnverified(r.id, resolution);
       if (resolution.status === "resolved") return resolution.stale === filters.superseded;
       // T-567: an ended head is never current; a ruling whose chain reaches a
       // later (ended) head is still superseded.
       if (resolution.status === "ended") return filters.superseded === true && resolution.head.id !== resolution.citedId;
       return false;
     });
+  }
+  if (filters.superseded !== undefined || filters.status === "current") {
+    if (ledgerUnverifiable) {
+      allWarnings.push(
+        "ruling ledger scan is incomplete or contains unreadable files; entries whose chain state cannot be verified are excluded from this superseded/current filter",
+      );
+    } else if (unverified.size > 0) {
+      allWarnings.push(
+        `the chain state of ${[...unverified].sort().join(", ")} cannot be verified (an unverifiable successor claim); excluded from this superseded/current filter`,
+      );
+    }
   }
   if (ctx.format === "md") {
     // T-522 plan section 6: the Markdown list IS the Decisions listing.
@@ -257,10 +298,12 @@ export function handleRulingGet(id: string, ctx: CommandContext): CommandResult 
       errorCode: "not_found",
     };
   }
-  const rulingCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries);
+  // T-567: one operation date for the citation state and the ending.
+  const opDate = todayUtc();
+  const rulingCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, opDate);
   const resolution = resolveCitation(id, rulingCtx);
   const lifecycle = rulingCtx.lifecycleById.get(id);
-  const ending = endingMapFor([ruling], rulingCtx.lifecycleById, rulingCtx.opDate ?? todayUtc()).get(id) ?? null;
+  const ending = endingMapFor([ruling], rulingCtx.lifecycleById, opDate).get(id) ?? null;
   const extras = {
     ...(lifecycle !== undefined && { lifecycle }),
     reasons: classifyLifecycle(ruling).reasons,
@@ -1018,6 +1061,18 @@ export async function handleRulingEnding(
     }
     if (existing.ending) {
       throw new CliValidationError("conflict", `ruling_already_ended: ${id} already ended (${existing.ending.kind} on ${existing.ending.date}).`);
+    }
+    // T-567 round 1 (F8): a complete scan does not prove there is no
+    // successor. A loaded record whose claim to supersede this one cannot be
+    // verified (quarantined, conflicted) leaves this lifecycle accepted while
+    // the chain is uncertain. Only a verified head may end; an expiresOn-only
+    // head (derived, not yet recorded) may record its ending.
+    const res = resolveCitation(id, buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, opDate));
+    if (verifiedHeadOf(res, id) === null) {
+      throw new CliValidationError(
+        "conflict",
+        `Refusing to end ${id}: it has an unverifiable successor claim (${res.status === "indeterminate" ? res.reason : res.status}${"ids" in res && res.ids?.length ? `: ${res.ids.join(", ")}` : ""}), so whether it still binds cannot be verified. Resolve the claim first.`,
+      );
     }
     const candidate = validateOrThrow({
       ...existing,

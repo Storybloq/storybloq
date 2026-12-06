@@ -121,7 +121,41 @@ describe("T-567 F6: list filters", () => {
     expect(md).toContain(`### ${b.expired} [expired]`);
     expect(md).toContain("ENDED: expired by expiresOn 2026-01-01. It no longer binds.");
     expect(md).toContain(`### ${b.spent} [spent]`);
+    // F7: the date-expired row says how to record it; the recorded one does not.
+    expect(md).toContain(`Record it with \`storybloq ruling expire ${b.expired} --reason ...\`.`);
+    expect(md).not.toContain(`storybloq ruling expire ${b.spent} --reason`);
   });
+});
+
+/** A accepted, then B superseding A, then B's own claim made unverifiable. */
+async function claimedOver(how: "quarantined" | "conflicted"): Promise<{ root: string; a: string; b: string }> {
+  const root = await newProject();
+  const a = await create(root, "Freeze the public API surface until the migration has shipped", "a");
+  const sup = await handleRulingSupersede(a, { ...BASE, text: "Freeze the public API surface until the second migration wave ships", scopeTags: ["a"] }, "json", root);
+  const b = JSON.parse(sup.output).data.id as string;
+  if (how === "quarantined") await patch(root, b, { text: "Freeze the public API surface, edited after its acceptance was recorded" });
+  else await patch(root, b, { _conflicts: [{ field: "text", ours: "x", theirs: "y" }] });
+  return { root, a, b };
+}
+
+describe("T-567 F1 (round 1): `current` needs a verified chain", () => {
+  it("an unreadable ruling file empties `current` and warns, rather than trusting lifecycles", async () => {
+    const b = await board();
+    await writeFile(join(b.root, ".story", "rulings", "r-zzzzzzzzzzzzzzzz.json"), "{ not json");
+    const out = handleRulingList({ status: "current" }, await ctxFor(b.root));
+    expect((JSON.parse(out.output).data as unknown[]).length).toBe(0);
+    expect(out.warnings?.join("\n")).toMatch(/cannot be verified/);
+  });
+
+  for (const how of ["quarantined", "conflicted"] as const) {
+    it(`an unverifiable (${how}) successor claim keeps its target out of \`current\``, async () => {
+      const c = await claimedOver(how);
+      expect(loadRulingsSafe(c.root).lifecycleById.get(c.a)).toBe("accepted");
+      const out = handleRulingList({ status: "current" }, await ctxFor(c.root));
+      expect((JSON.parse(out.output).data as { id: string }[]).map((r) => r.id)).toEqual([]);
+      expect(out.warnings?.join("\n")).toContain(c.a);
+    });
+  }
 });
 
 describe("T-567: ruling get", () => {
@@ -247,6 +281,44 @@ describe("T-567 L2: complete and expire write an ending", () => {
   });
 });
 
+describe("T-567 F5 (round 1): a superseded ruling's ending asserts no order", () => {
+  it("superseded first, expiresOn later: the derived expiry reads as ending information, not as ended-before", async () => {
+    const root = await newProject();
+    const old = await create(root, "Hold every dependency upgrade until the release branch is cut", "a");
+    await handleRulingSupersede(old, { ...BASE, text: "Hold every dependency upgrade until the second release branch is cut", scopeTags: ["a"] }, "json", root);
+    // The expiry date falls after the supersession (which happened today, on a
+    // ruling dated 2026-09-21), and has since passed.
+    await patch(root, old, { expiresOn: "2026-09-30" });
+    const get = handleRulingGet(old, await ctxFor(root, "md")).output;
+    const list = handleRulingList({ status: "all" }, await ctxFor(root, "md")).output;
+    for (const md of [get, list]) {
+      expect(md).toContain("Ending information: expired by expiresOn 2026-09-30.");
+      expect(md).not.toContain("Ended before it was superseded");
+    }
+  });
+});
+
+describe("T-567 F8 (round 1): an ending write refuses an unverifiable successor claim", () => {
+  for (const how of ["quarantined", "conflicted"] as const) {
+    it(`a ${how} claim over the target: both verbs refuse with no write`, async () => {
+      const c = await claimedOver(how);
+      const before = await bytes(c.root);
+      for (const end of [handleRulingComplete, handleRulingExpire]) {
+        expect(await refusal(end(c.a, { reason: "r", clientTaskId: TASK }, "json", c.root))).toMatch(/unverifiable successor/);
+      }
+      expect(await bytes(c.root)).toEqual(before);
+    });
+  }
+
+  it("an expiresOn-only head still records its ending", async () => {
+    const root = await newProject();
+    const id = await create(root, "Hold every dependency upgrade until the release branch is cut", "a");
+    await patch(root, id, { expiresOn: "2026-10-01" });
+    await handleRulingExpire(id, { reason: "the branch was cut", date: "2026-10-02", clientTaskId: TASK }, "json", root);
+    expect((await rulingFile(root, id)).ending).toMatchObject({ kind: "expired" });
+  });
+});
+
 describe("T-567 E1/E2: an ending survives a later supersede", () => {
   for (const verb of ["complete", "expire"] as const) {
     it(`${verb === "complete" ? "E1" : "E2"}: ${verb} then supersede keeps the evidence, resolves to the successor, and validates clean`, async () => {
@@ -261,7 +333,8 @@ describe("T-567 E1/E2: an ending survives a later supersede", () => {
       expect(lifecycleById.get(old)).toBe("superseded");
       expect(lifecycleById.get(sup.id)).toBe("accepted");
       const md = handleRulingGet(old, await ctxFor(root, "md")).output;
-      expect(md).toContain("Ended before it was superseded");
+      expect(md).toContain("Ending information: ");
+      expect(md).not.toContain("Ended before it was superseded");
       const ctx = await ctxFor(root);
       const rl = loadRulingsSafe(root);
       const findings = validateProject(ctx.state, undefined, { rulings: rl.rulings, unavailableRulingIds: rl.unavailableIds, rulingScanCompleteness: rl.scanCompleteness }).findings;

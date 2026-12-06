@@ -171,6 +171,8 @@ export function decisionsSection(
 ): { md: string[]; json: unknown } {
   const loaded = loadRulingsSafe(root);
   const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, lifecycleById } = loaded;
+  // T-567: one operation date for the citation diagnostics and the endings.
+  const opDate = todayUtc();
   const warnings = [...loaded.warnings];
   const index = buildSuccessorIndex(rulings);
   const text = (value: string): string => escapeMarkdownDocumentStrict(value);
@@ -180,7 +182,7 @@ export function decisionsSection(
     kept = rulings;
   } else {
     const byId = new Map(rulings.map((r) => [r.id, r]));
-    const rulingCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries);
+    const rulingCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, opDate);
     const keep = new Set<string>();
     const add = (id: string): void => { if (byId.has(id)) keep.add(id); };
     // Codex (2026-09-22) finding: resolveCitation carries no traversed chain
@@ -237,8 +239,7 @@ export function decisionsSection(
   const md: string[] = [scope === "all" ? `## Decisions (${kept.length})` : `## Decisions (${kept.length}, cited by this phase)`];
   for (const w of warnings) md.push(`_Ruling scan: ${text(w)}_`);
   for (const d of diagnostics) md.push(`_Citation: ${text(d)}_`);
-  // T-567: one operation date for the endings this export shows.
-  const endingById = endingMapFor(kept, lifecycleById, todayUtc());
+  const endingById = endingMapFor(kept, lifecycleById, opDate);
   md.push("", formatDecisionsListing(kept, lifecycleById, { index }, items, endingById));
   const json = {
     rulings: kept.map((r) => ({ ...r, lifecycle: lifecycleById.get(r.id) ?? null, endingView: endingById.get(r.id) ?? null })),

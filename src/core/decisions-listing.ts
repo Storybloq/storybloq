@@ -109,9 +109,13 @@ function renderDecision(
   if (ending) {
     lines.push(
       "",
+      // A superseded record's ending asserts no order: the supersession may
+      // have come before an expiresOn that has since passed.
       lifecycle === "superseded"
-        ? `Ended before it was superseded: ${d(endingText(ending))}.`
-        : `ENDED: ${d(endingText(ending))}. It no longer binds.`,
+        ? `Ending information: ${d(endingText(ending))}.`
+        : `ENDED: ${d(endingText(ending))}. It no longer binds.${
+            ending.source === "date" ? ` Record it with \`storybloq ruling expire ${e(r.id)} --reason ...\`.` : ""
+          }`,
     );
   }
   const narrative = r.narrative;

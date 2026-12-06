@@ -4169,7 +4169,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                 .option("status", {
                   type: "string",
                   choices: RULING_LIST_FILTERS,
-                  describe: "Filter by lifecycle. `accepted` is what binds now (superseded records are their own bucket); `current` excludes spent and expired rulings, which the unfiltered list hides (`all` shows everything); `--format md` renders the Decisions listing",
+                  describe: "Filter by lifecycle. `accepted` includes spent and expired rulings (superseded records are their own bucket); `current` is what binds now; the unfiltered list hides spent and expired (`all` shows everything); `--format md` renders the Decisions listing",
                 }),
             ),
           async (argv) => {

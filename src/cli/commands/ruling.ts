@@ -32,6 +32,7 @@ import {
   classifyLifecycle,
   displayStateOf,
   endingEvidenceProblems,
+  endingOf,
   todayUtc,
   isEffectivelyAccepted,
   lifecycleOf,
@@ -1004,6 +1005,20 @@ export async function handleRulingAccept(
         refusal.code === "revision_mismatch" ? "conflict" : "invalid_input",
         `Cannot accept ${id}: ${refusal.detail}`,
       );
+    }
+    // T-567 (H1): an ending leaves the target's lifecycle accepted, so the
+    // check above passes a target that was completed or expired after the
+    // proposal was written. Accepting would revive a decision that no longer
+    // binds. The explicit `ruling supersede` of an ended ruling stays open.
+    if (existing.proposesToSupersede) {
+      const target = rulings.find((r) => r.id === existing.proposesToSupersede);
+      const ended = target ? endingOf(target, ctx.opDate ?? todayUtc()) : null;
+      if (ended) {
+        throw new CliValidationError(
+          "invalid_input",
+          `Cannot accept ${id}: the ruling it supersedes, ${existing.proposesToSupersede}, has ended (${ended.kind}); withdraw ${id}, or supersede ${existing.proposesToSupersede} explicitly with \`ruling supersede\``,
+        );
+      }
     }
     // T-567 plan 5d: the relation is read back from the record, never asked
     // for again, and no text check runs. Extends targets must still be

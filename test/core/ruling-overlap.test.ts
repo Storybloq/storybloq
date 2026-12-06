@@ -285,12 +285,14 @@ describe("T-567 G: overlap on create", () => {
     await expect(create(root, { scopeTags: ["x", "y"] })).rejects.toThrow(new RegExp(`ruling_overlap_unresolved: .*${a}`));
   });
 
-  it("G8d: accept follows effective acceptance; an ended target is accepted, a quarantined or conflicted one is refused", async () => {
+  it("G8d: accept re-validates; a target that ended between propose and accept is refused, and so is a quarantined or conflicted one", async () => {
     const root = await project();
     const ended = await seed(root, []);
     const p1 = await propose(root, { proposesToSupersede: ended });
     await handleRulingComplete(ended, { reason: "done", clientTaskId: "t567-overlap" }, "json", root);
-    await expect(accept(root, p1)).resolves.toBeDefined();
+    const beforeEnded = bytes(root);
+    await expect(accept(root, p1)).rejects.toThrow(/has ended \(spent\)/);
+    expect(bytes(root)).toEqual(beforeEnded);
 
     for (const spoil of [
       (r: Record<string, unknown>) => ({ ...r, text: `${r.text as string} (edited)` }),

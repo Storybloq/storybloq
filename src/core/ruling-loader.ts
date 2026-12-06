@@ -253,6 +253,19 @@ export function buildCitationInputs(
 }
 
 /**
+ * ISS-1429: the citation context for items a read is about to render. Goes
+ * upward (through `buildCitationInputs`) so a node item citing a root ruling
+ * renders it resolved, never "not found"; no IO beyond the local board when
+ * the items cite nothing or no pointer is recorded.
+ */
+export function loadItemCitationContext(
+  root: string,
+  items: ReadonlyArray<{ readonly citesRulings?: readonly string[] }>,
+): CitationResolutionContext {
+  return buildCitationInputs(root, items.flatMap((i) => i.citesRulings ?? []));
+}
+
+/**
  * T-520: the orchestrator's board, or `undefined` when this project is not a
  * linked node.
  *

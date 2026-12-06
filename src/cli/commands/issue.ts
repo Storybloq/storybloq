@@ -37,7 +37,7 @@ import { ISSUE_RESOLUTION_KINDS, dispositionRefForm, effectiveResolutionKind, is
 import { nextIssueID, allocateTeamIssueId } from "../../core/id-allocation.js";
 import { reserveDisplayId } from "../../core/remote-refs.js";
 import { checkBranchAllocationWarning } from "../../core/branch-allocation-warning.js";
-import { loadCitationContext, loadRulingsSafe } from "../../core/ruling-loader.js";
+import { loadItemCitationContext, loadRulingsSafe } from "../../core/ruling-loader.js";
 import { computeTargetedActionability } from "../../core/classification-context.js";
 import { citationMapFor, resolveEntityCitations, resolveCitesRulingsInput } from "../../core/ruling.js";
 import {
@@ -248,7 +248,7 @@ export function handleIssueList(
     issues = issues.filter((i) => isPossibleDuplicateListed(i) === want);
   }
 
-  return { output: withNotes(withListDiagnostics(formatIssueList(issues, ctx.format, citationMapFor(issues, loadCitationContext(ctx.root))), ctx.format, "issue", ctx.state.excludedIssues), ctx.format, listNotes) };
+  return { output: withNotes(withListDiagnostics(formatIssueList(issues, ctx.format, citationMapFor(issues, loadItemCitationContext(ctx.root, issues))), ctx.format, "issue", ctx.state.excludedIssues), ctx.format, listNotes) };
 }
 
 export function handleIssueGet(id: string, ctx: CommandContext, withActionability?: false, receiptsPage?: number, git?: GitGetFields, proof?: ProofView, ready?: ReadyView): CommandResult;
@@ -278,8 +278,8 @@ export function handleIssueGet(
   if (result.kind === "missing") {
     return missingRefResult(ctx.state, "issue", id, ctx.format);
   }
-  const rulingCtx = loadCitationContext(ctx.root);
   const item = result.item;
+  const rulingCtx = loadItemCitationContext(ctx.root, [item]);
   const receipts = receiptsGetView(item as unknown as Record<string, unknown>, receiptsPage);
   if (!receipts.ok) {
     return { output: formatError("invalid_input", receipts.message, ctx.format), exitCode: ExitCode.USER_ERROR, errorCode: "invalid_input" };

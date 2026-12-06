@@ -17,6 +17,7 @@ import {
   prepareRulingWrite,
 } from "../../core/ruling-loader.js";
 import { isIssueShapedRef, isTicketShapedRef } from "../../core/review-coverage.js";
+import { resolveOrchestratorRoot } from "../../federation/resolver.js";
 import { formatRulingCurrentMd, rulingCurrent } from "../../core/ruling-current.js";
 import { prepareRulingAnswersUnlocked, rulingInputForAnswers, type CheckpointAnswer } from "../../core/checkpoint-lifecycle.js";
 import type { ProjectState } from "../../core/project-state.js";
@@ -190,7 +191,50 @@ export function handleRulingList(
   filters: { scopeTag?: string; superseded?: boolean; status?: string },
   ctx: CommandContext,
 ): CommandResult {
-  const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, warnings, lifecycleById } = loadRulingsSafe(ctx.root);
+  const local = listOneBoard(filters, ctx.root, ctx.format, [...ctx.state.tickets, ...ctx.state.issues]);
+  // ISS-1429: from a linked node, the root board's rulings follow the local
+  // ones, labelled. No recorded pointer: the output is exactly as before.
+  const pointer = resolveOrchestratorRoot(ctx.root);
+  if (!pointer.ok && pointer.code === "no-pointer") {
+    return { output: local.output, ...(local.warnings.length > 0 && { warnings: local.warnings }) };
+  }
+  const warnings = [...local.warnings];
+  let root: ReturnType<typeof listOneBoard> | undefined;
+  if (pointer.ok) {
+    root = listOneBoard(filters, pointer.root, ctx.format, []);
+    warnings.push(...root.warnings.map((w) => `root board: ${w}`));
+  } else {
+    warnings.push(rootUnavailableText(pointer));
+  }
+  let output: string;
+  if (ctx.format === "json") {
+    const localData = (JSON.parse(local.output) as { data: Array<Record<string, unknown>> }).data;
+    const rootData = root ? (JSON.parse(root.output) as { data: Array<Record<string, unknown>> }).data : [];
+    output = JSON.stringify(successEnvelope([
+      ...localData.map((r) => ({ ...r, board: "local" })),
+      ...rootData.map((r) => ({ ...r, board: "root" })),
+    ]), null, 2);
+  } else {
+    output = root
+      ? `${local.output}\n\n## Root board (${pointer.ok ? pointer.root : ""})\n\n${root.output}`
+      : local.output;
+  }
+  return { output, ...(warnings.length > 0 && { warnings }) };
+}
+
+/** ISS-1429: the "root rulings unavailable" line for a recorded pointer that cannot be followed. */
+function rootUnavailableText(pointer: { reason: string; attempted?: string }): string {
+  return `root rulings unavailable: ${pointer.reason}${pointer.attempted !== undefined ? ` (recorded root: ${pointer.attempted})` : ""}`;
+}
+
+/** The list of one board's rulings, as `ruling list` has always rendered it. */
+function listOneBoard(
+  filters: { scopeTag?: string; superseded?: boolean; status?: string },
+  boardRoot: string,
+  format: OutputFormat,
+  items: ReadonlyArray<Ticket | Issue>,
+): { output: string; warnings: string[] } {
+  const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, warnings, lifecycleById } = loadRulingsSafe(boardRoot);
   let filtered = rulings;
   if (filters.scopeTag) {
     filtered = filtered.filter((r) => r.scopeTags.includes(filters.scopeTag!));
@@ -281,13 +325,13 @@ export function handleRulingList(
       );
     }
   }
-  if (ctx.format === "md") {
+  if (format === "md") {
     // T-522 plan section 6: the Markdown list IS the Decisions listing.
     const index = buildSuccessorIndex(rulings);
-    const output = formatDecisionsListing(filtered, lifecycleById, { index }, [...ctx.state.tickets, ...ctx.state.issues], endingById);
-    return { output, ...(allWarnings.length > 0 && { warnings: allWarnings }) };
+    const output = formatDecisionsListing(filtered, lifecycleById, { index }, items, endingById);
+    return { output, warnings: allWarnings };
   }
-  return { output: formatRulingList(filtered, ctx.format, lifecycleById, endingById), ...(allWarnings.length > 0 && { warnings: allWarnings }) };
+  return { output: formatRulingList(filtered, format, lifecycleById, endingById), warnings: allWarnings };
 }
 
 /**
@@ -305,6 +349,42 @@ export function handleRulingCurrent(scope: string | undefined, ctx: CommandConte
 }
 
 export function handleRulingGet(id: string, ctx: CommandContext): CommandResult {
+  const local = getOnBoard(id, ctx.root, ctx.format);
+  if (local.errorCode !== "not_found") return local;
+  // ISS-1429: a ruling that is not on this board may be on the root board this
+  // node records. Read-only; no recorded pointer means exactly the old answer.
+  const pointer = resolveOrchestratorRoot(ctx.root);
+  if (!pointer.ok) {
+    if (pointer.code === "no-pointer") return local;
+    return {
+      output: formatError("io_error", `Ruling ${id} is not on this board, and the ${rootUnavailableText(pointer)}`, ctx.format),
+      exitCode: ExitCode.USER_ERROR,
+      errorCode: "io_error",
+    };
+  }
+  const fromRoot = getOnBoard(id, pointer.root, ctx.format);
+  if (fromRoot.errorCode === "not_found") {
+    return {
+      output: formatError("not_found", `Ruling ${id} not found on this board or the root board (${pointer.root})`, ctx.format),
+      exitCode: ExitCode.USER_ERROR,
+      errorCode: "not_found",
+    };
+  }
+  if (fromRoot.errorCode !== undefined) return fromRoot;
+  return { ...fromRoot, output: servedByRoot(fromRoot.output, ctx.format, pointer.root) };
+}
+
+/** Marks a root-served `ruling get` reply: JSON `servedBy` and `servedFrom`, Markdown a `Board:` line. */
+function servedByRoot(output: string, format: OutputFormat, root: string): string {
+  if (format === "json") {
+    const env = JSON.parse(output) as { data: Record<string, unknown> };
+    return JSON.stringify({ ...env, data: { ...env.data, servedBy: "root", servedFrom: root } }, null, 2);
+  }
+  return `Board: root (${root})\n${output}`;
+}
+
+function getOnBoard(id: string, boardRoot: string, format: OutputFormat): CommandResult {
+  const ctx = { root: boardRoot, format };
   const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, warnings } = loadRulingsSafe(ctx.root);
   const ruling = rulings.find((r) => r.id === id);
   if (!ruling) {
@@ -354,10 +434,18 @@ export function handleRulingGet(id: string, ctx: CommandContext): CommandResult 
  * C-v4.1 commit 7: ruling get with the ledger-state line (Markdown) or
  * `data.ledgerState` (JSON). Both clients call this; a refusal passes through.
  */
+function isServedByRoot(output: string, format: OutputFormat): boolean {
+  if (format === "json") return (JSON.parse(output) as { data?: { servedBy?: unknown } }).data?.servedBy === "root";
+  return output.startsWith("Board: root (");
+}
+
 export async function handleRulingGetWithLedger(id: string, ctx: CommandContext): Promise<CommandResult> {
   const result = handleRulingGet(id, ctx);
   if (result.exitCode !== undefined || result.errorCode !== undefined) return result;
-  const s = await ledgerState(ctx.root, join(ctx.root, ".story", "rulings", `${id}.json`), ledgerOptions(ctx.state.config));
+  // ISS-1429: a root-served ruling's ledger state is the root board's.
+  const pointer = isServedByRoot(result.output, ctx.format) ? resolveOrchestratorRoot(ctx.root) : undefined;
+  const board = pointer?.ok ? pointer.root : ctx.root;
+  const s = await ledgerState(board, join(board, ".story", "rulings", `${id}.json`), ledgerOptions(ctx.state.config));
   return { ...result, output: withLedgerState(result.output, ctx.format, s) };
 }
 

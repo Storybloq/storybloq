@@ -153,7 +153,7 @@ import {
 import type { CommandContext } from "../cli/types.js";
 import { sanitizeDisplayPath, sanitizeDisplayText } from "../core/display-text.js";
 import { escapeMarkdownDocumentStrict, formatCitedRulingsSection } from "../core/output-formatter.js";
-import { loadCitationContext } from "../core/ruling-loader.js";
+import { loadItemCitationContext } from "../core/ruling-loader.js";
 import { resolveEntityCitations } from "../core/ruling.js";
 import { runGoverningGate, withPlanContext } from "./plan-context.js";
 import {
@@ -2515,7 +2515,7 @@ async function handleStartAfterNormalization(
         // T-476 acceptance 4 (T-055 class): resolved fresh from disk for THIS
         // ticket at session start, same as PICK_TICKET's own PLAN instruction.
         const citedRulingsSection = formatCitedRulingsSection(
-          resolveEntityCitations(ticket, loadCitationContext(root)),
+          resolveEntityCitations(ticket, loadItemCitationContext(root, [ticket])),
         );
         const planInstruction = [
           `# ${modeLabels[mode]} -- ${ticketResolution.displayId}: ${ticket.title}`,

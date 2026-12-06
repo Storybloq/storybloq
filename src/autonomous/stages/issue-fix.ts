@@ -3,7 +3,7 @@ import type { WorkflowStage, StageResult, StageAdvance, StageContext } from "./t
 import type { GuideReportInput, FullSessionState, IssueExit } from "../session-types.js";
 import { effectiveReviewEffort } from "../review-effort.js";
 import { clearSameSessionEarmark } from "../../core/earmarks.js";
-import { loadCitationContext } from "../../core/ruling-loader.js";
+import { loadItemCitationContext } from "../../core/ruling-loader.js";
 import { resolveEntityCitations } from "../../core/ruling.js";
 import { formatCitedRulingsSection } from "../../core/output-formatter.js";
 import type { IssueResolutionEpoch } from "../issue-resolution-epoch.js";
@@ -123,7 +123,7 @@ export class IssueFixStage implements WorkflowStage {
     // T-476 acceptance 4: resolve fresh from disk for THIS issue, never from
     // the possibly-stale `issue` snapshot on session state.
     const citedRulingsSection = fullIssue
-      ? formatCitedRulingsSection(resolveEntityCitations(fullIssue, loadCitationContext(ctx.root)))
+      ? formatCitedRulingsSection(resolveEntityCitations(fullIssue, loadItemCitationContext(ctx.root, [fullIssue])))
       : "";
 
     return {

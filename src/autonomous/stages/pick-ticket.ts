@@ -27,7 +27,7 @@ import { assertCheckpointEligible, describeIneligible } from "../../core/checkpo
 import type { Ticket } from "../../models/ticket.js";
 import type { Issue } from "../../models/issue.js";
 import { effectiveWaitingOn } from "../../models/types.js";
-import { loadCitationContext } from "../../core/ruling-loader.js";
+import { loadItemCitationContext } from "../../core/ruling-loader.js";
 import { resolveEntityCitations } from "../../core/ruling.js";
 import { formatCitedRulingsSection } from "../../core/output-formatter.js";
 
@@ -451,7 +451,7 @@ export class PickTicketStage implements WorkflowStage {
     // THIS ticket rather than trusting anything cached on the ticket object,
     // so a superseded ruling never rides into a PLAN instruction as if it
     // were still current.
-    const citationCtx = loadCitationContext(ctx.root);
+    const citationCtx = loadItemCitationContext(ctx.root, [ticket]);
     const citedRulingsSection = formatCitedRulingsSection(resolveEntityCitations(ticket, citationCtx));
 
     // Produce PLAN instruction (advance with result for hybrid dispatch)

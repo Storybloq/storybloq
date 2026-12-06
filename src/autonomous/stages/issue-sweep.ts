@@ -11,7 +11,7 @@ import { entityFingerprint } from "../pending-artifacts.js";
 import { touchUpdated } from "../../core/metadata-touch.js";
 import { localDateOf } from "../../core/local-date.js";
 import { DateSchema, effectiveWaitingOn, isWaiting } from "../../models/types.js";
-import { loadCitationContext } from "../../core/ruling-loader.js";
+import { loadItemCitationContext } from "../../core/ruling-loader.js";
 import { resolveEntityCitations } from "../../core/ruling.js";
 import { formatCitedRulingsSection, escapeMarkdownInline } from "../../core/output-formatter.js";
 
@@ -566,7 +566,7 @@ export class IssueSweepStage implements WorkflowStage {
   private instructionFor(issue: Issue, remainingCount: number, root: string): string {
     // T-476 acceptance 4: resolved fresh from disk for THIS issue on every
     // call, never carried over from a previous sweep iteration.
-    const citedRulingsSection = formatCitedRulingsSection(resolveEntityCitations(issue, loadCitationContext(root)));
+    const citedRulingsSection = formatCitedRulingsSection(resolveEntityCitations(issue, loadItemCitationContext(root, [issue])));
     return [
       `# Issue Sweep -- ${remainingCount} open issue(s)`,
       "",

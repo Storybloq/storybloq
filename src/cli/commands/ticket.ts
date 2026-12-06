@@ -30,7 +30,7 @@ import { checkpointState, hasOwnerCheckpoint, pendingCheckpointBlockers } from "
 import { assertWithdrawable } from "../../core/ticket-withdrawal.js";
 import { ticketJsonBody } from "../../core/resolution-kind.js";
 import { ProjectState } from "../../core/project-state.js";
-import { loadCitationContext } from "../../core/ruling-loader.js";
+import { loadItemCitationContext } from "../../core/ruling-loader.js";
 import { citationMapFor, resolveEntityCitations, resolveCitesRulingsInput } from "../../core/ruling.js";
 import { computeTargetedActionability } from "../../core/classification-context.js";
 import { readFederationCache } from "../../federation/cache.js";
@@ -175,7 +175,7 @@ export function handleTicketList(
     tickets = tickets.filter((t) => effectiveWaitingOn(t) === waitingOn);
   }
 
-  const rulingCtx = loadCitationContext(ctx.root);
+  const rulingCtx = loadItemCitationContext(ctx.root, tickets);
   return { output: withNotes(withListDiagnostics(formatTicketList(tickets, ctx.format, citationMapFor(tickets, rulingCtx)), ctx.format, "ticket", ctx.state.excludedTickets), ctx.format, listNotes) };
 }
 
@@ -234,8 +234,8 @@ export function handleTicketGet(
   if (result.kind === "missing") {
     return missingRefResult(ctx.state, "ticket", id, ctx.format);
   }
-  const rulingCtx = loadCitationContext(ctx.root);
   const item = result.item;
+  const rulingCtx = loadItemCitationContext(ctx.root, [item]);
   const receipts = receiptsGetView(item as unknown as Record<string, unknown>, receiptsPage);
   if (!receipts.ok) {
     return { output: formatError("invalid_input", receipts.message, ctx.format), exitCode: ExitCode.USER_ERROR, errorCode: "invalid_input" };
@@ -299,14 +299,14 @@ export function handleTicketNext(ctx: CommandContext, count: number = 1): Comman
     // Existing path -- unchanged behavior, uses nextTicket (early-stop at blocked phase)
     const outcome = nextTicket(ctx.state);
     const exitCode = outcome.kind === "found" ? ExitCode.OK : ExitCode.USER_ERROR;
-    const citedRulings = outcome.kind === "found" ? resolveEntityCitations(outcome.ticket, loadCitationContext(ctx.root)) : [];
+    const citedRulings = outcome.kind === "found" ? resolveEntityCitations(outcome.ticket, loadItemCitationContext(ctx.root, [outcome.ticket])) : [];
     return { output: withWaiting(formatNextTicketOutcome(outcome, ctx.state, ctx.format, citedRulings), ctx), exitCode };
   }
   // Multi-candidate path -- continues across blocked phases
   const outcome = nextTickets(ctx.state, count);
   const exitCode = outcome.kind === "found" ? ExitCode.OK : ExitCode.USER_ERROR;
   const citedRulingsByTicketId =
-    outcome.kind === "found" ? citationMapFor(outcome.candidates.map((c) => c.ticket), loadCitationContext(ctx.root)) : new Map();
+    outcome.kind === "found" ? citationMapFor(outcome.candidates.map((c) => c.ticket), loadItemCitationContext(ctx.root, outcome.candidates.map((c) => c.ticket))) : new Map();
   return { output: withWaiting(formatNextTicketsOutcome(outcome, ctx.state, ctx.format, citedRulingsByTicketId), ctx), exitCode };
 }
 
@@ -332,7 +332,7 @@ export async function handleTicketBlocked(ctx: CommandContext): Promise<CommandR
   const blocked = blockedTickets(ctx.state, crossNodeStatusRecord(observation));
   const cache = observation.statuses.size > 0 ? readFederationCache(join(ctx.root, ".story")) : null;
   return {
-    output: formatBlockedTickets(blocked, ctx.state, ctx.format, citationMapFor(blocked, loadCitationContext(ctx.root)), {
+    output: formatBlockedTickets(blocked, ctx.state, ctx.format, citationMapFor(blocked, loadItemCitationContext(ctx.root, blocked)), {
       statuses: observation.statuses,
       ...(cache?.crossNodeRefStatuses ? { cached: cache.crossNodeRefStatuses, scannedAt: cache.lastScanTimestamp } : {}),
     }),

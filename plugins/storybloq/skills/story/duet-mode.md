@@ -33,7 +33,7 @@ Spawning is a subagent under the owner's rules: propose name, model and role, an
 
 Before dispatch, persist an assignment with its ID, scope, allowed actions, acceptance criteria, manager return address, reply mode, and next gate. Carry its ID in every question and result. Arm the completion backstop for each dispatch. Workers with a sender deliver questions and results directly to the manager, then leave the same assignment ID in their final output. Give each result an immutable `reportId`, shared unchanged by its native message and final-output copies; reviews refer to that same report ID.
 
-**Report fields.** A result may carry `followUps`, `terms` and `capabilities` (name, summary, entryPoints, contract, evidence): agents report candidates; the pen files them after verifying at HEAD.
+**Report fields.** A result may carry `followUps`, `terms` and `capabilities` (name, summary, entryPoints, contract, evidence): agents report candidates; the pen files them after verifying at HEAD, checking `storybloq issue search --title "<title>" --location <path>` first.
 
 **Seats on branches (ISS-1190).** If the worker creates items on its own branch/worktree, set `idAllocator: git-refs` before the first such dispatch (`storybloq team init && ...config set idAllocator git-refs`) -- local allocation mints the same next id on divergent branches. Name the allocator in the dispatch.
 

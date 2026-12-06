@@ -31,7 +31,7 @@ Positionals follow the command; ? marks optional flags. `<command> --help` gives
 - **issue list** (--status?, --severity?, --component?, --phase?, --disposition?, --actionable?, --non-actionable?, --resolution-kind?, --priority?, --waiting-on?, --format?) - List issues with optional filters
 - **issue search** (--title?, --finding?, --location?, --components?, --format?) - Possible duplicates: --title or --finding, and --location or --components
 - **issue get <id>** (--format?) - Get issue details by ID
-- **issue create** (--title, --severity, --template?, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --format?, --commit?) - Create a new issue
+- **issue create** (--title, --severity, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --format?, --commit?) | **issue create** (--template, --format?) - Create a new issue
 - **issue update <id>** (--status?, --title?, --severity?, --impact?, --stdin?, --resolution?, --order?, --phase?, --keep-absent?, --clear-cites-rulings?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --resolution-kind?, --duplicate-of?, --disposition?, --reason?, --ref?, --clear-disposition?, --priority?, --waiting-on?, --format?, --commit?) - Update an issue
 - **issue meta <operation> <id> [path] [value]** (--format?, --commit?) - Get, set, or unset custom passthrough metadata on an issue
 - **issue delete <id>** (--hard?, --format?, --commit?) - Delete an issue
@@ -138,7 +138,7 @@ Positionals follow the command; ? marks optional flags. `<command> --help` gives
 - **migrate** (--dry-run?, --format?) - Migrate config schema to the latest version
 - **dispatch [ids..]** (--format?, --recommend?, --all?, --count?, --yes?, --dry-run?) - Dispatch work to Agent View background sessions
 - **bus init** (--format?) - Low-level Bus v2 init (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.
-- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded on-boundary hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive overrides unread noncritical v1 delivery, v1->v2 upgrade only.
+- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive overrides unread noncritical v1 delivery, v1->v2 upgrade only.
 - **bus auto-attach <state>** (--client?, --task-id?, --surface?, --force-archive?, --format?) - Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session then attaches at SessionStart, taking a proven-dead peer's slot and mail. `off` clears it, keeping runtime and endpoints.
 - **bus join [legacy-role]** (--client?, --task-id?, --surface?, --replace?, --format?) - Deprecated: roles are now per-message, so the legacy role argument is ignored. Use `storybloq bus setup`.
 - **bus leave** (--endpoint?, --client?, --task-id?, --format?) - Retire the Bus endpoint owned by this task
@@ -256,14 +256,14 @@ The base tools below are registered in full mode (in a .story/ project). The sto
 - **storybloq_capability_match** (paths?, title?, phaseId?) - Find capabilities a task may already be covered by. Bounded to the inventory: no match never means no implementation exists
 - **storybloq_capability_list** (status?, skipCheck?, digest?, full?) - List the inventory with each entry's effective status (stored flag folded with a freshness check against HEAD)
 - **storybloq_capability_get** (id, skipCheck?) - Get one capability: contract, entry points, surfaces, rulings, items and findings
-- **storybloq_capability_write** (action, id?, name?, summary?, entryPoints?, contract?, example?, cli?, mcp?, app?, files?, rulings?, items?, terms?, status?, skipCheck?, commit?, clear?) - Capabilities, write side: action add|update. add: Add a capability; stamps the checkpoint at HEAD, recording that its entry points were read; update: Edit a capability; supplied lists replace stored ones; the checkpoint is never touched
+- **storybloq_capability_write** (action, id?, name?, summary?, entryPoints?, contract?, example?, cli?, mcp?, app?, files?, rulings?, items?, terms?, status?, skipCheck?, commit?, clear?) - Capabilities, write side: action add|update. add: Add a capability; stamps the checkpoint at HEAD (entry points read); update: Edit a capability; supplied lists replace stored ones; the checkpoint is never touched
 - **storybloq_capability_check** (stamp?, stampAll?) - Check every capability against HEAD; stamp re-records the checkpoint, refused for a structural or incomplete finding
 - **storybloq_projection_write** (commit?) - Regenerate the decisions projection the Mac app reads, with a full freshness check. The status tool never writes it
 - **storybloq_context_brief** (id, budget?) - Context brief for a ticket or issue: binding and suggested rulings with reasons, capabilities, terms, lessons, and discovery gaps. Suggestions bind nothing
 - **storybloq_term_match** (text) - Which glossary terms appear in a piece of text. Whole-word, case-insensitive and advisory: a match suggests a term and changes nothing
 - **storybloq_term_list** (core?, thin?, digest?) - List the glossary, or its bounded names-only digest (core-first over the cap)
 - **storybloq_term_get** (id) - Get one term: definition, distinction, and the capabilities and rulings behind it
-- **storybloq_term_write** (action, id?, term?, definition?, distinction?, aliases?, capabilities?, rulings?, core?, addedBy?, commit?, clear?) - Glossary terms, write side: action add|update. add: Add a glossary term; a name another entry already owns is refused; update: Edit a glossary term; supplied lists replace the stored ones
+- **storybloq_term_write** (action, id?, term?, definition?, distinction?, aliases?, capabilities?, rulings?, core?, addedBy?, commit?, clear?) - Glossary terms, write side: action add|update. add: Add a glossary term; a name another entry already owns is refused; update: Edit a glossary term; supplied lists replace stored ones
 - **storybloq_ruling_list** (scopeTag?, superseded?, status?) - List rulings by scope tag or status
 - **storybloq_ruling_get** (id) - Get a ruling by ID
 - **storybloq_ruling_current** (scope?) - What binds now, by tag
@@ -341,7 +341,7 @@ With `itemAttemptId`, `generation` tracks replans within that attempt: redirects
 
 Fields are optional; missing means unrecorded, not measured-empty or old: records can omit backend ids when none were supplied, and work/item ids when no item existed. Missing `normalizerVersion` permits unnormalized severities like `blocking`; missing `artifactStatus` means existence unknown. `reviewerIdentity.evidence` separates observed execution from configuration: `configured` proves intent only; prefer `unknown`/`none` to a guessed model.
 
-`payloadConsistent` compares a verdict with its findings. Change-requesting verdicts with zero findings are repaired before becoming rounds and counted in `reviewRepairAttempts`; never sum these populations.
+`payloadConsistent` compares a verdict with its findings. Change-requesting verdicts with zero findings are repaired before becoming rounds and counted in `reviewRepairAttempts`; never sum the two.
 
 ## /story design
 
@@ -361,11 +361,11 @@ Creates issues when storybloq MCP tools or CLI are available, skipping existing 
 
 Drive a federation or large backlog with a persistent ledger, lower-tier implementation agents where available, and independent review gates. `orchestrator-mode.md` has enrichment, sizing, the six-stage pipeline, workflow scripts, and rules.
 
-`/story orchestrate` needs explicit opt-in via AskUserQuestion before dispatch, and callable background workflows or subagents; it refuses to start while any federation node has an active autonomous session. Claude also supports Agent View-backed `storybloq dispatch`; Codex has no product-managed dispatch yet. `/story` may recommend it for a large backlog; selection still needs opt-in.
+`/story orchestrate` needs explicit opt-in via AskUserQuestion before dispatch and refuses to start while a federation node has an active autonomous session. Needs callable background workflows or subagents. Claude also supports Agent View-backed `storybloq dispatch`; Codex dispatch is unshipped. `/story` may recommend it for a large backlog.
 
 ## /story triage
 
-`/story triage` reads open issues against pinned HEAD, validates source provenance, finds fixed/duplicate findings and shared root causes, and reports priorities, changing no issue or ticket. Saving the report as a handover is offered once, with explicit confirmation and a snapshot first. Checks and report format: `triage-mode.md`.
+`/story triage` reads open issues against pinned HEAD, validates source provenance, finds fixed/duplicate findings and shared root causes, and reports priorities. It changes no issue or ticket. It offers once to save the report as a handover (explicit confirmation, snapshot first). `triage-mode.md` has the checks and report format.
 
 ## /story bus
 

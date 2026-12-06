@@ -3968,7 +3968,7 @@ export function formatReference(
   lines.push("");
   lines.push("Fields are optional; missing means unrecorded, not measured-empty or old: records can omit backend ids when none were supplied, and work/item ids when no item existed. Missing `normalizerVersion` permits unnormalized severities like `blocking`; missing `artifactStatus` means existence unknown. `reviewerIdentity.evidence` separates observed execution from configuration: `configured` proves intent only; prefer `unknown`/`none` to a guessed model.");
   lines.push("");
-  lines.push("`payloadConsistent` compares a verdict with its findings. Change-requesting verdicts with zero findings are repaired before becoming rounds and counted in `reviewRepairAttempts`; never sum these populations.");
+  lines.push("`payloadConsistent` compares a verdict with its findings. Change-requesting verdicts with zero findings are repaired before becoming rounds and counted in `reviewRepairAttempts`; never sum the two.");
   lines.push("");
   lines.push("## /story design");
   lines.push("");
@@ -3988,11 +3988,11 @@ export function formatReference(
   lines.push("");
   lines.push("Drive a federation or large backlog with a persistent ledger, lower-tier implementation agents where available, and independent review gates. `orchestrator-mode.md` has enrichment, sizing, the six-stage pipeline, workflow scripts, and rules.");
   lines.push("");
-  lines.push("`/story orchestrate` needs explicit opt-in via AskUserQuestion before dispatch, and callable background workflows or subagents; it refuses to start while any federation node has an active autonomous session. Claude also supports Agent View-backed `storybloq dispatch`; Codex has no product-managed dispatch yet. `/story` may recommend it for a large backlog; selection still needs opt-in.");
+  lines.push("`/story orchestrate` needs explicit opt-in via AskUserQuestion before dispatch and refuses to start while a federation node has an active autonomous session. Needs callable background workflows or subagents. Claude also supports Agent View-backed `storybloq dispatch`; Codex dispatch is unshipped. `/story` may recommend it for a large backlog.");
   lines.push("");
   lines.push("## /story triage");
   lines.push("");
-  lines.push("`/story triage` reads open issues against pinned HEAD, validates source provenance, finds fixed/duplicate findings and shared root causes, and reports priorities, changing no issue or ticket. Saving the report as a handover is offered once, with explicit confirmation and a snapshot first. Checks and report format: `triage-mode.md`.");
+  lines.push("`/story triage` reads open issues against pinned HEAD, validates source provenance, finds fixed/duplicate findings and shared root causes, and reports priorities. It changes no issue or ticket. It offers once to save the report as a handover (explicit confirmation, snapshot first). `triage-mode.md` has the checks and report format.");
   lines.push("");
   lines.push("## /story bus");
   lines.push("");

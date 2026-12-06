@@ -13,6 +13,7 @@ import { E2ECliFixture, runE2ECli } from "../helpers/e2e-cli.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { initProject } from "../../src/core/init.js";
 import { ISSUE_TEMPLATE } from "../../src/cli/commands/issue-template.js";
+import { handleReference } from "../../src/cli/commands/reference.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -64,6 +65,16 @@ describe("ISS-1431 issue create --template", () => {
     const ok = run(cwd, "issue", "create", "--title", "t", "--severity", "low", "--impact", "i", "--format", "json");
     expect(ok.code).toBe(0);
     expect(JSON.parse(ok.out).data.id).toBe("ISS-001");
+  });
+});
+
+describe("ISS-1431 the reference shows a valid template call", () => {
+  it("the generated entry has an ordinary form and a template form without title or severity", () => {
+    const line = handleReference("md").split("\n").find((l) => l.startsWith("- **issue create**"))!;
+    const [ordinary, template] = line.split(" | ");
+    expect(ordinary).toContain("(--title, --severity,");
+    expect(ordinary).not.toContain("--template");
+    expect(template).toBe("**issue create** (--template, --format?) - Create a new issue");
   });
 });
 

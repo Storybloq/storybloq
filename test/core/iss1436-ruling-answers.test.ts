@@ -109,6 +109,9 @@ describe("a ruling that answers a checkpoint", () => {
     expect(checkpointState(await loaded(dir, t.id))).toBe("approved");
     expect(await rulingFiles(dir)).toHaveLength(1);
     expect((await disk(dir, t.id)).citesRulings ?? []).toEqual([]);
+    // T-567: the answered decision's question is the ruling's context when it gives none.
+    const stored = JSON.parse(await readFile(join(dir, ".story", "rulings", (await rulingFiles(dir))[0]!), "utf-8"));
+    expect(stored.narrative?.context).toBe("Ship it?");
   });
 
   it("R2: a typed checkpoint-answer cite resolves it AND cites it, in one write of the ticket", async () => {
@@ -146,17 +149,17 @@ describe("a ruling that answers a checkpoint", () => {
   it("R5: an acceptance answered without its artifact is refused; with it, it resolves carrying the artifact", async () => {
     const dir = await project();
     const t = await cpIn(dir, { kind: "acceptance", criteria: "Screens match", evidenceRefs: ["s.png"] });
-    await expect(handleRulingCreate({ ...RULE, answers: answerOf(t) }, "json", dir)).rejects.toThrow(/name the reviewed artifact/);
+    await expect(handleRulingCreate({ ...RULE, context: "Do the screens match?", answers: answerOf(t) }, "json", dir)).rejects.toThrow(/name the reviewed artifact/);
     expect(await rulingFiles(dir)).toEqual([]);
-    await handleRulingCreate({ ...RULE, answers: answerOf(t, "s.png") }, "json", dir);
+    await handleRulingCreate({ ...RULE, context: "Do the screens match?", answers: answerOf(t, "s.png") }, "json", dir);
     expect(checkpointOf(await disk(dir, t.id)).resolution).toMatchObject({ artifactRef: "s.png" });
   });
 
   it("R6: two answers on one checkpoint are refused, same triple or different, and nothing is written", async () => {
     const dir = await project();
     const t = await cpIn(dir);
-    await expect(handleRulingCreate({ ...RULE, answers: answerOf(t), citesAnswers: [answerOf(t)] }, "json", dir)).rejects.toThrow(/^answers_duplicate: /);
-    await expect(handleRulingCreate({ ...RULE, citesAnswers: [answerOf(t), { ...answerOf(t), revision: 99 }] }, "json", dir)).rejects.toThrow(/^answers_duplicate: /);
+    await expect(handleRulingCreate({ ...RULE, context: "Ship it?", answers: answerOf(t), citesAnswers: [answerOf(t)] }, "json", dir)).rejects.toThrow(/^answers_duplicate: /);
+    await expect(handleRulingCreate({ ...RULE, context: "Ship it?", citesAnswers: [answerOf(t), { ...answerOf(t), revision: 99 }] }, "json", dir)).rejects.toThrow(/^answers_duplicate: /);
     expect(await rulingFiles(dir)).toEqual([]);
     expect(checkpointOf(await disk(dir, t.id)).resolution).toBeUndefined();
   });
@@ -164,7 +167,7 @@ describe("a ruling that answers a checkpoint", () => {
   it("R7: a plain cite of a checkpoint resolves nothing", async () => {
     const dir = await project();
     const t = await cpIn(dir);
-    const out = await handleRulingCreate({ ...RULE, cites: [t.id] }, "json", dir);
+    const out = await handleRulingCreate({ ...RULE, context: "Ship it?", cites: [t.id] }, "json", dir);
     const raw = await disk(dir, t.id);
     expect(raw.citesRulings).toEqual([createdId(out.output)]);
     expect(checkpointOf(raw).resolution).toBeUndefined();
@@ -190,7 +193,7 @@ describe("a proposal does not answer a checkpoint", () => {
   it("R8c: an unannotated proposal for a checkpoint resolves nothing at accept", async () => {
     const dir = await project();
     const t = await cpIn(dir);
-    const p = JSON.parse((await handleRulingPropose({ ...BASE, text: "Ship it", proposedFor: [t.id] }, "json", dir)).output).data;
+    const p = JSON.parse((await handleRulingPropose({ ...BASE, text: "Ship it", context: "Ship it?", proposedFor: [t.id] }, "json", dir)).output).data;
     await accept(dir, p);
     const raw = await disk(dir, t.id);
     expect(raw.citesRulings).toEqual([p.id]);
@@ -232,8 +235,8 @@ describe("CLI and MCP parity (R9)", () => {
     const dir = await project();
     const a = await cpIn(dir, ACCEPTANCE);
     const b = await cpIn(dir, ACCEPTANCE);
-    const cliOut = JSON.parse(await runRulingCli(dir, [...head, ...cliTriple(answerOf(a)), "--answers-artifact", "s.png"])).data.id as string;
-    const res = await mcpTool(dir, "storybloq_ruling_create")({ text: "Ship it", attribution: "owner-direct", date: "2026-12-06", clientTaskId: PEN, answers: answerOf(b, "s.png") });
+    const cliOut = JSON.parse(await runRulingCli(dir, [...head, "--context", "Do the screens match?", ...cliTriple(answerOf(a)), "--answers-artifact", "s.png"])).data.id as string;
+    const res = await mcpTool(dir, "storybloq_ruling_create")({ text: "Ship it", attribution: "owner-direct", date: "2026-12-06", clientTaskId: PEN, context: "Do the screens match?", answers: answerOf(b, "s.png") });
     const mcpOut = /r-[0-9a-z]{16}/.exec(res.content[0]!.text)![0];
     const shape = (raw: Record<string, unknown>) => { const r = checkpointOf(raw).resolution!; return { response: r.response, artifactRef: r.artifactRef, kind: typeof r.rulingId }; };
     expect(checkpointOf(await disk(dir, a.id)).resolution?.rulingId).toBe(cliOut);
@@ -247,7 +250,7 @@ describe("CLI and MCP parity (R9)", () => {
     const a = await cpIn(dir, { kind: "acceptance", criteria: "c", evidenceRefs: ["d:/s.png"] });
     const b = await cpIn(dir);
     const ea = answerOf(a);
-    const cliId = JSON.parse(await runRulingCli(dir, [...head, "--cites-answer", `${ea.id}:${ea.generation}:${ea.revision}:${ea.digest}:d:/s.png`])).data.id as string;
+    const cliId = JSON.parse(await runRulingCli(dir, [...head, "--context", "Does it match?", "--cites-answer", `${ea.id}:${ea.generation}:${ea.revision}:${ea.digest}:d:/s.png`])).data.id as string;
     const eb = answerOf(b);
     const res = await mcpTool(dir, "storybloq_ruling_create")({ text: "Ship it", attribution: "owner-direct", date: "2026-12-06", clientTaskId: PEN, cites: [{ ref: eb.id, kind: "checkpoint-answer", generation: eb.generation, revision: eb.revision, digest: eb.digest }] });
     const mcpId = /r-[0-9a-z]{16}/.exec(res.content[0]!.text)![0];

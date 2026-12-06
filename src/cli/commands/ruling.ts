@@ -18,7 +18,7 @@ import {
 } from "../../core/ruling-loader.js";
 import { isIssueShapedRef, isTicketShapedRef } from "../../core/review-coverage.js";
 import { formatRulingCurrentMd, rulingCurrent } from "../../core/ruling-current.js";
-import { prepareRulingAnswersUnlocked, type CheckpointAnswer } from "../../core/checkpoint-lifecycle.js";
+import { prepareRulingAnswersUnlocked, rulingInputForAnswers, type CheckpointAnswer } from "../../core/checkpoint-lifecycle.js";
 import type { ProjectState } from "../../core/project-state.js";
 import {
   buildCitationResolutionContext,
@@ -594,7 +594,7 @@ export async function handleRulingCreate(
   // different symptom, and the symptom is what a future debugger will see.
   await withProjectLock(root, { strict: true }, async (loadResult) => {
     let targets: CitedTarget[] = [];
-    const ruling = buildAcceptedRuling(args, recordedBy, loadResult.state.config, root, () => {
+    const ruling = buildAcceptedRuling(rulingInputForAnswers(loadResult.state, args, answerList), recordedBy, loadResult.state.config, root, () => {
       targets = resolveCitedTargets(loadResult.state, cites);
       return targets.map((t) => t.item);
     });

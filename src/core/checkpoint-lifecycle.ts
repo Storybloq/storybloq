@@ -565,6 +565,20 @@ export async function prepareCheckpointResolutionUnlocked(
   return { ticket, next, label };
 }
 
+/**
+ * ISS-1436 + T-567: a ruling that answers exactly one decision checkpoint
+ * takes that checkpoint's question as its context when it gives none, as
+ * `checkpoint resolve --ruling` does. The triple is checked here, before the
+ * ruling is built; the resolution's own checks run again before any write.
+ */
+export function rulingInputForAnswers<R extends RulingCreateInput>(state: ProjectState, ruling: R, answers: readonly CheckpointAnswer[]): R {
+  if (answers.length !== 1) return ruling;
+  const a = answers[0]!;
+  assertCheckpointsEnabled(state);
+  const cp = currentCheckpoint(findTicket(state, a.id), { generation: a.generation, revision: a.revision, digest: a.digest });
+  return rulingWithQuestion(ruling, cp);
+}
+
 /** ISS-1436: a checkpoint a ruling answers, at the state the ruling was written against. */
 export interface CheckpointAnswer {
   readonly id: string;

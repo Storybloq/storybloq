@@ -7835,8 +7835,34 @@ function contentOptions<T>(y: Argv<T>, required: boolean) {
   return y
     .option("kind", { type: "string", choices: ["decision", "acceptance"], demandOption: required, describe: "decision (a question) or acceptance (criteria)" })
     .option("question", { type: "string", describe: "The question a decision asks the owner" })
-    .option("criteria", { type: "string", describe: "What an acceptance checks" });
+    .option("criteria", { type: "string", describe: "What an acceptance checks" })
+    .option("recommendation", { type: "string", describe: "What you recommend the owner answer (ISS-1436)" })
+    .option("default-on-silence", { type: "string", describe: "The response recorded if the owner does not answer by --due and the default is applied" })
+    .option("due", { type: "string", describe: "When the owner's answer is due: ISO 8601 with an explicit offset, e.g. 2026-12-31T17:00:00Z" });
 }
+
+/** ISS-1436: `checkpoint change` clears a guidance field by name; an omitted one keeps its value. */
+function clearOptions(y: Argv): Argv {
+  return y
+    .option("clear-recommendation", { type: "boolean", describe: "Remove the recommendation" })
+    .option("clear-default-on-silence", { type: "boolean", describe: "Remove the default-on-silence response" })
+    .option("clear-due", { type: "boolean", describe: "Remove the due date" });
+}
+
+/** The guidance a change carries: a value sets, a --clear-* flag sends null, neither keeps the field. */
+const changeGuidanceOf = (argv: Record<string, unknown>) => {
+  const out: { recommendation?: string | null; defaultOnSilence?: string | null; dueAt?: string | null } = {};
+  for (const [flag, key] of [["recommendation", "recommendation"], ["default-on-silence", "defaultOnSilence"], ["due", "dueAt"]] as const) {
+    const value = argv[flag] as string | undefined;
+    if (argv[`clear-${flag}`] === true) {
+      if (value !== undefined) throw new CliValidationError("invalid_input", `Give --${flag} or --clear-${flag}, not both`);
+      out[key] = null;
+    } else if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
+};
 
 /**
  * The --evidence-ref spec each content-taking checkpoint command registers in
@@ -7850,6 +7876,9 @@ const contentOf = (argv: Record<string, unknown>) => ({
   question: argv.question as string | undefined,
   criteria: argv.criteria as string | undefined,
   evidenceRefs: (argv["evidence-ref"] as string[] | undefined) ?? [],
+  recommendation: argv.recommendation as string | undefined,
+  defaultOnSilence: argv["default-on-silence"] as string | undefined,
+  dueAt: argv.due as string | undefined,
 });
 
 const expectedOf = (argv: Record<string, unknown>) => ({
@@ -7988,13 +8017,13 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
           "Change what a checkpoint asks; an earlier answer no longer counts",
           (y: Argv) => addCommitOption(((y2) =>
             addFormatOption(arrayOptions(
-              contentOptions(expectedOptions(y2), true).positional("id", { type: "string", demandOption: true, describe: "Checkpoint ticket ID" }),
+              clearOptions(contentOptions(expectedOptions(y2), true)).positional("id", { type: "string", demandOption: true, describe: "Checkpoint ticket ID" }),
               { "evidence-ref": EVIDENCE_REF },
             )))(y)),
           async (argv) => {
             const format = parseOutputFormat(argv.format);
             const { handleCheckpointChange } = await import("./commands/checkpoint.js");
-            await runCheckpointCommand(argv, format, (root) => handleCheckpointChange(argv.id as string, { ...expectedOf(argv), ...contentOf(argv) }, format, root));
+            await runCheckpointCommand(argv, format, (root) => handleCheckpointChange(argv.id as string, { ...expectedOf(argv), ...contentOf(argv), ...changeGuidanceOf(argv) }, format, root));
           },
         )
         .command(

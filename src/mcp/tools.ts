@@ -1979,6 +1979,10 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     question: z.string().max(4096).optional().describe("Required for a decision"),
     criteria: z.string().max(4096).optional().describe("Required for an acceptance"),
     evidenceRefs: z.array(z.string().max(1024)).max(64).optional(),
+    // ISS-1436: on change, omitted keeps the value and null clears it.
+    recommendation: z.string().min(1).max(4096).nullable().optional(),
+    defaultOnSilence: z.string().min(1).max(4096).nullable().optional().describe("The response a by-default resolution records"),
+    dueAt: z.string().max(64).nullable().optional().describe("ISO 8601 with offset (Z or +hh:mm)"),
   };
   const checkpointExpected = {
     id: TicketRefSchema,

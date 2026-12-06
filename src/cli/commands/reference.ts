@@ -80,14 +80,14 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "checkpoint create",
     description: "Create an owner checkpoint ticket (needs `checkpoint enable`)",
-    usage: "storybloq checkpoint create --title <value> --owner <value> --kind <decision|acceptance> [--question <value>] [--criteria <value>] [--evidence-ref <value>] [--phase <value>] [--description <value>] [--blocked-by <value>] [--parent-ticket <value>] [--evidence-mode <immutable>] [--actor <value>] [--commit] [--format <json|md>]",
-    flags: ["--title", "--owner", "--kind", "--question", "--criteria", "--evidence-ref", "--phase", "--description", "--blocked-by", "--parent-ticket", "--evidence-mode", "--actor", "--format", "--commit"],
+    usage: "storybloq checkpoint create --title <value> --owner <value> --kind <decision|acceptance> [--question <value>] [--criteria <value>] [--recommendation <value>] [--default-on-silence <value>] [--due <iso>] [--evidence-ref <value>] [--phase <value>] [--description <value>] [--blocked-by <value>] [--parent-ticket <value>] [--evidence-mode <immutable>] [--actor <value>] [--commit] [--format <json|md>]",
+    flags: ["--title", "--owner", "--kind", "--question", "--criteria", "--recommendation", "--default-on-silence", "--due", "--evidence-ref", "--phase", "--description", "--blocked-by", "--parent-ticket", "--evidence-mode", "--actor", "--format", "--commit"],
   },
   {
     name: "checkpoint attach",
     description: "Make an open, unclaimed ticket a checkpoint",
-    usage: "storybloq checkpoint attach <id> --owner <value> --kind <decision|acceptance> [--question <value>] [--criteria <value>] [--evidence-ref <value>] [--evidence-mode <immutable>] [--actor <value>] [--commit] [--format <json|md>]",
-    flags: ["--owner", "--kind", "--question", "--criteria", "--evidence-ref", "--evidence-mode", "--actor", "--format", "--commit"],
+    usage: "storybloq checkpoint attach <id> --owner <value> --kind <decision|acceptance> [--question <value>] [--criteria <value>] [--recommendation <value>] [--default-on-silence <value>] [--due <iso>] [--evidence-ref <value>] [--evidence-mode <immutable>] [--actor <value>] [--commit] [--format <json|md>]",
+    flags: ["--owner", "--kind", "--question", "--criteria", "--recommendation", "--default-on-silence", "--due", "--evidence-ref", "--evidence-mode", "--actor", "--format", "--commit"],
   },
   {
     name: "checkpoint evidence",
@@ -104,8 +104,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "checkpoint change",
     description: "Change what a checkpoint asks; voids its answer",
-    usage: "storybloq checkpoint change <id> --generation <number> --revision <number> --digest <value> --kind <decision|acceptance> [--question <value>] [--criteria <value>] [--evidence-ref <value>] [--actor <value>] [--commit] [--format <json|md>]",
-    flags: ["--generation", "--revision", "--digest", "--actor", "--kind", "--question", "--criteria", "--evidence-ref", "--format", "--commit"],
+    usage: "storybloq checkpoint change <id> --generation <number> --revision <number> --digest <value> --kind <decision|acceptance> [--question <value>] [--criteria <value>] [--recommendation <value>] [--default-on-silence <value>] [--due <iso>] [--clear-recommendation] [--clear-default-on-silence] [--clear-due] [--evidence-ref <value>] [--actor <value>] [--commit] [--format <json|md>]",
+    flags: ["--generation", "--revision", "--digest", "--actor", "--kind", "--question", "--criteria", "--recommendation", "--default-on-silence", "--due", "--clear-recommendation", "--clear-default-on-silence", "--clear-due", "--evidence-ref", "--format", "--commit"],
   },
   {
     name: "checkpoint reopen",
@@ -1244,7 +1244,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_ruling_list", description: "List rulings by scope tag or status", params: ["scopeTag?","superseded?","status?"] },
   { name: "storybloq_ruling_get", description: "Get a ruling by ID", params: ["id"] },
   { name: "storybloq_ruling_current", description: "What binds now, by tag", params: ["scope?"] },
-  { name: "storybloq_ruling_write", description: "Rulings, write side: action create|supersede|propose|accept|withdraw|complete|expire. create: Record a ruling verbatim; cites adds it to the named items; supersede: Replace with an existing ruling (`with`) or a new one; branch records a second successor; propose: Propose a ruling; binds and revokes nothing until accepted; accept: Accept a proposal; revision is the reviewed digest; withdraw: Withdraw a proposal; complete: End an accepted ruling as spent; expire: End one as expired, dated today or date", params: ["action","text?","attribution?","date?","scopeTags?","cites?","clientTaskId?","context?","alternatives?","consequences?","reconsiderWhen?","commit?","id?","with?","branch?","proposesToSupersede?","proposedFor?","revision?","reason?","asQuestion?","supersedes?","extends?","unrelated?"] },
+  { name: "storybloq_ruling_write", description: "Rulings, write side: action create|supersede|propose|accept|withdraw|complete|expire. As CLI ruling <action>", params: ["action","text?","attribution?","date?","scopeTags?","cites?","clientTaskId?","context?","alternatives?","consequences?","reconsiderWhen?","commit?","id?","with?","branch?","proposesToSupersede?","proposedFor?","revision?","reason?","asQuestion?","supersedes?","extends?","unrelated?"] },
   { name: "storybloq_selftest", description: "Integration smoke test: create/update/delete cycle", params: [] },
   { name: "storybloq_health", description: "Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session message delivery. Works without .story/, read-only", params: ["format?","only?","refresh?"] },
   { name: "storybloq_setup_apply", description: "Payload, resume or resolutions; no .story/. First line [exit N]", params: ["payload?","resume?","setup?","resolutions?"] },
@@ -1278,7 +1278,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_gate_ack_get", description: "Get a duet-mode gate-ack record by ID", params: ["id"] },
   { name: "storybloq_gate_ack_create", description: "Pin acceptance of a declared plan-ack or pre-commit-ack gate; exactly one of planFile/fromStaged; ackRole comes from the gate.", params: ["arrangement","gate","ticket","planFile?","fromStaged?","codexSessionId?","verdict?","rounds?","deltas?","commit?"] },
   { name: "storybloq_gate_ack_contest", description: "Record a contested acknowledgment and its reason; does not reopen the workflow.", params: ["id","reason","commit?"] },
-  { name: "storybloq_checkpoint_write", description: "Owner checkpoints, write side: action attach|change|create|reopen|resolve|retire. attach: Make an open, unclaimed ticket a checkpoint; change: Change what a checkpoint asks; voids its answer; create: Create an owner checkpoint ticket. Needs `checkpoint enable` first.; reopen: Withdraw a checkpoint's answer; resolve: Answer a checkpoint. An acceptance needs artifactRef.; retire: Retire a checkpoint, releasing dependents", params: ["action","id?","owner?","kind?","question?","criteria?","evidenceRefs?","actor?","evidenceMode?","commit?","generation?","revision?","digest?","title?","phase?","description?","blockedBy?","parentTicket?","reason?","response?","artifactRef?","rulingAttribution?","rulingScopeTags?","clientTaskId?","context?","asQuestion?","supersedes?","extends?","unrelated?"] },
+  { name: "storybloq_checkpoint_write", description: "Owner checkpoints, write side: action attach|change|create|reopen|resolve|retire. As CLI checkpoint <action>", params: ["action","id?","owner?","kind?","question?","criteria?","evidenceRefs?","recommendation?","defaultOnSilence?","dueAt?","actor?","evidenceMode?","commit?","generation?","revision?","digest?","title?","phase?","description?","blockedBy?","parentTicket?","reason?","response?","artifactRef?","rulingAttribution?","rulingScopeTags?","clientTaskId?","context?","asQuestion?","supersedes?","extends?","unrelated?"] },
   { name: "storybloq_checkpoint_evidence", description: "Add an evidence revision to an immutable checkpoint; voids its answer", params: ["id","generation","revision","digest","actor?","file","commit?"] },
   { name: "storybloq_earmark_get", description: "Get the pick-exclusion earmark (if any) on a ticket or issue", params: ["ref","node?"] },
   { name: "storybloq_earmark_write", description: "Earmarks, write side: action reserve|assign|release. reserve: Reserve an item for a duet role pending pickup. Conflicts with another earmark; arrangement is required only if several active ones cover the item; assign: Place or convert an earmark to a live session matching the arrangement role. Converting a reservation requires the reserver or the arrangement pen; release: Release an earmark as its reserver or the pen of its authorizing arrangement; no-op when absent.", params: ["action","ref?","role?","arrangement?","clientTaskId?","node?","commit?","to?"] },

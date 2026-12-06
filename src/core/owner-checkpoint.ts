@@ -60,6 +60,13 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 export const isWellFormedText = (s: string): boolean => !LONE_SURROGATE.test(s) && !s.includes(REPLACEMENT_CHARACTER);
 const NonEmpty = z.string().min(1);
 
+/** ISS-1436: the most UTF-8 bytes a recommendation or default-on-silence text may hold. */
+export const CHECKPOINT_GUIDANCE_MAX_BYTES = 4096;
+/** ISS-1436: a stored due date is a UTC instant as `Date.toISOString` writes it. */
+const STORED_DUE_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+export const isStoredDueAt = (s: string): boolean => STORED_DUE_AT.test(s) && new Date(s).toISOString() === s;
+const utf8Bytes = (s: string): number => Buffer.byteLength(s, "utf8");
+
 export const CheckpointResolutionSchema = z
   .object({
     response: NonEmpty,
@@ -87,6 +94,9 @@ export const CheckpointHistoryEntrySchema = z
     digest: Digest,
     question: z.string().optional(),
     criteria: z.string().optional(),
+    recommendation: z.string().optional(),
+    defaultOnSilence: z.string().optional(),
+    dueAt: z.string().optional(),
     evidenceRefs: z.array(z.string()),
     resolution: CheckpointResolutionSchema.optional(),
     reason: z.string().optional(),
@@ -101,6 +111,9 @@ export const OwnerCheckpointSchema = z
     owner: NonEmpty,
     question: z.string().optional(),
     criteria: z.string().optional(),
+    recommendation: z.string().optional(),
+    defaultOnSilence: z.string().optional(),
+    dueAt: z.string().optional(),
     evidenceRefs: z.array(z.string()),
     lifecycle: z.enum(CHECKPOINT_LIFECYCLES),
     retiredAt: NonEmpty.optional(),
@@ -117,9 +130,16 @@ export const OwnerCheckpointSchema = z
     if (cp.lifecycle === "retired" && !cp.retiredAt) ctx.addIssue({ code: "custom", message: "a retired checkpoint needs retiredAt" });
     if (cp.lifecycle === "active" && cp.retiredAt !== undefined) ctx.addIssue({ code: "custom", message: "an active checkpoint has no retiredAt" });
     // The digest covers these strings; ill-formed text makes the checkpoint unrecognized instead of making hashing throw.
-    for (const text of [cp.question, cp.criteria, ...cp.evidenceRefs]) {
+    for (const text of [cp.question, cp.criteria, cp.recommendation, cp.defaultOnSilence, ...cp.evidenceRefs]) {
       if (text !== undefined && !isWellFormedText(text)) ctx.addIssue({ code: "custom", message: "reviewed content holds a lone UTF-16 surrogate or U+FFFD" });
     }
+    // ISS-1436: the guidance fields are bounded and the due date is a stored UTC instant; anything else is unrecognized.
+    for (const [name, text] of [["recommendation", cp.recommendation], ["defaultOnSilence", cp.defaultOnSilence]] as const) {
+      if (text !== undefined && (text.length === 0 || utf8Bytes(text) > CHECKPOINT_GUIDANCE_MAX_BYTES)) {
+        ctx.addIssue({ code: "custom", message: `${name} must hold 1 to ${CHECKPOINT_GUIDANCE_MAX_BYTES} bytes` });
+      }
+    }
+    if (cp.dueAt !== undefined && !isStoredDueAt(cp.dueAt)) ctx.addIssue({ code: "custom", message: "dueAt must be a UTC instant (YYYY-MM-DDTHH:MM:SS.sssZ)" });
   });
 export type OwnerCheckpoint = z.infer<typeof OwnerCheckpointSchema>;
 
@@ -142,18 +162,25 @@ export interface CheckpointContent {
   readonly kind: string;
   readonly question?: string | null;
   readonly criteria?: string | null;
+  /** ISS-1436: in the digest only when present, so a checkpoint without them keeps its digest. */
+  readonly recommendation?: string | null;
+  readonly defaultOnSilence?: string | null;
+  readonly dueAt?: string | null;
   readonly evidenceRefs: readonly string[];
 }
 
 /**
- * The canonical projection: `{kind, question, criteria, evidenceRefs}`, a
- * missing or null value omitted, evidenceRefs in their given order, every
+ * The canonical projection: `{kind, question, criteria, recommendation,
+ * defaultOnSilence, dueAt, evidenceRefs}`, a missing or null value omitted, evidenceRefs in their given order, every
  * string NFC-normalised.
  */
 export function checkpointProjection(content: CheckpointContent): Record<string, unknown> {
   const out: Record<string, unknown> = { kind: content.kind.normalize("NFC") };
   if (content.question !== undefined && content.question !== null) out.question = content.question.normalize("NFC");
   if (content.criteria !== undefined && content.criteria !== null) out.criteria = content.criteria.normalize("NFC");
+  if (content.recommendation !== undefined && content.recommendation !== null) out.recommendation = content.recommendation.normalize("NFC");
+  if (content.defaultOnSilence !== undefined && content.defaultOnSilence !== null) out.defaultOnSilence = content.defaultOnSilence.normalize("NFC");
+  if (content.dueAt !== undefined && content.dueAt !== null) out.dueAt = content.dueAt;
   out.evidenceRefs = content.evidenceRefs.map((r) => r.normalize("NFC"));
   return out;
 }

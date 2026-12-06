@@ -35,8 +35,25 @@ function done(verb: string, ticket: Ticket, format: OutputFormat, extra: Record<
   return { output: `${verb} ${escapeMarkdownInline(sanitizeDisplayText(displayIdOf(ticket)))}.\n${summary ? formatCheckpointLine(summary) : ""}` };
 }
 
+/**
+ * ISS-1436 guidance: on a change, an omitted field keeps its value and null
+ * clears it (the CLI's --clear-* flags); on create and attach null means absent.
+ */
+export interface CheckpointGuidanceArgs {
+  readonly recommendation?: string | null;
+  readonly defaultOnSilence?: string | null;
+  readonly dueAt?: string | null;
+}
+
+export interface CheckpointContentArgs extends CheckpointGuidanceArgs {
+  readonly kind?: string;
+  readonly question?: string;
+  readonly criteria?: string;
+  readonly evidenceRefs?: readonly string[];
+}
+
 /** Parses the reviewed content a create, attach or change carries. */
-export function checkpointContent(input: { kind?: string; question?: string; criteria?: string; evidenceRefs?: readonly string[] }): CheckpointContentInput {
+export function checkpointContent(input: CheckpointContentArgs): CheckpointContentInput {
   const kind = input.kind;
   if (kind === undefined || !(CHECKPOINT_KINDS as readonly string[]).includes(kind)) {
     throw new CliValidationError("invalid_input", `A checkpoint kind must be one of: ${CHECKPOINT_KINDS.join(", ")}`);
@@ -48,6 +65,9 @@ export function checkpointContent(input: { kind?: string; question?: string; cri
     ...(input.question !== undefined ? { question: input.question } : {}),
     ...(input.criteria !== undefined ? { criteria: input.criteria } : {}),
     evidenceRefs: [...(input.evidenceRefs ?? [])],
+    ...(input.recommendation !== undefined ? { recommendation: input.recommendation } : {}),
+    ...(input.defaultOnSilence !== undefined ? { defaultOnSilence: input.defaultOnSilence } : {}),
+    ...(input.dueAt !== undefined ? { dueAt: input.dueAt } : {}),
   };
 }
 
@@ -79,7 +99,7 @@ function evidenceModeOf(value: string | undefined): CheckpointEvidenceMode | und
   return value;
 }
 
-export interface CheckpointCreateInput {
+export interface CheckpointCreateInput extends CheckpointGuidanceArgs {
   readonly title: string;
   readonly description?: string;
   readonly phase?: string | null;
@@ -112,7 +132,7 @@ export async function handleCheckpointCreate(input: CheckpointCreateInput, forma
 
 export async function handleCheckpointAttach(
   id: string,
-  input: { owner: string; kind?: string; question?: string; criteria?: string; evidenceRefs?: readonly string[]; actor?: string; evidenceMode?: string },
+  input: CheckpointContentArgs & { owner: string; actor?: string; evidenceMode?: string },
   format: OutputFormat,
   root: string,
 ): Promise<CommandResult> {
@@ -171,7 +191,7 @@ export async function handleCheckpointResolve(
 
 export async function handleCheckpointChange(
   id: string,
-  input: { generation?: number; revision?: number; digest?: string; kind?: string; question?: string; criteria?: string; evidenceRefs?: readonly string[]; actor?: string },
+  input: CheckpointContentArgs & { generation?: number; revision?: number; digest?: string; actor?: string },
   format: OutputFormat,
   root: string,
 ): Promise<CommandResult> {

@@ -23,6 +23,7 @@ import { CHECKPOINT_SCHEMA_VERSION, IMMUTABLE_EVIDENCE_SCHEMA_VERSION } from "./
 import { recordRequiredCommitTarget } from "./board-write-recorder.js";
 import { publishEvidenceRevision, readEvidenceSource, verifyStoredRevision, type EvidenceIoHooks } from "./checkpoint-evidence-files.js";
 import {
+  CHECKPOINT_GUIDANCE_MAX_BYTES,
   MAX_CHECKPOINT_COUNTER,
   OwnerCheckpointSchema,
   checkpointApproved,
@@ -59,6 +60,74 @@ export interface CheckpointContentInput {
   readonly question?: string;
   readonly criteria?: string;
   readonly evidenceRefs: readonly string[];
+  /**
+   * ISS-1436 guidance. On create and attach, a string sets the field and
+   * anything else leaves it absent. On change, an omitted field keeps its
+   * value, null clears it and a string replaces it.
+   */
+  readonly recommendation?: string | null;
+  readonly defaultOnSilence?: string | null;
+  readonly dueAt?: string | null;
+}
+
+/** ISS-1436: the guidance a checkpoint carries after a create, attach or change. */
+interface CheckpointGuidance {
+  readonly recommendation?: string;
+  readonly defaultOnSilence?: string;
+  readonly dueAt?: string;
+}
+
+const GIVEN_DUE_AT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-](\d{2}):(\d{2}))$/;
+
+/**
+ * ISS-1436: a due date names its offset (`Z` or `+hh:mm`), so "due" never
+ * depends on the reader's time zone; it is stored as a UTC instant and must
+ * still be ahead of the tool clock. A date-only or offset-less value is refused.
+ */
+export function normalizeDueAt(value: string, now: Date): string {
+  const m = GIVEN_DUE_AT.exec(value);
+  const bad = (why: string): never => {
+    throw new CliValidationError("invalid_input", `dueAt "${value}" ${why}; give an ISO 8601 date-time with an explicit offset, such as 2026-12-31T17:00:00Z or 2026-12-31T09:00:00-08:00`);
+  };
+  if (!m) return bad("is not a date-time with an explicit offset");
+  const [year, month, day, hour, minute, second] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? "0"].map(Number);
+  const daysInMonth = new Date(Date.UTC(year!, month!, 0)).getUTCDate();
+  const offsetOk = m[7] === "Z" || (Number(m[8]) <= 23 && Number(m[9]) <= 59);
+  if (month! < 1 || month! > 12 || day! < 1 || day! > daysInMonth || hour! > 23 || minute! > 59 || second! > 59 || !offsetOk) {
+    return bad("is not a valid date-time");
+  }
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return bad("is not a valid date-time");
+  const stored = new Date(ms).toISOString();
+  if (ms <= now.getTime()) {
+    throw new CliValidationError("invalid_input", `dueAt ${stored} is already past (tool clock ${now.toISOString()}); a due date must be ahead.`);
+  }
+  return stored;
+}
+
+function guidanceText(name: string, text: string): string {
+  if (text.length === 0 || Buffer.byteLength(text, "utf8") > CHECKPOINT_GUIDANCE_MAX_BYTES) {
+    throw new CliValidationError("invalid_input", `Checkpoint ${name} must hold 1 to ${CHECKPOINT_GUIDANCE_MAX_BYTES} bytes.`);
+  }
+  return text;
+}
+
+/** The guidance after this write: `prior` is what a change starts from (undefined on create and attach). */
+function guidanceOf(input: CheckpointContentInput, prior: CheckpointGuidance | undefined, now: Date): CheckpointGuidance {
+  const pick = <K extends keyof CheckpointGuidance>(key: K, parse: (v: string) => string): CheckpointGuidance[K] => {
+    const given = input[key];
+    if (given === undefined) return prior?.[key];
+    if (given === null) return undefined;
+    return parse(given);
+  };
+  const recommendation = pick("recommendation", (v) => guidanceText("recommendation", v));
+  const defaultOnSilence = pick("defaultOnSilence", (v) => guidanceText("defaultOnSilence", v));
+  const dueAt = pick("dueAt", (v) => normalizeDueAt(v, now));
+  return {
+    ...(recommendation !== undefined && { recommendation }),
+    ...(defaultOnSilence !== undefined && { defaultOnSilence }),
+    ...(dueAt !== undefined && { dueAt }),
+  };
 }
 
 /** What the caller last saw; every handler but create and attach compares it under the lock. */
@@ -88,6 +157,8 @@ function assertWellFormed(content: CheckpointContentInput): void {
   const fields: [string, string | undefined][] = [
     ["question", content.question],
     ["criteria", content.criteria],
+    ["recommendation", content.recommendation ?? undefined],
+    ["defaultOnSilence", content.defaultOnSilence ?? undefined],
     ...content.evidenceRefs.map((r, i): [string, string] => [`evidenceRefs[${i}]`, r]),
   ];
   for (const [name, text] of fields) {
@@ -101,11 +172,14 @@ function assertWellFormed(content: CheckpointContentInput): void {
   }
 }
 
-function contentOf(input: CheckpointContentInput): Pick<OwnerCheckpoint, "kind" | "question" | "criteria" | "evidenceRefs"> {
+type CheckpointContentFields = Pick<OwnerCheckpoint, "kind" | "question" | "criteria" | "recommendation" | "defaultOnSilence" | "dueAt" | "evidenceRefs">;
+
+function contentOf(input: CheckpointContentInput, guidance: CheckpointGuidance): CheckpointContentFields {
   return {
     kind: input.kind,
     ...(input.question !== undefined && { question: input.question }),
     ...(input.criteria !== undefined && { criteria: input.criteria }),
+    ...guidance,
     evidenceRefs: [...input.evidenceRefs],
   };
 }
@@ -143,6 +217,9 @@ function historyEntry(
     kind: cp.kind,
     ...(cp.question !== undefined && { question: cp.question }),
     ...(cp.criteria !== undefined && { criteria: cp.criteria }),
+    ...(cp.recommendation !== undefined && { recommendation: cp.recommendation }),
+    ...(cp.defaultOnSilence !== undefined && { defaultOnSilence: cp.defaultOnSilence }),
+    ...(cp.dueAt !== undefined && { dueAt: cp.dueAt }),
     evidenceRefs: [...cp.evidenceRefs],
     ...(resolution !== undefined && { resolution }),
     ...(extra?.reason !== undefined && { reason: extra.reason }),
@@ -157,7 +234,7 @@ function without(cp: OwnerCheckpoint, keys: readonly string[]): Record<string, u
 
 function freshRecord(owner: string, input: CheckpointContentInput, by: string, at: string): OwnerCheckpoint {
   assertWellFormed(input);
-  const content = contentOf(input);
+  const content = contentOf(input, guidanceOf(input, undefined, new Date()));
   const base = { ...content, owner, lifecycle: "active" as const, revision: 1, generation: 1, digest: checkpointDigest(content), history: [] as CheckpointHistoryEntry[] };
   const record = validated(base);
   return validated({ ...record, history: [historyEntry(record, "created", by, at)] });
@@ -520,14 +597,14 @@ export async function changeCheckpoint(root: string, id: string, expected: Expec
  */
 async function writeChanged(ticket: Ticket, cp: OwnerCheckpoint, content: CheckpointContentInput, by: string, state: ProjectState, root: string): Promise<Ticket> {
   assertWellFormed(content);
-  const next = contentOf(content);
+  const next = contentOf(content, guidanceOf(content, cp, new Date()));
   const digest = checkpointDigest(next);
   if (digest === cp.digest && checkpointDigest(cp) === cp.digest) {
     throw new CliValidationError("invalid_input", `${displayIdOf(ticket)}: the content is unchanged`);
   }
   const at = new Date().toISOString();
   const after = {
-    ...without(cp, ["resolution", "question", "criteria"]),
+    ...without(cp, ["resolution", "question", "criteria", "recommendation", "defaultOnSilence", "dueAt"]),
     ...next,
     revision: nextCounter(cp.revision, "revision"),
     generation: nextCounter(cp.generation, "generation"),

@@ -302,6 +302,25 @@ describe("head ledger snapshot (T-576 S rows)", () => {
     expect(exitedAtCleanup.every(Boolean)).toBe(true);
     expect(allRemoved()).toBe(true);
   });
+
+  it("M1: a throwing cleanup callback still removes the directory", async () => {
+    const b = await makeBoard();
+    closeSnapshotSeams.beforeCleanup = () => { throw new Error("cleanup callback failed"); };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow("cleanup callback failed");
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("M2: a throwing spawn callback rejects only after git has exited, and the directory is removed", async () => {
+    const b = await makeBoard();
+    const procs: ChildProcess[] = [];
+    closeSnapshotSeams.onSpawn = (proc) => { procs.push(proc); throw new Error("spawn callback failed"); };
+    let exitedAtCleanup: boolean[] = [];
+    closeSnapshotSeams.beforeCleanup = () => { exitedAtCleanup = procs.map((p) => p.exitCode !== null || p.signalCode !== null); };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow("spawn callback failed");
+    expect(exitedAtCleanup.length).toBe(1);
+    expect(exitedAtCleanup.every(Boolean)).toBe(true);
+    expect(allRemoved()).toBe(true);
+  });
 });
 
 describe("live board against head (T-576 I rows, unit level)", () => {

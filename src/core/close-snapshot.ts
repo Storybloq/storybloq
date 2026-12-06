@@ -111,11 +111,9 @@ interface Child {
  */
 function startGit(src: HeadLedgerSource, args: readonly string[], stdin?: Buffer): Child {
   const child = spawn("git", ["--literal-pathspecs", ...args], { cwd: src.repoTop, env: src.env, stdio: ["pipe", "pipe", "pipe"] });
-  closeSnapshotSeams.onSpawn(child);
   let err = "";
   child.stderr.on("data", (b: Buffer) => { if (err.length < 4096) err += b.toString("utf-8"); });
   child.stdin.on("error", () => {});
-  child.stdin.end(stdin ?? Buffer.alloc(0));
   let spawnError: Error | null = null;
   const closed = new Promise<number | null>((resolveClosed) => {
     child.on("close", (code) => resolveClosed(code));
@@ -130,8 +128,19 @@ function startGit(src: HeadLedgerSource, args: readonly string[], stdin?: Buffer
     timedOut = true;
     child.kill("SIGKILL");
   }, src.timeoutMs);
+  // The callback runs only once every lifecycle handler is installed. If it
+  // throws, git is killed and the outcome is that error, after closure.
+  let seamError: unknown = null;
+  try {
+    closeSnapshotSeams.onSpawn(child);
+  } catch (e) {
+    seamError = e;
+    child.kill("SIGKILL");
+  }
+  child.stdin.end(seamError === null ? (stdin ?? Buffer.alloc(0)) : Buffer.alloc(0));
   const done = closed.then((code) => {
     clearTimeout(timer);
+    if (seamError !== null) throw seamError;
     if (timedOut) throw new CloseSnapshotRefusal(`git ${args[0]} timed out after ${src.timeoutMs} ms reading the head ledger`);
     if (spawnError !== null && child.pid === undefined) throw new CloseSnapshotRefusal(`git ${args[0]} could not run: ${(spawnError as Error).message}`);
     if (code !== 0) throw new CloseSnapshotRefusal(`git ${args[0]} failed reading the head ledger: ${err.trim() || `exit ${code}`}`);
@@ -353,8 +362,11 @@ export async function withHeadLedger<T>(src: HeadLedgerSource, use: (head: LoadR
     await assertStrictLoad(loaded);
     return await use(loaded);
   } finally {
-    closeSnapshotSeams.beforeCleanup();
-    await rm(dir, { recursive: true, force: true });
+    try {
+      closeSnapshotSeams.beforeCleanup();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 }
 

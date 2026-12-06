@@ -139,8 +139,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "issue search",
-    description: "Possible duplicates",
-    usage: "storybloq issue search (--title <text> | --finding <text>) (--location <path> | --components <c>) [--format <json|md>]",
+    description: "Possible duplicates: --title or --finding, and --location or --components",
+    usage: "storybloq issue search [--title <text>] [--finding <text>] [--location <path>] [--components <c>] [--format <json|md>]",
     flags: ["--title", "--finding", "--location", "--components", "--format"],
   },
   {
@@ -350,7 +350,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "capability list",
-    description: "List the capability inventory with each entry's EFFECTIVE status: the stored flag folded with a freshness check against HEAD. --status filters on the effective status",
+    description: "List the capability inventory with each entry's EFFECTIVE status (stored flag plus a HEAD freshness check). --status filters on the effective status",
     usage: "storybloq capability list [--status <current|review>] [--skip-check] [--digest] [--full] [--format <json|md>]",
     flags: ["--status", "--skip-check", "--digest", "--full", "--format"],
   },
@@ -788,7 +788,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "bus init",
-    description: "Low-level Bus v2 init for this project (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.",
+    description: "Low-level Bus v2 init (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.",
     usage: "storybloq bus init [--format <md|json>]",
     flags: ["--format"],
   },

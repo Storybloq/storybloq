@@ -3900,9 +3900,9 @@ export function formatReference(
   lines.push("");
   lines.push("### JSON output envelope");
   lines.push("");
-  lines.push('`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`. Partial loads add `warnings` and exit 3. `--raw` emits only `data`, keeps error envelopes, drops partial-load warnings; the exit code still signals them. Exceptions: `gc`, `conflicts list/show`, `resolve`, and `team reserve` return `{"ok","data"}`; `team init` and `team setup` return bare objects; `session list/show` have their own text/json shapes; Bus commands use their versioned wire format. These reject `--raw` before execution. `--help` names each command\'s shape. Round-trip description/impact/content via JSON: markdown fences grow through `update --stdin`; updates strip them and warn.');
+  lines.push('`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`. Partial loads add `warnings` and exit 3. `--raw` emits only `data`, keeps error envelopes, drops partial-load warnings; the exit code still signals them. Exceptions: `gc`, `conflicts list/show`, `resolve`, and `team reserve` return `{"ok","data"}`; `team init` and `team setup` return bare objects; `session list/show` have their own text/json shapes; Bus commands use their versioned wire format. These reject `--raw` at argument validation, before execution. `--help` names each command\'s shape. Round-trip description/impact/content via JSON: markdown fences grow through `update --stdin`; updates strip them and warn.');
   lines.push("");
-  lines.push("? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.");
+  lines.push("Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.");
   lines.push("");
   for (const cmd of commands) {
     // A usage with alternatives ("storybloq x <a> | storybloq x --b") renders each form with its own flags.
@@ -3922,7 +3922,7 @@ export function formatReference(
 
   lines.push("## MCP Tools");
   lines.push("");
-  lines.push("Base tools below register in full mode (.story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.");
+  lines.push("The base tools below are registered in full mode (in a .story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.");
   lines.push("");
   lines.push("? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.");
   lines.push("");
@@ -3948,11 +3948,11 @@ export function formatReference(
   lines.push("");
   lines.push("## Review verdict artifacts");
   lines.push("");
-  lines.push("Review JSON: `.story/sessions/<sessionId>/telemetry/reviews/<target>-<stage>-r<round>.json`. Generations after the first append `-g<generation>` before `.json`, keeping the `*-code-r*.json` glob; the payload carries it too. Redirects and plan-review rejects restart round numbering; old artifacts may mix pre-generation rounds whose colliding files were silently dropped.");
+  lines.push("Review JSON: `.story/sessions/<sessionId>/telemetry/reviews/<target>-<stage>-r<round>.json`. Generations after the first append `-g<generation>` before `.json`, keeping the `*-code-r*.json` glob; the payload carries it too. Redirects and plan-review rejects restart round numbering; old artifacts may mix pre-generation rounds with silently dropped collisions.");
   lines.push("");
   lines.push("### Joining a round to what produced it");
   lines.push("");
-  lines.push("`backendRunIdKind` scopes `backendRunId`; derive join quality from the ids, never store a possibly contradictory summary:");
+  lines.push("`backendRunIdKind` defines the scope of `backendRunId`; derive join quality from the ids, never a stored summary:");
   lines.push("");
   lines.push("| Kind | Scope | Exact join requires |");
   lines.push("|---|---|---|");
@@ -3982,7 +3982,7 @@ export function formatReference(
   lines.push("/story design android  # Against Material Design");
   lines.push("```");
   lines.push("");
-  lines.push("Creates issues when storybloq MCP tools or CLI are available, skipping existing design issues so reruns add no duplicates; with neither, outputs a markdown checklist.");
+  lines.push("Creates issues when storybloq MCP tools or CLI are available, skipping existing design issues so reruns add no duplicates; otherwise outputs a markdown checklist.");
   lines.push("");
   lines.push("## /story orchestrate");
   lines.push("");
@@ -4020,7 +4020,7 @@ export function formatReference(
   lines.push("1. `npm install -g @storybloq/storybloq@latest` - install CLI");
   lines.push("2. `storybloq setup --client all` - install Storybloq skill, MCP, and hooks for Claude Code and Codex");
   lines.push("3. `storybloq init --name my-project` - initialize .story/ in your project");
-  lines.push("4. `storybloq update` - later: install the newest version and re-run setup in one step, then restart the client");
+  lines.push("4. `storybloq update` - later: install the newest version and re-run setup, then restart the client");
   lines.push("");
   lines.push("## Troubleshooting");
   lines.push("");

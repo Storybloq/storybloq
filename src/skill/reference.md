@@ -4,9 +4,9 @@
 
 ### JSON output envelope
 
-`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`. Partial loads add `warnings` and exit 3. `--raw` emits only `data`, keeps error envelopes, drops partial-load warnings; the exit code still signals them. Exceptions: `gc`, `conflicts list/show`, `resolve`, and `team reserve` return `{"ok","data"}`; `team init` and `team setup` return bare objects; `session list/show` have their own text/json shapes; Bus commands use their versioned wire format. These reject `--raw` before execution. `--help` names each command's shape. Round-trip description/impact/content via JSON: markdown fences grow through `update --stdin`; updates strip them and warn.
+`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`. Partial loads add `warnings` and exit 3. `--raw` emits only `data`, keeps error envelopes, drops partial-load warnings; the exit code still signals them. Exceptions: `gc`, `conflicts list/show`, `resolve`, and `team reserve` return `{"ok","data"}`; `team init` and `team setup` return bare objects; `session list/show` have their own text/json shapes; Bus commands use their versioned wire format. These reject `--raw` at argument validation, before execution. `--help` names each command's shape. Round-trip description/impact/content via JSON: markdown fences grow through `update --stdin`; updates strip them and warn.
 
-? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.
+Positionals follow the command; ? marks optional flags. `<command> --help` gives value types and choices; `storybloq reference --format json` gives full usage strings.
 
 - **init** (--name?, --force?, --type?, --language?, --node?, --format?) - Initialize a new .story/ project
 - **status** (--format?, --client-task-id?, --compact?) - Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to enabled, daemonState, deliveryMode, pendingMessages, unacknowledgedCritical, nextActions.
@@ -29,7 +29,7 @@
 - **checkpoint resolve-conflict <id>** (--use?, --field?, --value?, --actor?, --format?, --commit?) - Settle a checkpoint merge conflict; a selected approval returns to pending (CLI-only)
 - **checkpoint list** (--state?, --format?) - Owner checkpoints with the state a change must name (CLI-only)
 - **issue list** (--status?, --severity?, --component?, --phase?, --disposition?, --actionable?, --non-actionable?, --resolution-kind?, --priority?, --waiting-on?, --format?) - List issues with optional filters
-- **issue search (--title <text> |** (--title, --finding, --location, --components, --format?) - Possible duplicates
+- **issue search** (--title?, --finding?, --location?, --components?, --format?) - Possible duplicates: --title or --finding, and --location or --components
 - **issue get <id>** (--format?) - Get issue details by ID
 - **issue create** (--title, --severity, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --format?, --commit?) - Create a new issue
 - **issue update <id>** (--status?, --title?, --severity?, --impact?, --stdin?, --resolution?, --order?, --phase?, --keep-absent?, --clear-cites-rulings?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --resolution-kind?, --duplicate-of?, --disposition?, --reason?, --ref?, --clear-disposition?, --priority?, --waiting-on?, --format?, --commit?) - Update an issue
@@ -64,7 +64,7 @@
 - **lesson update <id>** (--title?, --content?, --context?, --clear-tags?, --status?, --stdin?, --tags?, --format?, --commit?) - Update a lesson
 - **lesson reinforce <id>** (--format?, --commit?) - Reinforce a lesson: increment count and update lastValidated
 - **lesson delete <id>** (--hard?, --format?, --commit?) - Delete a lesson
-- **capability list** (--status?, --skip-check?, --digest?, --full?, --format?) - List the capability inventory with each entry's EFFECTIVE status: the stored flag folded with a freshness check against HEAD. --status filters on the effective status
+- **capability list** (--status?, --skip-check?, --digest?, --full?, --format?) - List the capability inventory with each entry's EFFECTIVE status (stored flag plus a HEAD freshness check). --status filters on the effective status
 - **capability get <id>** (--skip-check?, --format?) - Show one capability: contract, entry points, surfaces, the rulings and items behind it, and its findings
 - **capability match** (--path?, --title?, --phase?, --format?) - Find capabilities a task may already be covered by, from its paths, title or phase. Bounded to the inventory and says so: no match never means no implementation exists
 - **capability add** (--id, --name, --summary, --entry, --contract, --example?, --cli?, --mcp-tool?, --app?, --surface-file?, --ruling?, --item?, --term?, --status?, --skip-check?, --format?, --commit?) - Add a capability. Stamps the checkpoint at HEAD, recording that the entry points were read
@@ -137,7 +137,7 @@
 - **repair** (--dry-run?, --canonicalize-refs?) - Fix stale references in .story/ data
 - **migrate** (--dry-run?, --format?) - Migrate config schema to the latest version
 - **dispatch [ids..]** (--format?, --recommend?, --all?, --count?, --yes?, --dry-run?) - Dispatch work to Agent View background sessions
-- **bus init** (--format?) - Low-level Bus v2 init for this project (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.
+- **bus init** (--format?) - Low-level Bus v2 init (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.
 - **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded on-boundary hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive overrides unread noncritical v1 delivery, v1->v2 upgrade only.
 - **bus auto-attach <state>** (--client?, --task-id?, --surface?, --force-archive?, --format?) - Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session then attaches at SessionStart, taking a proven-dead peer's slot and mail. `off` clears it, keeping runtime and endpoints.
 - **bus join [legacy-role]** (--client?, --task-id?, --surface?, --replace?, --format?) - Deprecated: roles are now per-message, so the legacy role argument is ignored. Use `storybloq bus setup`.
@@ -205,7 +205,7 @@
 
 ## MCP Tools
 
-Base tools below register in full mode (.story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.
+The base tools below are registered in full mode (in a .story/ project). The storybloq_bus_* tools are always registered there; with the Bus disabled or uninitialized they return setup guidance (`storybloq bus setup`), no MCP restart needed. Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.
 
 ? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.
 
@@ -321,11 +321,11 @@ Destructive, admin, and git-integration workflows (delete, reconcile, conflicts,
 
 ## Review verdict artifacts
 
-Review JSON: `.story/sessions/<sessionId>/telemetry/reviews/<target>-<stage>-r<round>.json`. Generations after the first append `-g<generation>` before `.json`, keeping the `*-code-r*.json` glob; the payload carries it too. Redirects and plan-review rejects restart round numbering; old artifacts may mix pre-generation rounds whose colliding files were silently dropped.
+Review JSON: `.story/sessions/<sessionId>/telemetry/reviews/<target>-<stage>-r<round>.json`. Generations after the first append `-g<generation>` before `.json`, keeping the `*-code-r*.json` glob; the payload carries it too. Redirects and plan-review rejects restart round numbering; old artifacts may mix pre-generation rounds with silently dropped collisions.
 
 ### Joining a round to what produced it
 
-`backendRunIdKind` scopes `backendRunId`; derive join quality from the ids, never store a possibly contradictory summary:
+`backendRunIdKind` defines the scope of `backendRunId`; derive join quality from the ids, never a stored summary:
 
 | Kind | Scope | Exact join requires |
 |---|---|---|
@@ -355,7 +355,7 @@ Evaluate frontend code against platform-specific design best practices.
 /story design android  # Against Material Design
 ```
 
-Creates issues when storybloq MCP tools or CLI are available, skipping existing design issues so reruns add no duplicates; with neither, outputs a markdown checklist.
+Creates issues when storybloq MCP tools or CLI are available, skipping existing design issues so reruns add no duplicates; otherwise outputs a markdown checklist.
 
 ## /story orchestrate
 
@@ -393,7 +393,7 @@ Coordinate an owner-paired manager and worker with a proved return route and per
 1. `npm install -g @storybloq/storybloq@latest` - install CLI
 2. `storybloq setup --client all` - install Storybloq skill, MCP, and hooks for Claude Code and Codex
 3. `storybloq init --name my-project` - initialize .story/ in your project
-4. `storybloq update` - later: install the newest version and re-run setup in one step, then restart the client
+4. `storybloq update` - later: install the newest version and re-run setup, then restart the client
 
 ## Troubleshooting
 

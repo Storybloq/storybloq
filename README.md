@@ -267,9 +267,9 @@ A ticket or issue file that fails to load (invalid JSON, a schema failure, or an
 - **Status.** JSON (full and `--compact`) adds `excluded: {tickets, issues}` only when either count is above zero; Markdown adds one line per kind.
 - **Writes.** A write on such a board still refuses with `project_corrupt`; its message is `Strict mode: <file>: <reason>; run storybloq validate`.
 
-#### Status aliases
+#### Input aliases
 
-`in_progress`, `in-progress` and `in progress`, in any case, are read as `inprogress` by ticket and issue `update --status` and `list --status`. The CLI says so: JSON adds a top-level `notes` list and Markdown a `Note:` line. Over MCP the same four tools normalise silently and the advertised values stay `open`, `inprogress` and `complete` or `resolved`. Any other value is refused as before.
+Ticket and issue writes and list filters, on the CLI and over MCP, read common words as the stored value: `wip` and `in_progress`, `in-progress` or `in progress` as `inprogress`; `todo` and `new` as `open`; `done` and `closed` as `complete` on a ticket and `resolved` on an issue (and `resolved` as `complete` on a ticket, `complete` as `resolved` on an issue); severity `blocker` and `blocking` as `critical`. Case and surrounding spaces do not matter. An issue's `description` is read as its `impact` and a ticket's `impact` as its `description`; sending both is refused. Each alias read is reported: JSON gains a top-level `notes` list, Markdown a `Note:` line (over MCP, a reply that is JSON but not an object gets its notes as a separate text item). Stored values and the values tools advertise stay canonical. Any other value is refused as `Unknown <entity> <field> "<value>": must be one of ...`, the same text notes and lessons use; they take no aliases.
 
 #### Appending a finding to an issue
 

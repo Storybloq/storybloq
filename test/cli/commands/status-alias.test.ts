@@ -1,7 +1,7 @@
 /**
- * ISS-1430 commit 5: status aliases. Through the real MCP SDK the aliases
- * write and filter as "inprogress" silently, with the advertised enum
- * unchanged; through the CLI handlers the reply carries a note.
+ * ISS-1430 commit 5: status aliases, as revised by ISS-1482. Through the real
+ * MCP SDK and the CLI handlers alike the aliases write and filter as
+ * "inprogress" with a note, and the advertised enum is unchanged.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

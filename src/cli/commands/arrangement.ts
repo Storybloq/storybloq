@@ -1,4 +1,5 @@
 import { withProjectLock, writeTicketUnlocked, writeIssueUnlocked, loadProject } from "../../core/project-loader.js";
+import { excludedRecordFor, invalidRecordMessage } from "../../core/record-diagnostics.js";
 import { loadArrangementsSafe, writeArrangementUnlocked } from "../../core/arrangement-loader.js";
 import { isArrangementConflicted } from "../../core/arrangement-authority.js";
 import { handleDuetGet } from "./duet.js";
@@ -58,7 +59,7 @@ import type { ProjectState } from "../../core/project-state.js";
  * node project fails to load, item missing/ambiguous on that node) throws,
  * never silently drops the node qualifier.
  */
-async function resolveBoundRef(ref: string, state: ProjectState, pinnedRoot: string): Promise<string> {
+export async function resolveBoundRef(ref: string, state: ProjectState, pinnedRoot: string): Promise<string> {
   const crossNode = CROSS_NODE_REF_CAPTURE_REGEX.exec(ref);
   if (crossNode) {
     const [, nodeName, itemRef] = crossNode as unknown as [string, string, string];
@@ -80,6 +81,11 @@ async function resolveBoundRef(ref: string, state: ProjectState, pinnedRoot: str
     }
     const result = isTicketRef ? nodeState.resolveTicketRef(itemRef) : nodeState.resolveIssueRef(itemRef);
     if (result.kind === "missing") {
+      // ISS-1430: an excluded record on that node is named, not "not found".
+      const { matches } = excludedRecordFor(nodeState, isTicketRef ? "ticket" : "issue", itemRef);
+      if (matches.length > 0) {
+        throw new CliValidationError("invalid_record", `Bound ref "${ref}" on node "${nodeName}": ${invalidRecordMessage(isTicketRef ? "ticket" : "issue", itemRef, matches)}`);
+      }
       throw new CliValidationError("invalid_input", `Bound ref "${ref}" not found on node "${nodeName}"`);
     }
     if (result.kind === "ambiguous") {
@@ -95,6 +101,12 @@ async function resolveBoundRef(ref: string, state: ProjectState, pinnedRoot: str
   }
   const result = isTicketRef ? state.resolveTicketRef(ref) : state.resolveIssueRef(ref);
   if (result.kind === "missing") {
+    // ISS-1430: reached only with a non-strict state (a strict write refuses
+    // an excluded record at load); named the same way as the cross-node branch.
+    const { matches } = excludedRecordFor(state, isTicketRef ? "ticket" : "issue", ref);
+    if (matches.length > 0) {
+      throw new CliValidationError("invalid_record", `Bound ref "${ref}": ${invalidRecordMessage(isTicketRef ? "ticket" : "issue", ref, matches)}`);
+    }
     throw new CliValidationError("invalid_input", `Bound ref "${ref}" not found`);
   }
   if (result.kind === "ambiguous") {

@@ -37,7 +37,7 @@ export function refuseMatchWithFilters(args: Readonly<Record<string, unknown>>):
  * the way the project escapes plain-text Markdown, so a stored value cannot
  * fake extra rows or headings. JSON keeps the original values.
  */
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
   // eslint-disable-next-line no-control-regex
   return escapeMarkdownInline(text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " "));
 }

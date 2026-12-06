@@ -3,7 +3,7 @@
  * advisory in a successful reply. Never a refusal, never written to the record.
  */
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -106,6 +106,21 @@ describe("ISS-1431 issue create advisory", () => {
     const root = await board();
     const out = (await create(root, { location: ["src/core/cache.ts"] }, "md")).output;
     expect(out).toBe(`Created issue ISS-002: ${TITLE}\nPossible duplicates: ISS-001 (${TITLE}). See storybloq issue search.`);
+  });
+
+  it("a candidate title with a newline, heading syntax and a Markdown link stays on one line in Markdown; JSON keeps it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "iss1431-advisory-md-"));
+    dirs.push(root);
+    await initProject(root, { name: "advisory" });
+    const nasty = `${TITLE}\n# Owned\n[click](https://example.invalid)`;
+    // Written directly: create stores only a title's first line, but a hand-edited or merged record can hold more.
+    await writeFile(join(root, ".story", "issues", "ISS-001.json"), JSON.stringify({ id: "ISS-001", title: nasty, status: "open", severity: "medium", components: ["core"], impact: BASE.impact, resolution: null, location: BASE.location, discoveredDate: "2026-11-01", resolvedDate: null, relatedTickets: [] }, null, 2) + "\n");
+    const md = (await create(root, { location: ["src/core/cache.ts"] }, "md")).output;
+    const lines = md.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe(`Possible duplicates: ISS-001 (${TITLE} # Owned [click](https://example.invalid)). See storybloq issue search.`);
+    const json = JSON.parse((await create(root, { location: ["src/core/cache.ts"] })).output);
+    expect(json.possibleDuplicates.find((m: { id: string }) => m.id === "ISS-001").title).toBe(nasty);
   });
 
   it("a consumer reading data.id (the review-lenses filing path) is unaffected by the extra key", async () => {

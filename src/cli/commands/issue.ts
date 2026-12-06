@@ -1,4 +1,5 @@
 import { ledgerStateLine } from "../../core/ledger-state.js";
+import { oneLine } from "./issue-search.js";
 import { todayUtc } from "../../core/ruling-lifecycle.js";
 import { matchIssues, matchQueryUsable, type IssueMatch } from "../../core/issue-match.js";
 import { displayIdOf } from "../../core/resolver.js";
@@ -558,7 +559,7 @@ export async function handleIssueCreate(
     return { output: `Issue ${displayIdOf(createdIssue)} already exists for dedupe key ${args.dedupeKey}.` };
   }
   const advisory = possibleDuplicates.length > 0
-    ? `\nPossible duplicates: ${possibleDuplicates.slice(0, 3).map((m) => `${m.displayId} (${m.title})`).join("; ")}. See storybloq issue search.`
+    ? `\nPossible duplicates: ${possibleDuplicates.slice(0, 3).map((m) => `${oneLine(m.displayId)} (${oneLine(m.title)})`).join("; ")}. See storybloq issue search.`
     : "";
   return { output: `Created issue ${displayIdOf(createdIssue)}: ${createdIssue.title}${advisory}`, ...(warnings && { warnings }) };
 }

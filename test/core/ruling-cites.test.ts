@@ -158,7 +158,7 @@ describe("ruling create --cites: the citation lands on the item", () => {
       (await handleRulingCreate({ ...BASE, cites: ["T-001"] }, "json", dir)).output,
     ).data.id as string;
     const second = JSON.parse(
-      (await handleRulingCreate({ ...BASE, cites: ["T-001"] }, "json", dir)).output,
+      (await handleRulingCreate({ ...BASE, cites: ["T-001"], unrelated: true }, "json", dir)).output,
     ).data.id as string;
 
     expect(first).not.toBe(second);

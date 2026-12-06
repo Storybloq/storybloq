@@ -59,7 +59,7 @@ describe("citationsForReviewTarget", () => {
   it("T-522: carries the item's proposals beside its citations", async () => {
     const { root } = await projectWithCitedRuling();
     const proposed = await handleRulingPropose(
-      { text: "Proposed for T-001.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-21", scopeTags: [], proposedFor: ["T-001"], clientTaskId: CALLER },
+      { text: "Proposed for T-001.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-21", scopeTags: [], proposedFor: ["T-001"], unrelated: true, clientTaskId: CALLER },
       "json",
       root,
     );

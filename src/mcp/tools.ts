@@ -1467,6 +1467,11 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     },
   }, (args) => runMcpReadTool(pinnedRoot, (ctx) => handleRulingList({ scopeTag: args.scopeTag, superseded: args.superseded, status: args.status }, ctx)));
 
+  // T-567: the relation to overlapping binding rulings; at most one.
+  const rulingExtends = z.array(RulingIdSchema).optional().describe("Local rulings this adds to");
+  const rulingUnrelated = z.boolean().optional().describe("true: the overlapping rulings are unrelated");
+  const rulingSupersedes = RulingIdSchema.optional().describe("Local ruling this replaces");
+
   registerWriteTool(server, "storybloq_ruling_create", {
     description:
       "Record a new owner ruling: a verbatim, attributed decision quote. Attribution is a CLAIM asserted by the " +
@@ -1487,6 +1492,9 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       consequences: z.string().optional().describe("Narrative: what follows"),
       reconsiderWhen: z.string().optional().describe("Narrative: when to revisit"),
       asQuestion: z.boolean().optional().describe("false records question-shaped text"),
+      supersedes: rulingSupersedes,
+      extends: rulingExtends,
+      unrelated: rulingUnrelated,
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingCreate(
@@ -1502,6 +1510,9 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         consequences: args.consequences,
         reconsiderWhen: args.reconsiderWhen,
         asQuestion: args.asQuestion,
+        supersedes: args.supersedes,
+        extends: args.extends,
+        unrelated: args.unrelated,
       },
       format,
       root,
@@ -1527,6 +1538,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       consequences: z.string().optional().describe("Narrative: what follows"),
       reconsiderWhen: z.string().optional().describe("Narrative: when to revisit"),
       asQuestion: z.boolean().optional().describe("false records question-shaped text"),
+      extends: rulingExtends,
+      unrelated: rulingUnrelated,
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingSupersede(
@@ -1544,6 +1557,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         consequences: args.consequences,
         reconsiderWhen: args.reconsiderWhen,
         asQuestion: args.asQuestion,
+        extends: args.extends,
+        unrelated: args.unrelated,
       },
       format,
       root,
@@ -1571,6 +1586,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       consequences: z.string().optional().describe("Narrative: what follows"),
       reconsiderWhen: z.string().optional().describe("Narrative: when to revisit"),
       asQuestion: z.boolean().optional().describe("false records question-shaped text"),
+      extends: rulingExtends,
+      unrelated: rulingUnrelated,
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingPropose(
@@ -1587,6 +1604,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         consequences: args.consequences,
         reconsiderWhen: args.reconsiderWhen,
         asQuestion: args.asQuestion,
+        extends: args.extends,
+        unrelated: args.unrelated,
       },
       format,
       root,
@@ -1966,6 +1985,9 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       clientTaskId: z.string().max(128).optional(),
       context: z.string().optional().describe("Ruling context; default: a decision's question"),
       asQuestion: z.boolean().optional(),
+      supersedes: rulingSupersedes,
+      extends: rulingExtends,
+      unrelated: rulingUnrelated,
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) => handleCheckpointResolve(args.id, args, format, root)));
 

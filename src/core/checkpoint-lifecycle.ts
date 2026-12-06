@@ -427,7 +427,7 @@ export async function resolveCheckpoint(root: string, id: string, expected: Expe
     // T-567: read from the checkpoint this lock just loaded and checked at the
     // reviewed revision, so the question is the one the owner answered.
     const ruling = args.ruling ? rulingWithQuestion(args.ruling, cp) : undefined;
-    const prepared = ruling && recordedBy ? await prepareRulingUnlocked(ruling, recordedBy, state.config, root) : undefined;
+    const prepared = ruling && recordedBy ? await prepareRulingUnlocked(ruling, recordedBy, state.config, root, [ticket]) : undefined;
     const at = new Date().toISOString();
     const resolution: CheckpointResolution = {
       response: args.response,

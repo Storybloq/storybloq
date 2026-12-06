@@ -4112,6 +4112,16 @@ const RULING_NARRATIVE_OPTIONS = {
   "as-question": { type: "boolean", describe: "--no-as-question records text that reads as a question" },
 } as const;
 
+/** T-567: the relation to overlapping binding rulings; at most one. */
+const RULING_RELATION_OPTIONS = {
+  unrelated: { type: "boolean", describe: "The overlapping rulings are unrelated" },
+} as const;
+const RULING_EXTENDS_LIST = { extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" } } as const;
+
+function relationArgs(argv: Record<string, unknown>): { extends?: string[]; unrelated?: boolean } {
+  return { extends: argv.extends as string[] | undefined, unrelated: argv.unrelated as boolean | undefined };
+}
+
 function narrativeArgs(argv: Record<string, unknown>): NarrativeArgs {
   return {
     context: argv.context as string | undefined,
@@ -4214,8 +4224,11 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   })
                   .option("date", { type: "string", demandOption: true, describe: "Ruling date (YYYY-MM-DD)" })
                   .option("client-task-id", { type: "string", describe: "Explicit caller identity, if not resolvable from the session" })
-                  .options(RULING_NARRATIVE_OPTIONS),
+                  .option("supersedes", { type: "string", describe: "Local ruling this replaces" })
+                  .options(RULING_NARRATIVE_OPTIONS)
+                  .options(RULING_RELATION_OPTIONS),
                 {
+                  ...RULING_EXTENDS_LIST,
                   "scope-tag": { ...SPLIT_LIST, describe: "Scope tag (repeatable)" },
                   cites: {
                     ...SPLIT_LIST,
@@ -4243,7 +4256,9 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   scopeTags: (argv["scope-tag"] as string[] | undefined) ?? [],
                   cites: argv.cites as string[] | undefined,
                   clientTaskId: argv["client-task-id"] as string | undefined,
+                  supersedes: argv.supersedes as string | undefined,
                   ...narrativeArgs(argv),
+                  ...relationArgs(argv),
                 },
                 format,
                 root,
@@ -4284,10 +4299,11 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   .option("client-task-id", { type: "string", describe: "Explicit caller identity, if not resolvable from the session" })
                   .option("branch", { type: "boolean", default: false, describe: "Knowingly record a second successor for <id> (a branch: no single ruling is current until resolved)" })
                   .options(RULING_NARRATIVE_OPTIONS)
+                  .options(RULING_RELATION_OPTIONS)
                   .conflicts("with", "text")
                   .conflicts("with", "attribution")
                   .conflicts("with", "date"),
-                { "scope-tag": { ...SPLIT_LIST, describe: "Scope tag for a new superseding ruling (repeatable)" } },
+                { ...RULING_EXTENDS_LIST, "scope-tag": { ...SPLIT_LIST, describe: "Scope tag for a new superseding ruling (repeatable)" } },
               ),
             ))(y)),
           async (argv) => {
@@ -4310,6 +4326,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   clientTaskId: argv["client-task-id"] as string | undefined,
                   branch: argv.branch as boolean,
                   ...narrativeArgs(argv),
+                  ...relationArgs(argv),
                 },
                 format,
                 root,
@@ -4347,8 +4364,10 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   .option("date", { type: "string", demandOption: true, describe: "Proposal date (YYYY-MM-DD)" })
                   .option("proposes-to-supersede", { type: "string", describe: "Accepted ruling this proposal would replace once accepted; refused if the target is dangling or not accepted" })
                   .option("client-task-id", { type: "string", describe: "Explicit caller identity, if not resolvable from the session" })
-                  .options(RULING_NARRATIVE_OPTIONS),
+                  .options(RULING_NARRATIVE_OPTIONS)
+                  .options(RULING_RELATION_OPTIONS),
                 {
+                  ...RULING_EXTENDS_LIST,
                   "scope-tag": { ...SPLIT_LIST, describe: "Scope tag (repeatable)" },
                   for: { ...SPLIT_LIST, describe: "Ticket or issue the proposal is for (repeatable). Written on the proposal only; the item gains the citation at accept, never before" },
                 },
@@ -4367,6 +4386,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   proposedFor: argv.for as string[] | undefined,
                   clientTaskId: argv["client-task-id"] as string | undefined,
                   ...narrativeArgs(argv),
+                  ...relationArgs(argv),
                 },
                 format,
                 root,
@@ -7799,8 +7819,10 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
                 .option("ruling", { type: "string", choices: ["owner-direct", "owner-via-manager-with-owner-veto", "manager-delegated"], describe: "Also record the response as an accepted ruling with this attribution, in one transaction" })
                 .option("client-task-id", { type: "string", describe: "Caller identity for the ruling, if not inferable from the environment" })
                 .option("context", { type: "string", describe: "The ruling's context; a decision's question by default" })
-                .option("as-question", { type: "boolean", describe: "--no-as-question records text that reads as a question" }),
-              { "ruling-scope-tag": { ...SPLIT_LIST, describe: "Scope tags for that ruling" } },
+                .option("as-question", { type: "boolean", describe: "--no-as-question records text that reads as a question" })
+                .option("supersedes", { type: "string", describe: "Local ruling the ruling replaces" })
+                .options(RULING_RELATION_OPTIONS),
+              { ...RULING_EXTENDS_LIST, "ruling-scope-tag": { ...SPLIT_LIST, describe: "Scope tags for that ruling" } },
             )))(y)),
           async (argv) => {
             const format = parseOutputFormat(argv.format);
@@ -7814,6 +7836,8 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
               clientTaskId: argv["client-task-id"] as string | undefined,
               context: argv.context as string | undefined,
               asQuestion: argv["as-question"] as boolean | undefined,
+              supersedes: argv.supersedes as string | undefined,
+              ...relationArgs(argv),
             }, format, root));
           },
         )

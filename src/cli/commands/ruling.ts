@@ -11,6 +11,7 @@ import {
 } from "../../core/project-loader.js";
 import {
   loadRulingsSafe,
+  loadUpwardBoard,
   writeRulingUnlocked,
   prepareRulingWrite,
 } from "../../core/ruling-loader.js";
@@ -70,7 +71,20 @@ import { rulingLifecycleReadiness } from "../../core/team-setup.js";
 import type { Config } from "../../models/config.js";
 import type { CommandContext, CommandResult } from "../types.js";
 import type { OutputFormat } from "../../models/types.js";
-import { checkRulingText } from "../../core/ruling-gates.js";
+import {
+  checkGraph,
+  checkRelations,
+  checkRootScan,
+  checkRulingText,
+  overlapCandidates,
+  relationChoice,
+  rootViewOf,
+  storedRelation,
+  type RelationChoice,
+  type RelationInput,
+  type RootView,
+} from "../../core/ruling-gates.js";
+import type { CitationResolutionContext } from "../../core/ruling.js";
 
 function requireCallerIdentity(clientTaskId: string | undefined): OwnerTaskLike {
   const ownerTask = ownerTaskForCurrentClient(clientTaskId ?? null);
@@ -395,11 +409,37 @@ function resolveCitedTargets(state: ProjectState, cites: readonly string[]): Cit
   return [...byRecord.values()];
 }
 
-export interface RulingCreateInput extends NarrativeArgs {
+export interface RulingCreateInput extends NarrativeArgs, RelationInput {
   text: string;
   attribution: string;
   date: string;
   scopeTags: string[];
+}
+
+/**
+ * T-567 plan 5b: what the overlap gate reads, fresh, under the caller's lock.
+ * The root board comes from the recorded pointer only; no other board is read.
+ */
+function gateContext(root: string): { local: CitationResolutionContext; root: RootView; opDate: string } {
+  const opDate = todayUtc();
+  const scan = loadRulingsSafe(root);
+  return {
+    local: buildCitationResolutionContext(scan.rulings, scan.unavailableIds, scan.scanCompleteness, scan.hasUnrecoverableEntries, opDate),
+    root: rootViewOf(loadUpwardBoard(root)),
+    opDate,
+  };
+}
+
+/** The ruling ids the new ruling's LOCAL items cite. A root item is never read. */
+function citedBy(items: ReadonlyArray<{ readonly citesRulings?: readonly string[] }>): Set<string> {
+  return new Set(items.flatMap((item) => item.citesRulings ?? []));
+}
+
+/** The relation fields a new record stores for the chosen relation. */
+function relationFields(choice: RelationChoice, seen: readonly string[]): { extends?: string[]; unrelatedTo?: string[] } {
+  if (choice.kind === "extends") return { extends: [...choice.ids] };
+  if (choice.kind === "unrelated") return { unrelatedTo: [...seen] };
+  return {};
 }
 
 /** Refuses an attribution outside RULING_ATTRIBUTIONS and returns the caller identity; runs before any lock. */
@@ -413,12 +453,27 @@ export function rulingCreatePreflight(attribution: string, clientTaskId: string 
   return requireCallerIdentity(clientTaskId);
 }
 
-/** The accepted ruling a create records, minted and validated, not written. Caller holds the lock. */
-function buildAcceptedRuling(input: RulingCreateInput, recordedBy: OwnerTaskLike, config: Config, root: string): Ruling {
+/**
+ * The accepted ruling a create records, minted and validated, not written.
+ * Caller holds the lock. T-567: text, then relations and overlap, then the
+ * graph, all on fresh state and all before any write. `items` is called
+ * after the text check, so an answer-shape refusal comes first.
+ */
+function buildAcceptedRuling(
+  input: RulingCreateInput,
+  recordedBy: OwnerTaskLike,
+  config: Config,
+  root: string,
+  items: () => ReadonlyArray<{ readonly citesRulings?: readonly string[] }>,
+): Ruling {
   const newId = generateCanonicalId("r");
   assertRulingWritesEnabled(config, root, newId);
-  // T-567: the answer-shape gate, before anything else is checked or written.
   checkRulingText(input);
+  const choice = relationChoice(input);
+  const gate = gateContext(root);
+  const seen = checkRelations(choice, { tags: input.scopeTags, cited: citedBy(items()), excludeId: newId }, gate.local, gate.root, gate.opDate);
+  checkGraph(choice, newId, gate.local, gate.root);
+  const edge = choice.kind === "supersedes" ? choice.id : null;
   const narrative = narrativeFrom(input);
   const payload = {
     id: newId,
@@ -427,8 +482,9 @@ function buildAcceptedRuling(input: RulingCreateInput, recordedBy: OwnerTaskLike
     recordedBy,
     date: input.date,
     scopeTags: input.scopeTags,
-    supersedes: null,
-    proposesToSupersede: null,
+    supersedes: edge,
+    proposesToSupersede: edge,
+    ...relationFields(choice, seen.map((c) => c.id)),
     ...(narrative && { narrative }),
   };
   // T-522: `create` records an ACCEPTED ruling, so it carries the same
@@ -452,8 +508,9 @@ export async function prepareRulingUnlocked(
   recordedBy: OwnerTaskLike,
   config: Config,
   root: string,
+  items: ReadonlyArray<{ readonly citesRulings?: readonly string[] }> = [],
 ): Promise<{ ruling: Ruling; op: { op: "write"; target: string; content: string } }> {
-  const ruling = buildAcceptedRuling(input, recordedBy, config, root);
+  const ruling = buildAcceptedRuling(input, recordedBy, config, root, () => items);
   const prepared = await prepareRulingWrite(ruling, root);
   if (await pathExists(prepared.target)) {
     throw new CliValidationError("conflict", `Ruling ${ruling.id} already exists; refusing to overwrite it`);
@@ -481,15 +538,17 @@ export async function handleRulingCreate(
   // every cited create would fail five seconds in. Same verdict either way,
   // different symptom, and the symptom is what a future debugger will see.
   await withProjectLock(root, { strict: true }, async (loadResult) => {
-    const ruling = buildAcceptedRuling(args, recordedBy, loadResult.state.config, root);
+    let targets: CitedTarget[] = [];
+    const ruling = buildAcceptedRuling(args, recordedBy, loadResult.state.config, root, () => {
+      targets = resolveCitedTargets(loadResult.state, cites);
+      return targets.map((t) => t.item);
+    });
 
     if (cites.length === 0) {
       await writeRulingUnlocked(ruling, root, { createOnly: true });
       created = ruling;
       return;
     }
-
-    const targets = resolveCitedTargets(loadResult.state, cites);
 
     // SET-UNION, never replacement. `resolveCitesRulingsInput`'s
     // full-replacement convention is right for an explicit `--cites-ruling`
@@ -624,6 +683,8 @@ export async function handleRulingSupersede(
     scopeTags?: string[];
     clientTaskId?: string;
     branch?: boolean;
+    extends?: string[];
+    unrelated?: boolean;
   } & NarrativeArgs,
   format: OutputFormat,
   root: string,
@@ -637,6 +698,12 @@ export async function handleRulingSupersede(
       "invalid_input",
       "withId is mutually exclusive with text/attribution/date/scopeTags: link an existing ruling with withId, or create a new one with the other fields, never both",
     );
+  }
+  // T-567: a new superseding ruling's relation is supersedes; naming another
+  // one too is ambiguous, refused before anything is read.
+  if (args.withId === undefined) relationChoice({ supersedes: oldId, extends: args.extends, unrelated: args.unrelated });
+  else if (args.extends !== undefined || args.unrelated !== undefined) {
+    throw new CliValidationError("invalid_input", "extends and unrelated apply to a new superseding ruling, not to withId");
   }
 
   let result: { ruling: Ruling; noop: boolean } | undefined;
@@ -668,7 +735,7 @@ export async function handleRulingSupersede(
       if (existing.supersedes !== null) {
         throw new CliValidationError(
           "conflict",
-          `Ruling ${args.withId} already supersedes ${existing.supersedes}; refusing to repoint an existing chain link`,
+          `ruling_successor_already_linked: Ruling ${args.withId} already supersedes ${existing.supersedes}; refusing to repoint an existing chain link`,
         );
       }
       // T-522: a proposal never gets an edge through this path; `accept` is
@@ -770,6 +837,8 @@ export async function handleRulingPropose(
     proposesToSupersede?: string;
     proposedFor?: string[];
     clientTaskId?: string;
+    extends?: string[];
+    unrelated?: boolean;
   } & NarrativeArgs,
   format: OutputFormat,
   root: string,
@@ -785,10 +854,21 @@ export async function handleRulingPropose(
   await withProjectLock(root, { strict: true }, async (loadResult) => {
     const newId = generateCanonicalId("r");
     assertRulingWritesEnabled(loadResult.state.config, root, newId);
-    // T-567: the answer-shape gate runs first, before any other check.
+    // T-567: text, then relations and overlap, then the target checks.
     checkRulingText(args);
-    const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries } = loadRulingsSafe(root);
     const target = args.proposesToSupersede ?? null;
+    const choice = relationChoice({ supersedes: target, extends: args.extends, unrelated: args.unrelated });
+    const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries } = loadRulingsSafe(root);
+    // Trimmed before dedupe and persist: resolveCitedTargets trims when it
+    // resolves, and `accept` re-resolves what was PERSISTED.
+    const proposedFor = [...new Set((args.proposedFor ?? []).map((ref) => ref.trim()).filter((ref) => ref.length > 0))];
+    const items = proposedFor.length > 0 ? resolveCitedTargets(loadResult.state, proposedFor).map((t) => t.item) : [];
+    const gate = gateContext(root);
+    const seen = checkRelations(choice, { tags: args.scopeTags, cited: citedBy(items), excludeId: newId }, gate.local, gate.root, gate.opDate);
+    if (choice.kind === "extends") checkGraph(choice, newId, gate.local, gate.root);
+    if (target !== null && !rulings.some((r) => r.id === target) && gate.root.kind === "board" && gate.root.ctx.rulingsById.has(target)) {
+      throw new CliValidationError("invalid_input", `ruling_supersedes_invalid: ${target} lives on the root board; supersedes is local-only`);
+    }
     if (target !== null) {
       if (scanCompleteness !== "complete" || unavailableIds.size > 0 || hasUnrecoverableEntries) {
         throw new CliValidationError(
@@ -806,10 +886,6 @@ export async function handleRulingPropose(
         );
       }
     }
-    // Trimmed before dedupe and persist: resolveCitedTargets trims when it
-    // resolves, and `accept` re-resolves what was PERSISTED.
-    const proposedFor = [...new Set((args.proposedFor ?? []).map((ref) => ref.trim()).filter((ref) => ref.length > 0))];
-    if (proposedFor.length > 0) resolveCitedTargets(loadResult.state, proposedFor);
     const narrative = narrativeFrom(args);
     const ruling = validateOrThrow({
       id: newId,
@@ -822,6 +898,8 @@ export async function handleRulingPropose(
       status: "proposed",
       proposesToSupersede: target,
       proposedFor,
+      ...relationFields(choice, seen.map((c) => c.id)),
+      reviewedCandidates: seen.map((c) => c.id),
       ...(narrative && { narrative }),
     });
     await writeRulingUnlocked(ruling, root, { createOnly: true });
@@ -905,6 +983,32 @@ export async function handleRulingAccept(
         refusal.code === "revision_mismatch" ? "conflict" : "invalid_input",
         `Cannot accept ${id}: ${refusal.detail}`,
       );
+    }
+    // T-567 plan 5d: the relation is read back from the record, never asked
+    // for again, and no text check runs. Extends targets must still be
+    // accepted; a gated proposal must see no new overlap.
+    const choice = storedRelation(existing);
+    const upward = rootViewOf(loadUpwardBoard(root));
+    // supersedes was checked above, with --branch; only extends is left.
+    if (choice.kind === "extends") checkGraph(choice, id, ctx, upward);
+    if (existing.reviewedCandidates !== undefined) {
+      checkRootScan(choice, upward);
+      const items = resolveCitedTargets(state, existing.proposedFor ?? []).map((t) => t.item);
+      const known = new Set([
+        ...existing.reviewedCandidates,
+        ...(existing.proposesToSupersede ? [existing.proposesToSupersede] : []),
+        ...(existing.extends ?? []),
+        ...(existing.unrelatedTo ?? []),
+      ]);
+      const fresh = overlapCandidates({ tags: existing.scopeTags, cited: citedBy(items), excludeId: id }, ctx, upward, ctx.opDate ?? todayUtc())
+        .filter((c) => !known.has(c.id))
+        .map((c) => c.id);
+      if (fresh.length > 0) {
+        throw new CliValidationError(
+          "conflict",
+          `ruling_overlap_changed: ${fresh.join(", ")} now overlap${fresh.length === 1 ? "s" : ""} ${id}; withdraw ${id} and propose again, choosing supersedes, extends or unrelated for ${fresh.join(", ")}`,
+        );
+      }
     }
 
     const accepted = validateOrThrow({

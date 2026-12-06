@@ -133,12 +133,15 @@ export async function handleCheckpointResolve(
     rulingAttribution?: string; rulingScopeTags?: readonly string[]; clientTaskId?: string;
     /** T-567: the ruling's context (default: a decision checkpoint's question) and the question-shape opt-out. */
     context?: string; asQuestion?: boolean;
+    /** T-567: the ruling's relation to overlapping binding rulings. */
+    supersedes?: string; extends?: string[]; unrelated?: boolean;
   },
   format: OutputFormat,
   root: string,
 ): Promise<CommandResult> {
-  if (input.rulingAttribution === undefined && (input.context !== undefined || input.asQuestion !== undefined)) {
-    throw new CliValidationError("invalid_input", "context and asQuestion apply only to a ruling; pass rulingAttribution too");
+  const rulingOnly = [input.context, input.asQuestion, input.supersedes, input.extends, input.unrelated];
+  if (input.rulingAttribution === undefined && rulingOnly.some((v) => v !== undefined)) {
+    throw new CliValidationError("invalid_input", "context, asQuestion, supersedes, extends and unrelated apply only to a ruling; pass rulingAttribution too");
   }
   const { ticket, rulingId } = await resolveCheckpoint(root, id, expectedCheckpoint(input), {
     response: input.response,
@@ -153,6 +156,9 @@ export async function handleCheckpointResolve(
             scopeTags: [...(input.rulingScopeTags ?? [])],
             ...(input.context !== undefined ? { context: input.context } : {}),
             ...(input.asQuestion !== undefined ? { asQuestion: input.asQuestion } : {}),
+            ...(input.supersedes !== undefined ? { supersedes: input.supersedes } : {}),
+            ...(input.extends !== undefined ? { extends: input.extends } : {}),
+            ...(input.unrelated !== undefined ? { unrelated: input.unrelated } : {}),
             ...(input.clientTaskId ? { clientTaskId: input.clientTaskId } : {}),
           },
         }

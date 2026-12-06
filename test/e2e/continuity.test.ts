@@ -641,7 +641,7 @@ describe("continuity cases 3 and 10 to 13: ruling lifecycle (T-522)", () => {
     expect(proposedAt).toBeGreaterThan(all.indexOf("## Accepted", decisionsAt));
     expect(all.indexOf(`### ${R4} [proposed]`)).toBeGreaterThan(proposedAt);
     // A proposal for nobody: in the all export, absent from p1 (proposal filtering is per phase item).
-    const q = JSON.parse((await handleRulingPropose({ text: "Q for nobody", attribution: "owner-direct", date: "2026-09-22", scopeTags: [], clientTaskId: CALLER }, "json", root)).output).data.id as string;
+    const q = JSON.parse((await handleRulingPropose({ text: "Q for nobody", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", scopeTags: [], clientTaskId: CALLER }, "json", root)).output).data.id as string;
     expect(handleExport(await ctxFor(root), "all", null).output).toContain(`### ${q} [proposed]`);
     // Phase p1 holds T-1 (cites R1) and T-2 (R4 is proposed for it, cites nothing): R4 and R1 export, R5 and Q do not.
     const phase = handleExport(await ctxFor(root), "phase", "p1").output;
@@ -692,7 +692,7 @@ describe("continuity cases 3 and 10 to 13: ruling lifecycle (T-522)", () => {
     expect(listed.find((r) => r.id === R1)!.lifecycle).toBe("accepted-legacy");
     expect(listed.every((r) => typeof r.lifecycle === "string")).toBe(true);
     // (d) a second proposal against R1 changes nothing about R1.
-    const q = JSON.parse((await handleRulingPropose({ text: "Q", attribution: "owner-direct", date: "2026-09-22", scopeTags: [], proposesToSupersede: R1, clientTaskId: CALLER }, "json", root)).output).data;
+    const q = JSON.parse((await handleRulingPropose({ text: "Q", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", scopeTags: [], proposesToSupersede: R1, clientTaskId: CALLER }, "json", root)).output).data;
     const after = loadRulingsSafe(root);
     expect(buildSuccessorIndex(after.rulings).successorsByTarget.get(R1)).toBeUndefined();
     expect(after.unavailableIds.size).toBe(0);

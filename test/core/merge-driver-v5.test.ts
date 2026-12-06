@@ -237,7 +237,7 @@ describe("A1 / R6: setup migrates the clone's local block to v5", () => {
 });
 
 describe("A2: ruling writes accept every supported registration and refuse the rest (RL1-RL5)", () => {
-  const BASE = { attribution: "owner-direct", date: "2026-10-04", scopeTags: ["t486"], clientTaskId: "t486-u13" };
+  const BASE = { context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-10-04", scopeTags: ["t486"], clientTaskId: "t486-u13" };
 
   async function readyProject(): Promise<{ repo: string; root: string }> {
     const p = await teamProject({ fence: "1.16.0" });

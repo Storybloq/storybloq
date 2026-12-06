@@ -51,7 +51,7 @@ async function ctxFor(root: string, format: "json" | "md" = "json"): Promise<Com
 }
 
 const CALLER = "test-session-1";
-const BASE = { attribution: "owner-direct", date: "2026-09-21", scopeTags: ["logging"], clientTaskId: CALLER };
+const BASE = { context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-21", scopeTags: ["logging"], clientTaskId: CALLER };
 
 async function createR1(root: string): Promise<string> {
   const r = await handleRulingCreate({ ...BASE, text: "R1: redaction on every path" }, "json", root);
@@ -102,7 +102,7 @@ describe("create and supersede write acceptance evidence", () => {
   it("create-and-supersede records an accepted successor whose edge is inside the accepted payload", async () => {
     const root = await newProject();
     const r1 = await createR1(root);
-    const r = await handleRulingSupersede(r1, { text: "R2", attribution: "owner-direct", date: "2026-09-22", clientTaskId: CALLER }, "json", root);
+    const r = await handleRulingSupersede(r1, { text: "R2", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", clientTaskId: CALLER }, "json", root);
     const data = JSON.parse(r.output).data;
     expect(data.status).toBe("accepted");
     expect(data.supersedes).toBe(r1);
@@ -237,7 +237,7 @@ describe("accept", () => {
     const args = { revision: proposed.revision, attribution: "owner-direct", date: "2026-09-22", clientTaskId: CALLER };
     await handleRulingAccept(proposed.id, args, "json", root);
     // A later successor: the record is now superseded, still accepted at its revision.
-    await handleRulingSupersede(proposed.id, { text: "P2", attribution: "owner-direct", date: "2026-09-23", clientTaskId: CALLER }, "json", root);
+    await handleRulingSupersede(proposed.id, { text: "P2", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-23", clientTaskId: CALLER }, "json", root);
     // Remove the citation by hand: a repeat must NOT put it back.
     const ticketFile = join(root, ".story", "tickets", "T-001.json");
     const ticket = JSON.parse(await readFile(ticketFile, "utf-8"));
@@ -410,7 +410,7 @@ describe("T-522 commit 3: team-mode precondition on every ruling write", () => {
     const refusal = /storybloq team setup/;
     await expect(handleRulingCreate({ ...BASE, text: "R1" }, "json", root)).rejects.toThrow(refusal);
     await expect(handleRulingPropose({ ...BASE, text: "P" }, "json", root)).rejects.toThrow(refusal);
-    await expect(handleRulingSupersede("r-0000000000000001", { text: "x", attribution: "owner-direct", date: "2026-09-22", clientTaskId: CALLER }, "json", root)).rejects.toThrow(refusal);
+    await expect(handleRulingSupersede("r-0000000000000001", { text: "x", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", clientTaskId: CALLER }, "json", root)).rejects.toThrow(refusal);
     await expect(handleRulingAccept("r-0000000000000001", { revision: "0".repeat(64), attribution: "owner-direct", date: "2026-09-22", clientTaskId: CALLER }, "json", root)).rejects.toThrow(refusal);
     await expect(handleRulingWithdraw("r-0000000000000001", { clientTaskId: CALLER }, "json", root)).rejects.toThrow(refusal);
     expect(handleRulingList({}, await ctxFor(root)).output).toContain('"data": []');

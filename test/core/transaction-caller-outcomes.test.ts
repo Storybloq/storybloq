@@ -98,7 +98,7 @@ const journalPath = (root: string): string => join(root, ".story", ".txn.json");
 
 function rulingCreate(root: string, cites: string[]) {
   return handleRulingCreate(
-    { text: "Owner ruling: recorded once.", attribution: "owner-direct", date: "2026-10-18", scopeTags: [], cites, clientTaskId: "iss1399-test" },
+    { text: "Owner ruling: recorded once.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-10-18", scopeTags: [], cites, clientTaskId: "iss1399-test" },
     "json",
     root,
   );
@@ -106,7 +106,7 @@ function rulingCreate(root: string, cites: string[]) {
 
 async function proposed(root: string, ticketId: string): Promise<{ id: string; args: { revision: string; attribution: string; date: string; clientTaskId: string } }> {
   const p = JSON.parse((await handleRulingPropose(
-    { text: "Proposed once.", attribution: "owner-direct", date: "2026-10-18", scopeTags: [], proposedFor: [ticketId], clientTaskId: "iss1399-test" },
+    { text: "Proposed once.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-10-18", scopeTags: [], proposedFor: [ticketId], clientTaskId: "iss1399-test" },
     "json",
     root,
   )).output).data as { id: string; revision: string };

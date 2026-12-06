@@ -53,6 +53,7 @@ describe("ruling MCP tools (T-476)", () => {
 
     const createResult = await tools.get("storybloq_ruling_create")!.handler({
       text: "Owner rules: duet mode is the name.",
+      context: "Which rule does the owner want recorded here?",
       attribution: "owner-direct",
       date: "2026-08-27",
       clientTaskId: "mcp-test-session",
@@ -79,6 +80,7 @@ describe("ruling MCP tools (T-476)", () => {
     const tools = captureTools(root);
     const result = await tools.get("storybloq_ruling_create")!.handler({
       text: "text",
+      context: "Which rule does the owner want recorded here?",
       attribution: "owner-implied",
       date: "2026-08-27",
       clientTaskId: "mcp-test-session",
@@ -93,6 +95,7 @@ describe("ruling MCP tools (T-476)", () => {
     const tools = captureTools(root);
     const createResult = await tools.get("storybloq_ruling_create")!.handler({
       text: "First ruling.",
+      context: "Which rule does the owner want recorded here?",
       attribution: "owner-direct",
       date: "2026-08-27",
       clientTaskId: "mcp-test-session",
@@ -110,6 +113,7 @@ describe("ruling MCP tools (T-476)", () => {
     const tools = captureTools(root);
     const createResult = await tools.get("storybloq_ruling_create")!.handler({
       text: "Old ruling.",
+      context: "Which rule does the owner want recorded here?",
       attribution: "owner-direct",
       date: "2026-08-27",
       clientTaskId: "mcp-test-session",
@@ -119,6 +123,7 @@ describe("ruling MCP tools (T-476)", () => {
     const supersedeResult = await tools.get("storybloq_ruling_supersede")!.handler({
       id: oldId,
       text: "New ruling.",
+      context: "Which rule does the owner want recorded here?",
       attribution: "manager-delegated",
       date: "2026-08-28",
       clientTaskId: "mcp-test-session",
@@ -134,7 +139,7 @@ describe("ruling MCP tools (T-476)", () => {
     const tools = captureTools(root);
 
     const rulingResult = await tools.get("storybloq_ruling_create")!.handler({
-      text: "cited by a ticket", attribution: "owner-direct", date: "2026-08-27", clientTaskId: "mcp-test-session",
+      text: "cited by a ticket", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-08-27", clientTaskId: "mcp-test-session",
     });
     const rulingId = rulingResult.content[0]!.text.match(/Created ruling (r-[0-9a-z]+)\./)![1]!;
 
@@ -179,10 +184,10 @@ describe("ruling MCP tools (T-476)", () => {
     await initProject(root, { name: "test" });
     const tools = captureTools(root);
     const a = (await tools.get("storybloq_ruling_create")!.handler({
-      text: "a", attribution: "owner-direct", date: "2026-08-27", clientTaskId: "mcp-test-session",
+      text: "a", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-08-27", clientTaskId: "mcp-test-session",
     })).content[0]!.text.match(/Created ruling (r-[0-9a-z]+)\./)![1]!;
     const b = (await tools.get("storybloq_ruling_create")!.handler({
-      text: "b", attribution: "owner-direct", date: "2026-08-27", clientTaskId: "mcp-test-session",
+      text: "b", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-08-27", clientTaskId: "mcp-test-session",
     })).content[0]!.text.match(/Created ruling (r-[0-9a-z]+)\./)![1]!;
 
     const result = await tools.get("storybloq_ruling_supersede")!.handler({
@@ -198,6 +203,7 @@ describe("ruling MCP tools (T-476)", () => {
     const tools = captureTools(root);
     const createResult = await tools.get("storybloq_ruling_create")!.handler({
       text: "Only ruling.",
+      context: "Which rule does the owner want recorded here?",
       attribution: "owner-direct",
       date: "2026-08-27",
       clientTaskId: "mcp-test-session",
@@ -254,7 +260,7 @@ describe("ruling lifecycle MCP tools (T-522)", () => {
     });
     const fullId = /Proposed ruling (r-[0-9a-z]+)/.exec(full.content[0]!.text)![1]!;
     expect(loadRulingsSafe(root).rulings.find((r) => r.id === fullId)!.narrative).toEqual({ context: "c1", alternatives: "a1", consequences: "q1", reconsiderWhen: "w1" });
-    const base = await tools.get("storybloq_ruling_create")!.handler({ text: "Base.", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
+    const base = await tools.get("storybloq_ruling_create")!.handler({ text: "Base.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
     const baseId = /Created ruling (r-[0-9a-z]+)\./.exec(base.content[0]!.text)![1]!;
     const sup = await tools.get("storybloq_ruling_supersede")!.handler({
       id: baseId, text: "Successor.", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session",
@@ -276,7 +282,7 @@ describe("ruling lifecycle MCP tools (T-522)", () => {
     const ticketAfter = JSON.parse(await (await import("node:fs/promises")).readFile(join(root, ".story", "tickets", "T-001.json"), "utf-8"));
     expect(ticketAfter.citesRulings).toEqual([id]);
     // withdraw: a second proposal goes, the accepted one is refused
-    const second = await tools.get("storybloq_ruling_propose")!.handler({ text: "Second.", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
+    const second = await tools.get("storybloq_ruling_propose")!.handler({ text: "Second.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
     const id2 = /Proposed ruling (r-[0-9a-z]+)/.exec(second.content[0]!.text)![1]!;
     // list status reaches the handler: each bucket holds its own record and not the other's
     const acceptedList = (await tools.get("storybloq_ruling_list")!.handler({ status: "accepted" })).content[0]!.text;
@@ -296,16 +302,16 @@ describe("ruling lifecycle MCP tools (T-522)", () => {
 
   it("branch reaches supersede and accept: a second successor is refused without it and recorded with it", async () => {
     const { tools } = await project();
-    const created = await tools.get("storybloq_ruling_create")!.handler({ text: "R1.", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
+    const created = await tools.get("storybloq_ruling_create")!.handler({ text: "R1.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
     const r1 = /Created ruling (r-[0-9a-z]+)\./.exec(created.content[0]!.text)![1]!;
-    const first = await tools.get("storybloq_ruling_supersede")!.handler({ id: r1, text: "R2.", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
+    const first = await tools.get("storybloq_ruling_supersede")!.handler({ id: r1, text: "R2.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
     expect(first.isError, first.content[0]!.text).toBeFalsy();
-    const refused = await tools.get("storybloq_ruling_supersede")!.handler({ id: r1, text: "R3.", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
+    const refused = await tools.get("storybloq_ruling_supersede")!.handler({ id: r1, text: "R3.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });
     expect(refused.isError).toBe(true);
-    const branched = await tools.get("storybloq_ruling_supersede")!.handler({ id: r1, text: "R3.", attribution: "owner-direct", date: "2026-09-22", branch: true, clientTaskId: "mcp-test-session" });
+    const branched = await tools.get("storybloq_ruling_supersede")!.handler({ id: r1, text: "R3.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", branch: true, clientTaskId: "mcp-test-session" });
     expect(branched.isError, branched.content[0]!.text).toBeFalsy();
     // accept: a proposal against a node that already has a successor needs branch too
-    const proposed = await tools.get("storybloq_ruling_propose")!.handler({ text: "R4 proposed.", attribution: "owner-direct", date: "2026-09-22", proposesToSupersede: r1, clientTaskId: "mcp-test-session" });
+    const proposed = await tools.get("storybloq_ruling_propose")!.handler({ text: "R4 proposed.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", proposesToSupersede: r1, clientTaskId: "mcp-test-session" });
     const m = /Proposed ruling (r-[0-9a-z]+) \(revision ([0-9a-f]{64})\)/.exec(proposed.content[0]!.text);
     expect(m, proposed.content[0]!.text).not.toBeNull();
     const acceptRefused = await tools.get("storybloq_ruling_accept")!.handler({ id: m![1]!, revision: m![2]!, attribution: "owner-direct", date: "2026-09-22", clientTaskId: "mcp-test-session" });

@@ -39,6 +39,7 @@ async function newProject(): Promise<string> {
 
 const BASE_CREATE_ARGS = {
   text: "Verbatim ruling text.",
+  context: "Which rule does the owner want recorded here?",
   attribution: "owner-direct",
   date: "2026-08-27",
   scopeTags: [],
@@ -121,7 +122,7 @@ describe("handleRulingGet / handleRulingList", () => {
     const dir = await newProject();
     const created = await handleRulingCreate(BASE_CREATE_ARGS, "json", dir);
     const oldId = JSON.parse(created.output).data.id;
-    await handleRulingSupersede(oldId, { text: "new text", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" }, "json", dir);
+    await handleRulingSupersede(oldId, { text: "new text", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" }, "json", dir);
     const ctx = makeCtx({ root: dir, format: "json" });
     const supersededOnly = JSON.parse(handleRulingList({ superseded: true }, ctx).output);
     expect(supersededOnly.data).toHaveLength(1);
@@ -172,7 +173,7 @@ describe("handleRulingGet / handleRulingList", () => {
     await expect(
       handleRulingSupersede(
         readableId,
-        { text: "new text", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" },
+        { text: "new text", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" },
         "json",
         dir,
       ),
@@ -185,7 +186,7 @@ describe("handleRulingGet / handleRulingList", () => {
     const oldId = JSON.parse(created.output).data.id;
     const superseding = await handleRulingSupersede(
       oldId,
-      { text: "new text", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" },
+      { text: "new text", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" },
       "json",
       dir,
     );
@@ -205,7 +206,7 @@ describe("handleRulingSupersede", () => {
     const oldId = JSON.parse(created.output).data.id;
     const result = await handleRulingSupersede(
       oldId,
-      { text: "the new ruling", attribution: "manager-delegated", date: "2026-08-28", clientTaskId: "test-session-1" },
+      { text: "the new ruling", context: "Which rule does the owner want recorded here?", attribution: "manager-delegated", date: "2026-08-28", clientTaskId: "test-session-1" },
       "json",
       dir,
     );
@@ -294,7 +295,7 @@ describe("handleRulingSupersede", () => {
     await expect(
       handleRulingSupersede(
         a,
-        { text: "new", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" },
+        { text: "new", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-08-28", clientTaskId: "test-session-1" },
         "json",
         dir,
       ),

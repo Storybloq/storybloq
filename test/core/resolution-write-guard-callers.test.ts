@@ -140,7 +140,7 @@ describe("every audited command family writes an issue with the guard active (B6
   it("ruling: create citing an issue and accepting a proposal for an issue both write the issue", async () => {
     const dir = await project();
     const id = await createIssue(dir);
-    const base = { attribution: "owner-direct", date: "2026-09-21", scopeTags: ["logging"], clientTaskId: PEN };
+    const base = { context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-21", scopeTags: ["logging"], clientTaskId: PEN };
     const created = JSON.parse((await handleRulingCreate({ ...base, text: "R1", cites: [id] }, "json", dir)).output).data;
     expect((await issueRaw(dir, id)).citesRulings).toContain(created.id);
     const proposed = JSON.parse((await handleRulingPropose({ ...base, text: "P", proposedFor: [id] }, "json", dir)).output).data;

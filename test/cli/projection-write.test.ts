@@ -93,7 +93,7 @@ async function run(root: string, register: (y: Argv) => Argv, args: string[]): P
   }
 }
 
-const WHO = ["--attribution", "owner-direct", "--date", "2026-09-22", "--client-task-id", "projection-test"];
+const WHO = ["--context", "Which rule does the owner want recorded here?", "--attribution", "owner-direct", "--date", "2026-09-22", "--client-task-id", "projection-test"];
 
 type McpHandler = (args: Record<string, unknown>) => Promise<{ content: { text: string }[]; isError?: boolean }>;
 function tools(root: string): Map<string, McpHandler> {

@@ -426,7 +426,7 @@ describe("term check", () => {
   it("resolves a ruling link to a ruling that exists, and does not call it unknown", async () => {
     const root = await newRepo();
     const created = await handleRulingCreate(
-      { text: "Verbatim ruling text.", attribution: "owner-direct", date: "2026-09-21", scopeTags: [], clientTaskId: "term-test" },
+      { text: "Verbatim ruling text.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-21", scopeTags: [], clientTaskId: "term-test" },
       "json",
       root,
     );

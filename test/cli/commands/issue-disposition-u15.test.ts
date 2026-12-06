@@ -155,7 +155,7 @@ describe("S4: the ref names something that exists, and the canonical id is store
 
   it("accepts a ruling id", async () => {
     const dir = await project();
-    const created = await handleRulingCreate({ text: "Verbatim ruling text.", attribution: "owner-direct", date: "2026-10-04", scopeTags: [], clientTaskId: "t486-u15" }, "json", dir);
+    const created = await handleRulingCreate({ text: "Verbatim ruling text.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-10-04", scopeTags: [], clientTaskId: "t486-u15" }, "json", dir);
     const rulingId = (JSON.parse(created.output) as { data: { id: string } }).data.id;
     const id = await createIssue(dir, "x");
     await handleIssueUpdate(id, { disposition: "owner_gated", dispositionReason: "r", dispositionRef: rulingId }, "json", dir);
@@ -300,7 +300,7 @@ describe("plan 5b validate warnings (assigned to U1-5 by pen ruling)", () => {
 
   it("a ruling-shaped ref is checked only when the rulings are loaded", async () => {
     const dir = await project();
-    const created = await handleRulingCreate({ text: "Verbatim ruling text.", attribution: "owner-direct", date: "2026-10-04", scopeTags: [], clientTaskId: "t486-u15" }, "json", dir);
+    const created = await handleRulingCreate({ text: "Verbatim ruling text.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-10-04", scopeTags: [], clientTaskId: "t486-u15" }, "json", dir);
     const live = (JSON.parse(created.output) as { data: { id: string } }).data.id;
     const missing = "r-0000000000000000";
     const a = await createIssue(dir, "a");

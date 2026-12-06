@@ -19,7 +19,7 @@ const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
 
 const CALLER = "export-decisions-test";
-const BASE = { attribution: "owner-direct", date: "2026-09-22", scopeTags: [] as string[], clientTaskId: CALLER };
+const BASE = { context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-22", scopeTags: [] as string[], clientTaskId: CALLER };
 
 async function ctxFor(root: string, format: "md" | "json"): Promise<CommandContext> {
   const { state, warnings } = await loadProject(root);

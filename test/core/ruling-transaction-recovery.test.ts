@@ -92,6 +92,7 @@ async function create(root: string, cites: string[]): Promise<void> {
   await handleRulingCreate(
     {
       text: "Owner ruling: recorded once.",
+      context: "Which rule does the owner want recorded here?",
       attribution: "owner-direct",
       date: "2026-09-06",
       scopeTags: [],
@@ -209,7 +210,7 @@ describe("T-522 continuity case 12: an accept that fails after the commit began"
   it("reports recovery-pending by name with the safe retry, and the retry after recovery is a no-op that leaves the citation in place", async () => {
     const { root, ticketId } = await projectWithTicket();
     const proposed = JSON.parse((await handleRulingPropose(
-      { text: "Proposed once.", attribution: "owner-direct", date: "2026-09-06", scopeTags: [], proposedFor: [ticketId], clientTaskId: "txn-test" },
+      { text: "Proposed once.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-06", scopeTags: [], proposedFor: [ticketId], clientTaskId: "txn-test" },
       "json",
       root,
     )).output).data as { id: string; revision: string };

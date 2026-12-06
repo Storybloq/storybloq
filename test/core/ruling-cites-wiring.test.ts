@@ -122,6 +122,8 @@ describe("cite-on-create is reachable from the surfaces a recorder uses", () => 
       "create",
       "--text",
       "Cited from the CLI.",
+      "--context",
+      "Which rule does the owner want recorded here?",
       "--attribution",
       "owner-direct",
       "--date",
@@ -151,6 +153,7 @@ describe("cite-on-create is reachable from the surfaces a recorder uses", () => 
     const stdout = await runRulingCli(root, [
       "ruling", "create",
       "--text", "Binds a ticket and an issue.",
+      "--context", "Which rule does the owner want recorded here?",
       "--attribution", "owner-direct",
       "--date", "2026-09-06",
       "--cites", "T-001,ISS-001",
@@ -168,6 +171,7 @@ describe("cite-on-create is reachable from the surfaces a recorder uses", () => 
 
     const out = await registeredRulingCreate(root)({
       text: "Cited from MCP.",
+      context: "Which rule does the owner want recorded here?",
       attribution: "owner-direct",
       date: "2026-09-06",
       cites: ["T-001"],

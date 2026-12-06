@@ -50,7 +50,7 @@ async function newProject(): Promise<string> {
 /** Creates a ruling and attaches the citation to T-001. Returns its id. */
 async function cite(root: string, text: string): Promise<string> {
   const result = await handleRulingCreate(
-    { text, attribution: "owner-direct", date: "2026-09-06", scopeTags: [], cites: ["T-001"], clientTaskId: CALLER },
+    { text, context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-06", scopeTags: [], cites: ["T-001"], clientTaskId: CALLER },
     "json",
     root,
   );
@@ -130,7 +130,7 @@ describe("the guard's table, per citation status", () => {
     const oldId = await cite(root, "The original decision.");
     const superseded = await handleRulingSupersede(
       oldId,
-      { text: "The decision that replaced it.", attribution: "owner-direct", date: "2026-09-06", clientTaskId: CALLER },
+      { text: "The decision that replaced it.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-06", clientTaskId: CALLER },
       "json",
       root,
     );
@@ -207,7 +207,7 @@ describe("the guard's table, per citation status", () => {
   it("does NOT refuse on a proposal against the item; the OK verdict names it as not enforced (T-522)", async () => {
     const root = await newProject();
     const proposeResult = await handleRulingPropose(
-      { text: "Only proposed.", attribution: "owner-direct", date: "2026-09-21", scopeTags: [], proposedFor: ["T-001"], clientTaskId: CALLER },
+      { text: "Only proposed.", context: "Which rule does the owner want recorded here?", attribution: "owner-direct", date: "2026-09-21", scopeTags: [], proposedFor: ["T-001"], clientTaskId: CALLER },
       "json",
       root,
     );

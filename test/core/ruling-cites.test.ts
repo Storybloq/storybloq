@@ -22,6 +22,7 @@ async function newProject(): Promise<string> {
 
 const BASE = {
   text: "Verbatim ruling text.",
+  context: "Which rule does the owner want recorded here?",
   attribution: "owner-direct",
   date: "2026-08-27",
   scopeTags: [] as string[],

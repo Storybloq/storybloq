@@ -138,6 +138,7 @@ import { handleDuetCoordinate, parseDuetOperation } from "./commands/duet.js";
 import {
   handleRulingList,
   handleRulingGetWithLedger,
+  handleRulingCurrent,
   handleRulingCreate,
   handleRulingSupersede,
   handleRulingPropose,
@@ -4192,6 +4193,15 @@ export function registerRulingCommand(yargs: Argv): Argv {
                 ctx,
               ),
             );
+          },
+        )
+        .command(
+          "current",
+          "What binds now: the head of each chain, by scope tag, newest first",
+          (y2) => addFormatOption(y2.option("scope", { type: "string", describe: "Only this scope tag" })),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            await runReadCommand(format, (ctx) => handleRulingCurrent(argv.scope as string | undefined, ctx));
           },
         )
         .command(

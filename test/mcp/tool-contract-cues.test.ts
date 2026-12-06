@@ -555,6 +555,8 @@ describe("tool description contract (T-460)", () => {
     // reviewed commit through the same gates as `storybloq land`.
     // T-567 adds ruling complete and expire as actions of storybloq_ruling_write,
     // not as listed tools, so the count stays 95 (with storybloq_land).
-    expect(result.tools.length).toBe(95);
+    // T-567 commit 6 adds storybloq_ruling_current (95 -> 96): what binds
+    // now, a read an agent needs while enriching a spec.
+    expect(result.tools.length).toBe(96);
   });
 });

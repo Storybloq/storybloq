@@ -16,6 +16,7 @@ import {
   prepareRulingWrite,
 } from "../../core/ruling-loader.js";
 import { isIssueShapedRef, isTicketShapedRef } from "../../core/review-coverage.js";
+import { formatRulingCurrentMd, rulingCurrent } from "../../core/ruling-current.js";
 import type { ProjectState } from "../../core/project-state.js";
 import {
   buildCitationResolutionContext,
@@ -63,6 +64,7 @@ import {
   formatRulingWithdrawResult,
   formatRulingEndingResult,
   formatError,
+  successEnvelope,
   ExitCode,
 } from "../../core/output-formatter.js";
 import { CliValidationError } from "../helpers.js";
@@ -283,6 +285,20 @@ export function handleRulingList(
     return { output, ...(allWarnings.length > 0 && { warnings: allWarnings }) };
   }
   return { output: formatRulingList(filtered, ctx.format, lifecycleById, endingById), ...(allWarnings.length > 0 && { warnings: allWarnings }) };
+}
+
+/**
+ * T-567 (F3): what binds now, by scope tag, newest first. One operation
+ * date; the root board only through the recorded pointer.
+ */
+export function handleRulingCurrent(scope: string | undefined, ctx: CommandContext): CommandResult {
+  const opDate = todayUtc();
+  const scan = loadRulingsSafe(ctx.root);
+  const local = buildCitationResolutionContext(scan.rulings, scan.unavailableIds, scan.scanCompleteness, scan.hasUnrecoverableEntries, opDate);
+  const upward = loadUpwardBoard(ctx.root);
+  const result = rulingCurrent(upward ? { ...local, upward } : local, opDate, scope);
+  const output = ctx.format === "json" ? JSON.stringify(successEnvelope(result), null, 2) : formatRulingCurrentMd(result);
+  return { output, ...(scan.warnings.length > 0 && { warnings: [...scan.warnings] }) };
 }
 
 export function handleRulingGet(id: string, ctx: CommandContext): CommandResult {

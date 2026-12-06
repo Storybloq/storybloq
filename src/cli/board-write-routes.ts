@@ -69,6 +69,7 @@ export const CLI_NON_BOARD_HANDLERS: Readonly<Record<string, string>> = {
   handleReviewStats: "read",
   handleRosterList: "read",
   handleRulingGetWithLedger: "read",
+  handleRulingCurrent: "read",
   handleRulingList: "read",
   handleSessionHealth: "read",
   handleSessionList: "read",

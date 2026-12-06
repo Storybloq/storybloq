@@ -165,6 +165,7 @@ import { handleDuetCoordinate } from "../cli/commands/duet.js";
 // resolution is meant to be discoverable without shelling out to the CLI.
 import {
   handleRulingGetWithLedger,
+  handleRulingCurrent,
   handleRulingList,
   handleRulingCreate,
   handleRulingSupersede,
@@ -1442,17 +1443,19 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
   // --- Ruling tools (T-476) ---
 
   server.registerTool("storybloq_ruling_get", {
-    description: "Get an owner ruling by ID, including its current chain status (current / superseded / indeterminate).",
+    description: "Get an owner ruling by ID, with its current chain status.",
     inputSchema: {
       id: RulingIdSchema.describe("e.g. r-[canonical]"),
     },
   }, (args) => runMcpReadTool(pinnedRoot, (ctx) => handleRulingGetWithLedger(args.id, ctx)));
 
+  // Unlike arrangement/gate-ack (terminal-only consumers, so no MCP list), a
+  // ruling list has a genuine agent consumer. T-567: the comparison moved
+  // here, out of the tool payload; the selection cue stays in it.
   server.registerTool("storybloq_ruling_list", {
     description:
-      "List owner rulings, optionally filtered by scope tag or superseded/current status. Unlike arrangement/gate-ack " +
-      "(terminal-only consumers, so no MCP list), a ruling list has a genuine agent consumer: discovering applicable " +
-      "rulings by scope tag while enriching a spec is an MCP-client operation, not a terminal one.",
+      "List owner rulings, optionally filtered by scope tag or superseded/current status. Finding rulings by tag " +
+      "while enriching a spec is an MCP-client operation, not a terminal one.",
     inputSchema: {
       // Codex round-2 finding 5: no max here -- RulingSchema.scopeTags and
       // storybloq_ruling_create both accept any length, so a cap on the
@@ -1461,11 +1464,16 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       scopeTag: z.string().optional(),
       superseded: z.boolean().optional().describe("true = only superseded rulings, false = only current rulings, omit for all"),
       status: z.enum(RULING_LIST_FILTERS as unknown as [RulingListFilter, ...RulingListFilter[]]).optional().describe(
-        "Lifecycle filter: `accepted` includes spent and expired rulings; `current` is what binds now; `proposed` binds nothing; " +
+        "Lifecycle filter: `accepted` includes spent and expired rulings; `current` is what binds now; " +
           "`superseded` is its own bucket. Omitting the filter hides spent and expired; `spent`, `expired` or `all` shows them",
       ),
     },
   }, (args) => runMcpReadTool(pinnedRoot, (ctx) => handleRulingList({ scopeTag: args.scopeTag, superseded: args.superseded, status: args.status }, ctx)));
+
+  server.registerTool("storybloq_ruling_current", {
+    description: "What binds now: chain heads by scope tag",
+    inputSchema: { scope: z.string().optional() },
+  }, async (args) => ({ ...(await runMcpReadTool(pinnedRoot, (ctx) => handleRulingCurrent(args.scope, ctx))) }));
 
   // T-567: the relation to overlapping binding rulings; at most one.
   const rulingExtends = z.array(RulingIdSchema).optional().describe("Local rulings this adds to");
@@ -1521,8 +1529,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
 
   registerWriteTool(server, "storybloq_ruling_supersede", {
     description:
-      "Supersede an existing ruling. Pass `with` to link an already-existing ruling as the successor, or " +
-      "text/attribution/date to create a new superseding ruling in one step. Refuses outright while any ruling " +
+      "Supersede an existing ruling. Pass `with` to link an existing ruling as successor, or " +
+      "text/attribution/date to create one. Refuses outright while any ruling " +
       "in the project is unreadable (fail-closed: a chain edit is never attempted against an unverifiable graph).",
     inputSchema: {
       id: RulingIdSchema.describe("The ruling being superseded"),

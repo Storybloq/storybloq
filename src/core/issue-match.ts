@@ -7,6 +7,7 @@
  * the file alone.
  */
 import type { Issue } from "../models/issue.js";
+import { ADDENDUM_TEXT_CHARS, addendaWindow, readAddenda } from "./addenda.js";
 
 export interface IssueMatchQuery {
   readonly title?: string;
@@ -27,7 +28,32 @@ export interface IssueMatch {
   readonly sharedComponents: readonly string[];
   readonly titleOverlap: number;
   readonly bodyOverlap: number;
+  /** ISS-1509: whether the best score came from the issue itself or from one of its addenda. */
+  readonly matchedBy: "issue" | "addendum";
+  readonly addendumId?: string;
+  readonly addendumOverlap?: number;
 }
+
+/**
+ * Counters for tests. `tokenised` counts candidates scored (ISS-1431's rows);
+ * the rest count real helper calls made while a match runs (ISS-1509, ISS-1511):
+ * `tokenCalls` for candidate text, `queryTokenCalls` for the query's own,
+ * `normalizations` for normalizeLocation, `locationComparisons` for sameFile,
+ * `addendaParsed` for AddendumSchema parses.
+ */
+export interface MatchProbe {
+  tokenised: number;
+  tokenCalls?: number;
+  queryTokenCalls?: number;
+  normalizations?: number;
+  locationComparisons?: number;
+  addendaParsed?: number;
+}
+
+let active: MatchProbe | undefined;
+const bump = (k: "tokenCalls" | "normalizations" | "locationComparisons") => {
+  if (active) active[k] = (active[k] ?? 0) + 1;
+};
 
 export const MATCH_LIMIT = 5;
 export const RESOLVED_WINDOW_DAYS = 30;
@@ -44,6 +70,7 @@ const STOP_WORDS: ReadonlySet<string> = new Set(
 
 /** Lexical path normalisation; the file system is never read. */
 export function normalizeLocation(raw: string): string {
+  bump("normalizations");
   let p = raw.trim().replace(/^`+|`+$/g, "").replace(/\\/g, "/");
   p = p.replace(/^\.\//, "");
   p = p.split(/\s/)[0] ?? "";
@@ -62,6 +89,7 @@ function normalizeComponents(raw: readonly string[] | undefined): string[] {
 
 /** Same file: equal segments, or the shorter is a suffix of at least two segments. */
 export function sameFile(a: string, b: string): boolean {
+  bump("locationComparisons");
   const sa = a.split("/").filter(Boolean);
   const sb = b.split("/").filter(Boolean);
   if (sa.length === 0 || sb.length === 0) return false;
@@ -72,6 +100,7 @@ export function sameFile(a: string, b: string): boolean {
 }
 
 export function tokens(text: string): Set<string> {
+  bump("tokenCalls");
   const out = new Set<string>();
   for (const t of text.toLowerCase().split(/[^a-z0-9]+/)) {
     if (t.length >= 3 && !/^\d+$/.test(t) && !STOP_WORDS.has(t)) out.add(t);
@@ -112,60 +141,100 @@ function displayNumber(issue: Issue): number {
 
 /**
  * The possible duplicates of a query among `issues`, best first, at most
- * MATCH_LIMIT. A candidate's text is tokenised at most once per call, and
- * only when it shares a location or component; `probe` counts it for tests.
+ * MATCH_LIMIT. A candidate is scored only when it, or one of its newest
+ * addenda, shares a location or component with the query; its title and
+ * impact are tokenised at most once each, and each windowed addendum at most
+ * once (ISS-1509). `probe` counts the work for tests.
  */
 export function matchIssues(
   issues: readonly Issue[],
   q: IssueMatchQuery,
   opDate: string,
-  probe?: { tokenised: number },
+  probe?: MatchProbe,
 ): IssueMatch[] {
   const locs = normalizeLocations(q.locations);
   const comps = normalizeComponents(q.components);
   if (locs.length === 0 && comps.length === 0) return [];
   const qTitle = tokens(q.title ?? "");
   const qBody = tokens(`${q.title ?? ""} ${q.finding ?? ""}`);
+  if (probe) probe.queryTokenCalls = (probe.queryTokenCalls ?? 0) + 2;
+  const sharesFile = (n: string) => locs.some((l) => sameFile(l, n));
   const scored: Array<{ issue: Issue; match: IssueMatch; raw: number }> = [];
-  for (const issue of issues) {
-    if (q.selfId !== undefined && issue.id === q.selfId) continue;
-    if (!isMatchCandidate(issue, opDate)) continue;
-    const cLocs = normalizeLocations(issue.location);
-    const spelled = (issue.location ?? []).filter((raw, i, all) => {
-      const n = normalizeLocation(raw);
-      return n.length > 0 && all.findIndex((r) => normalizeLocation(r) === n) === i;
-    });
-    const cComps = normalizeComponents(issue.components);
-    // Reported in the candidate's own spelling (plan A v2, section 2).
-    const sharedLocations = spelled.filter((raw) => locs.some((l) => sameFile(l, normalizeLocation(raw))));
-    const matchedQueryLocs = locs.filter((l) => cLocs.some((c) => sameFile(l, c))).length;
-    const sharedComponents = cComps.filter((c) => comps.includes(c));
-    if (sharedLocations.length === 0 && sharedComponents.length === 0) continue;
-    if (probe) probe.tokenised++;
-    const cTitle = tokens(issue.title);
-    const cBody = new Set([...cTitle, ...tokens((issue.impact ?? "").slice(0, IMPACT_CHARS))]);
-    const titleOverlap = jaccard(qTitle, cTitle);
-    const bodyOverlap = jaccard(qBody, cBody);
-    if (titleOverlap < TITLE_GATE && bodyOverlap < BODY_GATE) continue;
-    const locFrac = locs.length === 0 ? 0 : matchedQueryLocs / locs.length;
-    const union = new Set([...comps, ...cComps]).size;
-    const compFrac = union === 0 ? 0 : sharedComponents.length / union;
-    const raw = 3 * locFrac + 2 * compFrac + 4 * titleOverlap + 4 * bodyOverlap;
-    scored.push({
-      issue,
-      raw,
-      match: {
-        id: issue.id,
-        displayId: issue.displayId ?? issue.id,
-        status: issue.status,
-        title: issue.title,
-        score: Math.round(raw * 100) / 100,
-        sharedLocations,
-        sharedComponents,
-        titleOverlap: Math.round(titleOverlap * 100) / 100,
-        bodyOverlap: Math.round(bodyOverlap * 100) / 100,
-      },
-    });
+  active = probe;
+  try {
+    for (const issue of issues) {
+      if (q.selfId !== undefined && issue.id === q.selfId) continue;
+      if (!isMatchCandidate(issue, opDate)) continue;
+      // ISS-1511: one pass, each location normalised once; the first spelling of
+      // each normalised location is the one reported (plan A v2, section 2).
+      const firstSpelling = new Map<string, string>();
+      for (const raw of issue.location ?? []) {
+        const n = normalizeLocation(raw);
+        if (n.length > 0 && !firstSpelling.has(n)) firstSpelling.set(n, raw);
+      }
+      const sharedLocations: string[] = [];
+      for (const [n, raw] of firstSpelling) if (sharesFile(n)) sharedLocations.push(raw);
+      const cLocs = [...firstSpelling.keys()];
+      // The query locations the issue itself holds, computed once per candidate.
+      const parentHits = sharedLocations.length === 0 ? locs.map(() => false) : locs.map((l) => cLocs.some((c) => sameFile(l, c)));
+      const matchedQueryLocs = parentHits.filter(Boolean).length;
+      const cComps = normalizeComponents(issue.components);
+      const sharedComponents = cComps.filter((c) => comps.includes(c));
+      const parentAnchored = sharedLocations.length > 0 || sharedComponents.length > 0;
+      // ISS-1509: an anchor held only by an addendum is seen before the issue is rejected.
+      const view = readAddenda(issue, probe);
+      const eligible = addendaWindow(view.entries).filter((e) =>
+        parentAnchored || normalizeLocations(e.location).some(sharesFile));
+      if (!parentAnchored && eligible.length === 0) continue;
+      if (probe) probe.tokenised++;
+      const union = new Set([...comps, ...cComps]).size;
+      const compFrac = union === 0 ? 0 : sharedComponents.length / union;
+      let titleOverlap = 0;
+      let bodyOverlap = 0;
+      let best: { raw: number; addendumId?: string; addendumOverlap?: number } | undefined;
+      if (parentAnchored) {
+        const cTitle = tokens(issue.title);
+        const cBody = new Set([...cTitle, ...tokens((issue.impact ?? "").slice(0, IMPACT_CHARS))]);
+        titleOverlap = jaccard(qTitle, cTitle);
+        bodyOverlap = jaccard(qBody, cBody);
+        if (titleOverlap >= TITLE_GATE || bodyOverlap >= BODY_GATE) {
+          const locFrac = locs.length === 0 ? 0 : matchedQueryLocs / locs.length;
+          best = { raw: 3 * locFrac + 2 * compFrac + 4 * titleOverlap + 4 * bodyOverlap };
+        }
+      }
+      for (const e of eligible) {
+        const overlap = jaccard(qBody, tokens(e.text.slice(0, ADDENDUM_TEXT_CHARS)));
+        if (overlap < BODY_GATE) continue;
+        const entryLocs = normalizeLocations(e.location);
+        const hit = locs.filter((l, i) => parentHits[i] || entryLocs.some((c) => sameFile(l, c))).length;
+        const raw = 3 * (locs.length === 0 ? 0 : hit / locs.length) + 2 * compFrac + 4 * overlap;
+        // A tie keeps the issue's own score, then the earlier entry in the window.
+        if (!best || raw > best.raw) best = { raw, addendumId: e.id, addendumOverlap: overlap };
+      }
+      if (!best) continue;
+      scored.push({
+        issue,
+        raw: best.raw,
+        match: {
+          id: issue.id,
+          displayId: issue.displayId ?? issue.id,
+          status: issue.status,
+          title: issue.title,
+          score: Math.round(best.raw * 100) / 100,
+          sharedLocations,
+          sharedComponents,
+          titleOverlap: Math.round(titleOverlap * 100) / 100,
+          bodyOverlap: Math.round(bodyOverlap * 100) / 100,
+          matchedBy: best.addendumId === undefined ? "issue" : "addendum",
+          ...(best.addendumId === undefined ? {} : {
+            addendumId: best.addendumId,
+            addendumOverlap: Math.round((best.addendumOverlap ?? 0) * 100) / 100,
+          }),
+        },
+      });
+    }
+  } finally {
+    active = undefined;
   }
   scored.sort((a, b) =>
     b.raw - a.raw ||

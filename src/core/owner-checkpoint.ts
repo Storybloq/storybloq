@@ -64,7 +64,12 @@ const NonEmpty = z.string().min(1);
 export const CHECKPOINT_GUIDANCE_MAX_BYTES = 4096;
 /** ISS-1436: a stored due date is a UTC instant as `Date.toISOString` writes it. */
 const STORED_DUE_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-export const isStoredDueAt = (s: string): boolean => STORED_DUE_AT.test(s) && new Date(s).toISOString() === s;
+export const isStoredDueAt = (s: string): boolean => {
+  if (!STORED_DUE_AT.test(s)) return false;
+  // An impossible date (month 13, hour 25) parses to an invalid Date, whose toISOString throws.
+  const date = new Date(s);
+  return Number.isFinite(date.getTime()) && date.toISOString() === s;
+};
 const utf8Bytes = (s: string): number => Buffer.byteLength(s, "utf8");
 
 export const CheckpointResolutionSchema = z

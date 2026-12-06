@@ -6,7 +6,7 @@
  * evidence-add and conflict settlement, and a change keeps an omitted field,
  * clears a null one and replaces a given one.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ import {
 } from "../../src/core/checkpoint-lifecycle.js";
 import {
   CHECKPOINT_GUIDANCE_MAX_BYTES,
+  OwnerCheckpointSchema,
   checkpointDigest,
   checkpointProjection,
   parseOwnerCheckpoint,
@@ -176,8 +177,15 @@ describe("create and attach", () => {
     const t = await newCheckpoint(dir);
     const raw = await ticketOnDisk(dir, t.id);
     const cp = raw.ownerCheckpoint as Record<string, unknown>;
-    for (const bad of [{ dueAt: "2099-06-30T09:00:00-07:00" }, { dueAt: "2099-06-30" }, { recommendation: "" }, { defaultOnSilence: "x".repeat(4097) }]) {
+    for (const bad of [
+      { dueAt: "2099-06-30T09:00:00-07:00" }, { dueAt: "2099-06-30" }, { dueAt: "2026-13-01T00:00:00.000Z" }, { dueAt: "2026-12-01T25:00:00.000Z" },
+      { dueAt: "2026-02-30T00:00:00.000Z" }, { recommendation: "" }, { defaultOnSilence: "x".repeat(4097) },
+    ]) {
       expect(parseOwnerCheckpoint({ ...raw, ownerCheckpoint: { ...cp, ...bad } }).kind, JSON.stringify(bad).slice(0, 40)).toBe("unrecognized");
+      // H1: the schema itself reports a failure; an impossible date never throws out of validation.
+      let parsed: { success: boolean } | undefined;
+      expect(() => { parsed = OwnerCheckpointSchema.safeParse({ ...cp, ...bad }); }).not.toThrow();
+      expect(parsed!.success, JSON.stringify(bad).slice(0, 40)).toBe(false);
     }
   });
 });
@@ -191,6 +199,26 @@ describe("change: omitted keeps, null clears, a value replaces", () => {
     expect(cp).toMatchObject({ question: "Ship it in January?", recommendation: "Ship it behind a flag", defaultOnSilence: "Ship behind the flag", dueAt: FUTURE_UTC });
     expect(cp.digest).toBe(checkpointDigest(cp));
     expect(cp.history.at(-1)).toMatchObject({ event: "changed", recommendation: "Ship it behind a flag", defaultOnSilence: "Ship behind the flag", dueAt: FUTURE_UTC });
+  });
+
+  it("G6b: a change after the due date has passed keeps the stored dueAt; only a given dueAt is checked against the clock", async () => {
+    const dir = await project();
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    const t = await newCheckpoint(dir, { ...GUIDED, dueAt: soon });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(Date.parse(soon) + 3_600_000));
+      const changed = await changeCheckpoint(dir, t.id, expectedOf(t), { ...DECISION, question: "Ship it after all?" }, ACTOR);
+      const cp = checkpointOf(await ticketOnDisk(dir, changed.id));
+      expect(cp.dueAt).toBe(soon);
+      expect(cp.question).toBe("Ship it after all?");
+      expect(cp.digest).toBe(checkpointDigest(cp));
+      expect(cp.digest).not.toBe(checkpointOf(t).digest);
+      expect(cp.history.at(-1)).toMatchObject({ event: "changed", question: "Ship it after all?", dueAt: soon });
+      await expect(changeCheckpoint(dir, t.id, expectedOf(changed), { ...DECISION, dueAt: soon }, ACTOR)).rejects.toThrow(/already past/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("G7: clearing each field removes it from the record and the digest; the clear voids an answer like any change", async () => {

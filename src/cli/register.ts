@@ -5289,7 +5289,10 @@ export function registerLessonCommand(yargs: Argv): Argv {
                 .option("source", {
                   type: "string",
                   demandOption: true,
-                  describe: `Lesson source (${LESSON_SOURCES.join(", ")})`,
+                  // ISS-1189 pins these as the required flag's usage choices, so
+                  // create keeps yargs choices (ISS-1482: list and update use the shared text).
+                  choices: [...LESSON_SOURCES],
+                  describe: "Lesson source",
                 })
                 .option("supersedes", {
                   type: "string",

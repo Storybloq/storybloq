@@ -749,6 +749,8 @@ With `git-refs`, `team init` also adds `remote-ref-reservations` to `team.requir
 
 Team repos created before the fence carry `schemaVersion: 2`. To upgrade an existing team repo: wait until every teammate runs a 1.5.0+ CLI, then set `schemaVersion` to 3 manually (or re-run `storybloq team init`, which performs the same upgrade). Older Mac app builds show a schemaVersion-3 project as read-only until updated; no data is lost.
 
+An owner checkpoint's `checkpointEvidenceMode` carries two meanings: its evidence mode (absent for ordinary evidence, `immutable` for stored revisions) and whether the checkpoint has guidance (a recommendation, a default if unanswered, or a due date). A checkpoint with guidance is stamped `guided` or `immutable-guided`. A CLI older than guidance reads those values as an unknown mode and refuses to change, resolve or add evidence to that checkpoint, so it can never store a digest that leaves the guidance out; it still reads the checkpoint and can make unrelated edits to the ticket. Clearing all three guidance fields removes the stamp. A checkpoint an older CLI changed before the stamp existed is reported as such and stays pending until `checkpoint change` restates it.
+
 ### Upgrading a repo that predates `.story/.gitignore`
 
 `team init` and `team setup` write `.story/.gitignore` covering the machine-local files (`sessions/`, `snapshots/`, `status.json`, `federation-cache.json`, `channel-inbox/`). A gitignore does not untrack files that are already tracked, so a project that adopted storybloq before the gitignore existed may already have ephemeral files in git history. Check once and untrack them:

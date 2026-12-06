@@ -271,8 +271,8 @@ describe("immutable evidence mode", () => {
     const work = await newTicket(dir);
     await attachCheckpoint(dir, work, { owner: "owner", content: DECISION, actor: ACTOR, evidenceMode: "immutable" });
     expect((await ticketOnDisk(dir, work)).checkpointEvidenceMode).toBe("immutable");
-    expect(parseEvidenceMode(raw)).toEqual({ kind: "immutable" });
-    expect(parseEvidenceMode({})).toEqual({ kind: "legacy" });
+    expect(parseEvidenceMode(raw)).toEqual({ kind: "immutable", guided: false });
+    expect(parseEvidenceMode({})).toEqual({ kind: "legacy", guided: false });
   });
 
   it("attach refuses a ticket that already carries a mode, nothing written", async () => {

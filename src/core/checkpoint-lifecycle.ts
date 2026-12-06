@@ -32,6 +32,13 @@ import {
   isWellFormedText,
   parseEvidenceMode,
   parseOwnerCheckpoint,
+  EVIDENCE_MODE_FIELD,
+  GUIDANCE_STAMP_MISMATCH,
+  GUIDANCE_STRIPPED,
+  evidenceModeValue,
+  guidanceStampMismatch,
+  guidanceStripped,
+  hasCheckpointGuidance,
   type CheckpointHistoryEntry,
   type CheckpointKind,
   type CheckpointResolution,
@@ -291,6 +298,15 @@ function assertCheckpointsEnabled(state: ProjectState): void {
 export type CheckpointEvidenceMode = "immutable";
 
 /** Immutable evidence needs a project stamped at schema 5; checked under the lock, never upgraded here. */
+/**
+ * ISS-1436: the checkpointEvidenceMode a record carries, written in the same
+ * write as the record: the base mode, guided when any guidance is present.
+ * `undefined` removes the field.
+ */
+function stampFields(base: "legacy" | "immutable", record: OwnerCheckpoint): Partial<Ticket> {
+  return { [EVIDENCE_MODE_FIELD]: evidenceModeValue(base, hasCheckpointGuidance(record)) } as Partial<Ticket>;
+}
+
 function evidenceModeFields(state: ProjectState, mode: CheckpointEvidenceMode | undefined): Partial<Ticket> {
   if (mode === undefined) return {};
   if (mode !== "immutable") throw new CliValidationError("invalid_input", `Unknown checkpoint evidence mode "${String(mode)}": the only mode is immutable`);
@@ -400,7 +416,7 @@ export async function buildCheckpointTicketUnlocked(
   }, state, root);
   if (args.evidenceMode === "immutable") await assertStoredRevisions(root, ticket, args.content.evidenceRefs ?? []);
   const record = freshRecord(args.owner, args.content, by, new Date().toISOString());
-  return { ...ticket, ...modeFields, ownerCheckpoint: record } as Ticket;
+  return { ...ticket, ...modeFields, ...stampFields(args.evidenceMode ?? "legacy", record), ownerCheckpoint: record } as Ticket;
 }
 
 /**
@@ -437,7 +453,7 @@ export async function attachCheckpoint(
     }
     if (args.evidenceMode === "immutable") await assertStoredRevisions(root, ticket, args.content.evidenceRefs ?? []);
     const record = freshRecord(args.owner, args.content, by, new Date().toISOString());
-    updated = await writeCheckpoint(ticket, record, modeFields, state, root);
+    updated = await writeCheckpoint(ticket, record, { ...modeFields, ...stampFields(args.evidenceMode ?? "legacy", record) }, state, root);
   });
   if (!updated) throw new Error("Checkpoint not attached");
   return updated;
@@ -481,9 +497,11 @@ export async function resolveCheckpoint(root: string, id: string, expected: Expe
     assertActive(ticket, cp, "resolve");
     const mode = assertEvidenceModeSupported(ticket, "resolve");
     if (checkpointApproved(ticket)) throw new CliValidationError("conflict", `${label} is already approved at this revision; reopen or change it first`);
+    if (guidanceStripped(cp)) throw new CliValidationError("conflict", `${label}: ${GUIDANCE_STRIPPED}, then resolve.`);
     if (checkpointDigest(cp) !== cp.digest) {
       throw new CliValidationError("conflict", `${label}: the stored digest does not match the checkpoint's content, so what would be approved is ambiguous. Change it to restate the content, then resolve.`);
     }
+    if (guidanceStampMismatch(ticket)) throw new CliValidationError("conflict", `${label}: ${GUIDANCE_STAMP_MISMATCH}, then resolve.`);
     if (cp.kind === "acceptance" && (args.artifactRef === undefined || args.artifactRef.length === 0)) {
       throw new CliValidationError("invalid_input", `${label} is an acceptance checkpoint: name the reviewed artifact (artifactRef)`);
     }
@@ -611,7 +629,9 @@ async function writeChanged(ticket: Ticket, cp: OwnerCheckpoint, content: Checkp
     digest,
   } as OwnerCheckpoint;
   const record = validated({ ...after, history: [...cp.history, historyEntry(after, "changed", by, at, { displaced: cp.resolution })] });
-  return writeCheckpoint(ticket, record, { status: "open", completedDate: null }, state, root);
+  // ISS-1436: the stamp follows the guidance in the same write, which also repairs a mismatch.
+  const base = assertEvidenceModeSupported(ticket, "change");
+  return writeCheckpoint(ticket, record, { status: "open", completedDate: null, ...stampFields(base, record) }, state, root);
 }
 
 // --- evidence (T-538) -------------------------------------------------------------------
@@ -824,7 +844,10 @@ export async function settleCheckpointConflict(
   if (sel.lifecycle === "retired") history.push(historyEntry(after, "retirement-adopted", actor, at));
   const record = validated({ ...after, history });
   const fields: Record<string, unknown> = approvedSide ? { status: "open", completedDate: null } : {};
-  const next = { ...resolved, ...fields, ownerCheckpoint: record } as Ticket;
+  // ISS-1436: the selected side's stamp is restated from its guidance in the same write.
+  const mode = parseEvidenceMode(resolved);
+  const stamp = mode.kind === "unsupported" ? {} : stampFields(mode.kind, record);
+  const next = { ...resolved, ...fields, ...stamp, ownerCheckpoint: record } as Ticket;
   await writeTicketUnlocked(next, root, { authority, touch: false });
   return next;
 }

@@ -248,6 +248,8 @@ export function checkpointApproved(ticket: CheckpointTicket): boolean {
   if (cp.lifecycle !== "active" || ticket.status !== "complete" || r === undefined) return false;
   if (r.generation !== cp.generation || r.revision !== cp.revision || r.digest !== cp.digest) return false;
   if (checkpointDigest(cp) !== cp.digest) return false;
+  // ISS-1436: guidance without its stamp (or the stamp alone) is never approved; the next change repairs it.
+  if (guidanceStampMismatch(ticket)) return false;
   return cp.kind !== "acceptance" || r.artifactRef !== undefined;
 }
 
@@ -279,21 +281,83 @@ export function checkpointState(ticket: CheckpointTicket): CheckpointDisplayStat
 export const EVIDENCE_MODE_FIELD = "checkpointEvidenceMode";
 
 export type ParsedEvidenceMode =
-  | { readonly kind: "legacy" }
-  | { readonly kind: "immutable" }
+  | { readonly kind: "legacy"; readonly guided: boolean }
+  | { readonly kind: "immutable"; readonly guided: boolean }
   | { readonly kind: "unsupported"; readonly value: unknown };
 
 /**
- * Absent is legacy. "immutable" is the only other value this CLI knows; any
- * other value, a typo or a mode from a newer CLI, is unsupported and never
- * read as legacy, so no write applies the weaker rules to it.
+ * ISS-1436: `checkpointEvidenceMode` carries TWO meanings. Its base is the
+ * T-538 evidence mode (absent = legacy, or immutable); a `-guided` form also
+ * says the checkpoint carries guidance (recommendation, defaultOnSilence or
+ * dueAt). An older CLI reads any value but absent and "immutable" as an
+ * unknown mode and refuses to change, resolve or add evidence to it, so it
+ * can never store a digest that leaves the guidance out. Every reader goes
+ * through `parseEvidenceMode`; never compare the raw string.
+ */
+export const EVIDENCE_MODE_VALUES = {
+  legacy: { plain: undefined, guided: "guided" },
+  immutable: { plain: "immutable", guided: "immutable-guided" },
+} as const;
+
+/**
+ * Absent is legacy; "immutable", "guided" and "immutable-guided" are the
+ * other values this CLI knows. Any other value, a typo or a mode from a newer
+ * CLI, is unsupported and never read as legacy, so no write applies the
+ * weaker rules to it.
  */
 export function parseEvidenceMode(ticket: object): ParsedEvidenceMode {
-  if (!Object.prototype.hasOwnProperty.call(ticket, EVIDENCE_MODE_FIELD)) return { kind: "legacy" };
+  if (!Object.prototype.hasOwnProperty.call(ticket, EVIDENCE_MODE_FIELD)) return { kind: "legacy", guided: false };
   const value = (ticket as Record<string, unknown>)[EVIDENCE_MODE_FIELD];
-  if (value === undefined) return { kind: "legacy" };
-  if (value === "immutable") return { kind: "immutable" };
+  if (value === undefined) return { kind: "legacy", guided: false };
+  if (value === "immutable") return { kind: "immutable", guided: false };
+  if (value === "guided") return { kind: "legacy", guided: true };
+  if (value === "immutable-guided") return { kind: "immutable", guided: true };
   return { kind: "unsupported", value };
+}
+
+/** ISS-1436: the stored value for a base mode with or without guidance (undefined = the field is absent). */
+export function evidenceModeValue(base: "legacy" | "immutable", guided: boolean): string | undefined {
+  return guided ? EVIDENCE_MODE_VALUES[base].guided : EVIDENCE_MODE_VALUES[base].plain;
+}
+
+/** ISS-1436: true when the checkpoint carries any guidance field. */
+export function hasCheckpointGuidance(cp: Pick<OwnerCheckpoint, "recommendation" | "defaultOnSilence" | "dueAt">): boolean {
+  return cp.recommendation !== undefined || cp.defaultOnSilence !== undefined || cp.dueAt !== undefined;
+}
+
+export const GUIDANCE_STAMP_MISMATCH =
+  "its guidance and its checkpointEvidenceMode disagree (guidance needs the guided mode, and the guided mode needs guidance); restate it with checkpoint change";
+export const GUIDANCE_STRIPPED =
+  "an older storybloq changed this checkpoint without its guidance; restate it with checkpoint change";
+
+/**
+ * ISS-1436 consistency: guidance without the guided stamp, or the stamp
+ * without guidance. Such a checkpoint is never approved; its next change
+ * repairs it. Undefined when the ticket is consistent or not readable.
+ */
+export function guidanceStampMismatch(ticket: object): boolean {
+  const p = parseOwnerCheckpoint(ticket);
+  const mode = parseEvidenceMode(ticket);
+  if (p.kind !== "ok" || mode.kind === "unsupported") return false;
+  return mode.guided !== hasCheckpointGuidance(p.checkpoint);
+}
+
+/**
+ * ISS-1436 option 3: the stored digest verifies only without the guidance
+ * fields, which is what an older CLI's change or evidence-add leaves.
+ */
+export function guidanceStripped(cp: OwnerCheckpoint): boolean {
+  if (!hasCheckpointGuidance(cp) || checkpointDigest(cp) === cp.digest) return false;
+  return checkpointDigest({ kind: cp.kind, question: cp.question, criteria: cp.criteria, evidenceRefs: cp.evidenceRefs }) === cp.digest;
+}
+
+/** The plain-language reason a guided checkpoint cannot be approved as stored, or undefined. */
+export function guidanceNotice(ticket: object): string | undefined {
+  const p = parseOwnerCheckpoint(ticket);
+  if (p.kind !== "ok") return undefined;
+  if (guidanceStripped(p.checkpoint)) return GUIDANCE_STRIPPED;
+  if (guidanceStampMismatch(ticket)) return GUIDANCE_STAMP_MISMATCH;
+  return undefined;
 }
 
 /**

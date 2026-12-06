@@ -1361,6 +1361,7 @@ export function formatCheckpointLine(s: CheckpointSummary): string {
   if (what) parts.push(`${s.kind === "acceptance" ? "criteria" : "question"}: ${checkpointText(what)}`);
   if (s.expected) parts.push(`expected ${expectedFlags(s)}`);
   if (s.reason) parts.push(`unrecognized: ${checkpointText(s.reason)}`);
+  if (s.notice) parts.push(`note: ${checkpointText(s.notice)}`);
   return `- ${parts.join(" | ")}`;
 }
 
@@ -1374,6 +1375,7 @@ function checkpointDetailLines(s: CheckpointSummary): string[] {
   if (s.criteria !== undefined) lines.push(`Criteria: ${checkpointText(s.criteria)}`);
   if (s.expected) lines.push(`Expected state: ${expectedFlags(s)}`);
   if (s.reason) lines.push(`Unrecognized: ${checkpointText(s.reason)}`);
+  if (s.notice) lines.push(`Note: ${checkpointText(s.notice)}`);
   return lines;
 }
 

@@ -13,7 +13,7 @@ import type { RulingScanCompleteness } from "./ruling-loader.js";
 import { buildSuccessorIndex, buildCitationResolutionContext, citationWarningText, lifecycleMapFor, resolveCitation, type UpwardBoard } from "./ruling.js";
 import { classifyLifecycle, endingEvidenceProblems, endingOf, isEffectivelyAccepted, todayUtc } from "./ruling-lifecycle.js";
 import { RESERVED_RESPONSE_KEYS, dispositionEvidenceView, dispositionRefForm, effectiveResolutionKind, resolutionKindView, ticketResolutionKindView } from "./resolution-kind.js";
-import { hasOwnerCheckpoint, parseEvidenceMode } from "./owner-checkpoint.js";
+import { guidanceNotice, hasOwnerCheckpoint, parseEvidenceMode } from "./owner-checkpoint.js";
 import { RULING_CANONICAL_ID_REGEX } from "../models/types.js";
 import { buildLineageGraph, type LineageScan, type ScannedFile } from "./handover-lineage.js";
 import { ADDENDA_LIMIT, AddendumSchema, readAddenda } from "./addenda.js";
@@ -226,9 +226,17 @@ export function validateProject(
     findings.push({
       level: "error",
       code: "checkpoint_evidence_mode_unsupported",
-      message: `${displayIdOf(t)}: checkpointEvidenceMode ${JSON.stringify(mode.value)} is not a mode this CLI knows (only "immutable"); the checkpoint cannot be resolved or changed until the file is fixed by hand or storybloq is updated.`,
+      message: `${displayIdOf(t)}: checkpointEvidenceMode ${JSON.stringify(mode.value)} is not a mode this CLI knows (only "immutable", "guided" and "immutable-guided"); the checkpoint cannot be resolved or changed until the file is fixed by hand or storybloq is updated.`,
       entity: t.id,
     });
+  }
+
+  // ISS-1436: guidance an older CLI stripped from the digest, or guidance and
+  // its guided stamp out of step. Either way the checkpoint stays pending.
+  for (const t of state.tickets) {
+    const notice = guidanceNotice(t);
+    if (notice === undefined) continue;
+    findings.push({ level: "warning", code: "checkpoint_guidance_inconsistent", message: `${displayIdOf(t)}: ${notice}.`, entity: t.id });
   }
 
   // T-538 S2: the setup field (core/setup-meta.ts). An item key is owned by

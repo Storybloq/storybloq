@@ -54,16 +54,18 @@ const TICKET_RULES: Record<string, MergeRule> = {
 
   // T-537: a checkpoint's record and a dependent's evidence travel with the
   // status they justify, so a divergence never merges one without the other.
-  status: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "resolutionKind"], onDivergence: "keep-ours" },
-  completedDate: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "resolutionKind"], onDivergence: "keep-ours" },
-  lifecycle: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "resolutionKind"], onDivergence: "keep-ours" },
-  ownerCheckpoint: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "resolutionKind"], onDivergence: "keep-ours" },
-  checkpointEvidence: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "resolutionKind"], onDivergence: "keep-ours" },
+  status: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"], onDivergence: "keep-ours" },
+  completedDate: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"], onDivergence: "keep-ours" },
+  lifecycle: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"], onDivergence: "keep-ours" },
+  ownerCheckpoint: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"], onDivergence: "keep-ours" },
+  checkpointEvidence: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"], onDivergence: "keep-ours" },
+  // ISS-1436: the evidence mode's guided stamp follows the checkpoint's guidance, so it travels with the record.
+  checkpointEvidenceMode: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"], onDivergence: "keep-ours" },
   // T-486 U2: a withdrawal binds to the completion it explains. On a
   // divergence the body keeps OUR side whole: a per-member fallback to base
   // could pair base's completion with a side's withdrawal, an effective state
   // neither side wrote and no write guard saw.
-  resolutionKind: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "resolutionKind"], onDivergence: "keep-ours" },
+  resolutionKind: { kind: "coupled", group: "ticket-status", members: ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"], onDivergence: "keep-ours" },
 
   // T-475: earmark is a single self-contained discriminated-union field, so
   // it is hard-conflict rather than "coupled" -- "coupled" groups in this

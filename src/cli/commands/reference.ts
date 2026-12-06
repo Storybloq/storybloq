@@ -139,7 +139,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "issue search",
-    description: "Possible duplicates: --title or --finding, and --location or --components",
+    description: "Find possible duplicates of a new finding",
     usage: "storybloq issue search [--title <text>] [--finding <text>] [--location <path>] [--components <c>] [--format <json|md>]",
     flags: ["--title", "--finding", "--location", "--components", "--format"],
   },

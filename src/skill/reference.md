@@ -4,7 +4,7 @@
 
 ### JSON output envelope
 
-`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: the file exists but failed to load. Partial loads add `warnings`, exit 3. `--raw` unwraps success `data`, preserves errors, drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes; all of these reject `--raw`. `--help` names each shape. Round-trip via JSON: `update --stdin` strips render fences and warns.
+`--format json` returns `{"version":1,"data":...}` or `{"version":1,"error":{"code":...,"message":...}}`; `invalid_record`: a file that failed to load. Partial loads add `warnings`, exit 3. `--raw` unwraps success `data`, preserves errors, drops warnings; the exit code still signals them. `gc`, `conflicts list/show`, `resolve` and `team reserve` return `{"ok","data"}`; `team init/setup`, `session list/show` and Bus commands have their own shapes; all of these reject `--raw`. `--help` names each shape. Round-trip via JSON: `update --stdin` strips render fences and warns.
 
 Positionals follow the command; ? marks optional flags. `--help` gives types and choices, `reference --format json` full usage.
 
@@ -29,7 +29,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **checkpoint resolve-conflict <id>** (--use?, --field?, --value?, --actor?, --format?, --commit?) - Settle a checkpoint merge conflict; a selected approval returns to pending (CLI-only)
 - **checkpoint list** (--state?, --format?) - Owner checkpoints with the state a change must name (CLI-only)
 - **issue list** (--status?, --severity?, --component?, --phase?, --disposition?, --actionable?, --non-actionable?, --resolution-kind?, --priority?, --waiting-on?, --possible-duplicates?, --format?) - List issues with optional filters
-- **issue search** (--title?, --finding?, --location?, --components?, --format?) - Possible duplicates: --title or --finding, and --location or --components
+- **issue search** (--title?, --finding?, --location?, --components?, --format?) - Find possible duplicates of a new finding
 - **issue get <id>** (--format?) - Get issue details by ID
 - **issue create** (--title, --severity, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --force-new?, --format?, --commit?) | **issue create** (--template, --format?) - Create a new issue
 - **issue update <id>** (--status?, --title?, --severity?, --impact?, --stdin?, --resolution?, --order?, --phase?, --keep-absent?, --clear-cites-rulings?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --resolution-kind?, --duplicate-of?, --disposition?, --reason?, --ref?, --clear-disposition?, --priority?, --waiting-on?, --format?, --commit?) - Update an issue

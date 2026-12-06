@@ -110,7 +110,7 @@ describe("reference command", () => {
 
   it("the JSON envelope paragraph names invalid_record and what it means (ISS-1430)", () => {
     const line = handleReference("md").split("\n").find((l) => l.startsWith("`--format json` returns"));
-    expect(line).toContain("`invalid_record`: the file exists but failed to load.");
+    expect(line).toContain("`invalid_record`: a file that failed to load.");
   });
 
   it("reference.md matches handleReference output (drift detection)", () => {

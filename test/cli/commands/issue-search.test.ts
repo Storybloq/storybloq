@@ -104,7 +104,7 @@ describe("ISS-1431 issue search (handler)", () => {
 
 describe("ISS-1431 issue search: the reference entry and the one-line Markdown", () => {
   it("the generated reference renders the command with optional flags and says what to pass", () => {
-    expect(handleReference("md")).toContain("- **issue search** (--title?, --finding?, --location?, --components?, --format?) - Possible duplicates: --title or --finding, and --location or --components\n");
+    expect(handleReference("md")).toContain("- **issue search** (--title?, --finding?, --location?, --components?, --format?) - Find possible duplicates of a new finding\n");
   });
 
   it("stored titles, locations and components with Markdown syntax and line breaks stay on one line; JSON keeps them", async () => {

@@ -5,9 +5,10 @@
  * Part 2a holds the close's preconditions and the first half of its locked
  * phase: the reviewed head's ledger is read outside the lock, then, under the
  * close lock, the live board must equal it and the ticket's record must be
- * exactly head's. Deciding the completion, building the closing commit and
- * the final gate follow in parts 2b to 2d; until then a close that passes
- * every check here holds, naming what is not built.
+ * exactly head's. Part 2b decides the completion and prepares the closing
+ * record (with the landing appended) without writing it. Building the closing
+ * commit and the final gate follow in parts 2c and 2d; until then a close
+ * that passes every check here holds, naming what is not built.
  */
 import { readFile, realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
@@ -27,6 +28,8 @@ export const CLOSE_PREPUSH_DEADLINE_MS = 20_000;
 export interface LandCloseHooks {
   /** Test seam: runs just before the clock starts and the close lock is requested. */
   readonly beforeLock?: () => Promise<void> | void;
+  /** Test seam: sees the prepared closing record, after its validation. */
+  readonly afterPrepare?: (op: { readonly target: string; readonly content: string }) => Promise<void> | void;
 }
 
 export interface LandCloseOptions {
@@ -35,6 +38,8 @@ export interface LandCloseOptions {
   /** The pre-push budget; CLOSE_PREPUSH_DEADLINE_MS by default. */
   readonly prepushDeadlineMs?: number;
   readonly hooks?: LandCloseHooks;
+  /** Caller policy on the closing record's exact bytes, as a persisting write would run it. */
+  readonly validatePreparedContent?: (content: string) => void | Promise<void>;
 }
 
 /** A close refusal; land reports it as a hold at step `close`. */
@@ -54,6 +59,8 @@ export interface ClosePlan {
   /** The ticket record below `top`, posix separators. */
   readonly recordPath: string;
   readonly recordAbs: string;
+  /** The ticket's canonical id. */
+  readonly ticketId: string;
   /** `refs/heads/<name>`, checked out in this worktree at the reviewed head. */
   readonly branchRef: string;
 }
@@ -69,7 +76,7 @@ const posix = (p: string): string => p.split(sep).join("/");
 export async function closePreconditions(input: {
   readonly top: string;
   readonly boardRoot: string | null;
-  readonly item: { readonly kind: "ticket" | "issue"; readonly path: string; readonly status: string } | null;
+  readonly item: { readonly kind: "ticket" | "issue"; readonly id: string; readonly path: string; readonly status: string } | null;
   readonly head: string;
   readonly git: GitText;
 }): Promise<ClosePlan> {
@@ -98,6 +105,7 @@ export async function closePreconditions(input: {
     boardPath: posix(relative(top, board)),
     recordPath: posix(relative(top, recordAbs)),
     recordAbs,
+    ticketId: item.id,
     branchRef,
   };
 }
@@ -108,6 +116,8 @@ export interface CloseContext {
   readonly env: NodeJS.ProcessEnv;
   readonly snapshotTimeoutMs: number;
   readonly options: LandCloseOptions;
+  /** The landing entry the closing record carries. */
+  readonly landing: Record<string, unknown>;
 }
 
 /**
@@ -151,11 +161,22 @@ export async function closeUnderLock(ctx: CloseContext): Promise<never> {
         throw new CloseRefusal((err as Error).message);
       }
       checkDeadline();
-      throw new CloseRefusal("the closing commit is not built in this build (T-576 part 2a)");
+      const existing = state.ticketByID(ctx.plan.ticketId);
+      if (!existing) throw new CloseRefusal("the ticket is not on the board");
+      const { prepareCloseCompletion } = await import("../cli/commands/ticket.js");
+      const prepared = await prepareCloseCompletion(ctx.plan.boardRoot, state, existing, ctx.landing, {
+        ...(ctx.options.validatePreparedContent ? { validatePreparedContent: ctx.options.validatePreparedContent } : {}),
+      });
+      if (prepared.kind === "refused") throw new CloseRefusal(prepared.reason);
+      await ctx.options.hooks?.afterPrepare?.(prepared.op);
+      checkDeadline();
+      throw new CloseRefusal(NOT_BUILT);
     });
   } catch (err) {
     if (err instanceof CloseRefusal) throw err;
     throw new CloseRefusal((err as Error).message);
   }
-  throw new CloseRefusal("the closing commit is not built in this build (T-576 part 2a)");
+  throw new CloseRefusal(NOT_BUILT);
 }
+
+const NOT_BUILT = "the closing commit is not built in this build (T-576 part 2b)";

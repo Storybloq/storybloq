@@ -612,7 +612,7 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         closePlan = await closeStep(() => closePreconditions({
           top,
           boardRoot: opts.boardRoot,
-          item: { kind, path: target!.path, status: String((record as { status?: unknown }).status) },
+          item: { kind, id: target!.id, path: target!.path, status: String((record as { status?: unknown }).status) },
           head: result.sha,
           git: gitText,
         }));
@@ -770,7 +770,24 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     if (opts.close !== undefined && closePlan !== null) {
       current = "close";
       const plan = closePlan;
-      await closeStep(() => closeUnderLock({ plan, head: result.sha, env, snapshotTimeoutMs: LOCAL_TIMEOUT_MS, options: opts.close! }));
+      // The landing the closing record carries: the reviewed head, the base it
+      // lands on, and the pre-push steps, all passed.
+      let landedAt: string;
+      try {
+        landedAt = clock().toISOString();
+      } catch (err) {
+        throw new Held("close", `the clock could not be read: ${(err as Error).message}`);
+      }
+      const landing: LandReceiptEntry = {
+        sha: result.sha,
+        remote: opts.remote,
+        remoteUrl: destination,
+        branch: opts.branch,
+        priorTip: tip,
+        landedAt,
+        steps: steps.map((s) => ({ step: s.step, outcome: s.outcome })),
+      };
+      await closeStep(() => closeUnderLock({ plan, head: result.sha, env, snapshotTimeoutMs: LOCAL_TIMEOUT_MS, options: opts.close!, landing: { ...landing } }));
       pass("close");
     }
 

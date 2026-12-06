@@ -1,3 +1,5 @@
+import { assertPreparedWritesCurrent } from "../../core/project-loader.js";
+import type { PreparedContentValidation } from "../../core/update-write-hooks.js";
 import { ledgerStateLine } from "../../core/ledger-state.js";
 import { displayIdOf } from "../../core/resolver.js";
 import { readyView, type ReadyView } from "../../core/landing-ready.js";
@@ -20,7 +22,7 @@ import {
 import { clearSameSessionEarmark } from "../../core/earmarks.js";
 import { collectCompletionOwnership, CompletionOwnershipUnavailable } from "../../core/status-authority.js";
 import { validateProject } from "../../core/validation.js";
-import { assertCheckpointEligible, completeDependent, describeCheckpointBlock, describeIneligible, evidenceFor } from "../../core/checkpoint-evidence.js";
+import { assertCheckpointEligible, completeDependent, describeCheckpointBlock, describeIneligible, evidenceFor, prepareCompletionWrite } from "../../core/checkpoint-evidence.js";
 import { checkpointState, hasOwnerCheckpoint, pendingCheckpointBlockers } from "../../core/owner-checkpoint.js";
 import { assertWithdrawable } from "../../core/ticket-withdrawal.js";
 import { ticketJsonBody } from "../../core/resolution-kind.js";
@@ -598,11 +600,15 @@ export async function handleTicketCreate(
  * be circular. `--force` is the administrative bypass, expressed as a fully
  * permissive guard rather than a branch around it, so there is one code path.
  */
+/** Test seam (T-576 parity rows): counts ownership lookups. No behaviour. */
+export const completionGuardSeams: { onLookup: () => void } = { onLookup: () => {} };
+
 async function resolveCompletionGuard(
   root: string,
   ticket: Ticket,
   force: boolean,
 ): Promise<CompletionGuardOptions> {
+  completionGuardSeams.onLookup();
   if (force) {
     return { completingUser: ticket.claim?.user ?? null, activeEpochs: [], authorized: true };
   }
@@ -948,6 +954,75 @@ export async function handleTicketUpdate(
     return { output: JSON.stringify(successEnvelope(ticketJsonBody(updatedTicket)), null, 2), ...(warnings && { warnings }) };
   }
   return { output: `Updated ticket ${displayIdOf(updatedTicket)}: ${updatedTicket.title}`, ...(warnings && { warnings }) };
+}
+
+/**
+ * T-576: the completion `land --close` publishes, built with the update
+ * handler's own helpers in the handler's order, for the one transition the
+ * close admits: an open ticket to complete, with no other field, no force,
+ * no withdrawal and the completion check asked. Nothing is written. The
+ * caller holds the close lock; `state` is the board loaded under it.
+ *
+ * With `landing`, the entry is appended to the record's landings and the
+ * single preparation carries both the completion-evidence and the
+ * landing-append authorities. The prepared bytes are then checked as a
+ * persisting write would check them (`assertPreparedWritesCurrent`, then the
+ * caller's validator), without persisting them.
+ */
+export async function prepareCloseCompletion(
+  root: string,
+  state: ProjectState,
+  existing: Ticket,
+  landing: Record<string, unknown> | null,
+  hooks?: PreparedContentValidation,
+): Promise<{ readonly kind: "refused"; readonly reason: string } | { readonly kind: "prepared"; readonly ticket: Ticket; readonly op: { target: string; content: string } }> {
+  const label = displayIdOf(existing);
+  if (existing.status === "complete") return { kind: "refused", reason: `${label} is already complete` };
+  const refusal = await completionCheckRefusal(root, state, existing.id, label);
+  if (refusal !== null) return { kind: "refused", reason: refusal };
+  const built: Ticket = withPriorityFields<Ticket>({ ...existing, status: "complete", completedDate: todayISO() }, {});
+  let ticket: Ticket = built;
+  if (Object.hasOwn(built, "resolutionKind")) {
+    const { resolutionKind: _dropped, ...rest } = built;
+    ticket = rest as Ticket;
+  }
+  const guard: CompletionGuardOptions = hasClaimMaterial(ticket)
+    ? await resolveCompletionGuard(root, existing, false)
+    : { completingUser: null, activeEpochs: [] };
+  const completion = clearClaimOnComplete(ticket, guard);
+  if (completion.rejected) {
+    return {
+      kind: "refused",
+      reason: `Cannot complete ${displayIdOf(ticket)}: it is claimed by ` +
+        `${ticket.claim?.user ?? "another session"} and this caller cannot prove ownership` +
+        (guard.completingUser === null ? " (git user.email is not configured)" : "") +
+        `. Completing it would take the ticket from a session still working on it. ` +
+        `If that is intended, re-run with --force.`,
+    };
+  }
+  let finalTicket = completion.ticket;
+  if (existing.claimedBySession) finalTicket = clearSameSessionEarmark(finalTicket, existing.claimedBySession).item;
+  validatePostWriteState(finalTicket, state, false);
+  const candidate: Record<string, unknown> = { ...finalTicket };
+  if (landing !== null) {
+    const prior = (existing as Record<string, unknown>).landings;
+    if (prior !== undefined && !Array.isArray(prior)) return { kind: "refused", reason: "existing landings is not an array" };
+    candidate.landings = [...((prior as unknown[] | undefined) ?? []), landing];
+  }
+  const prepared = await prepareCompletionWrite(state, candidate as Ticket, root, landing !== null ? { receiptsAuthority: LANDING_APPEND_AUTHORITY } : {});
+  if (prepared.kind === "checkpoint-blocked") {
+    return {
+      kind: "refused",
+      reason: describeCheckpointBlock(label, prepared.checkpoints.map((c) => {
+        const t = state.ticketByID(c);
+        return t ? displayIdOf(t) : c;
+      })),
+    };
+  }
+  const { ticket: closed, op } = prepared;
+  assertPreparedWritesCurrent(root, [op]);
+  await hooks?.validatePreparedContent?.(op.content);
+  return { kind: "prepared", ticket: closed, op };
 }
 
 export async function handleTicketMetaSet(

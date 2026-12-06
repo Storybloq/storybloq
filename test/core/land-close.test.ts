@@ -17,7 +17,7 @@ let restoreGit: () => void;
 beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
 
-const NOT_BUILT = "the closing commit is not built in this build (T-576 part 2a)";
+const NOT_BUILT = "the closing commit is not built in this build (T-576 part 2b)";
 
 function expectCloseHold(run: LandRun, reason: string): void {
   expect(run.result.status).toBe("held");

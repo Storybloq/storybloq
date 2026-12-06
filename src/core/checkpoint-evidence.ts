@@ -11,6 +11,7 @@
  */
 import { COMPLETION_EVIDENCE_AUTHORITY, CONFLICT_EVIDENCE_AUTHORITY } from "./checkpoint-guard.js";
 import type { VerificationWriteAuthority } from "./setup-verification-guard.js";
+import type { ReceiptsWriteAuthority } from "./receipts-guard.js";
 import {
   checkpointApproved,
   checkpointDigest,
@@ -87,7 +88,7 @@ export async function completeDependent(state: CheckpointResolver, candidate: Ti
  * setup-apply's restore-planned; S3a-2: setup-verify, which passes its
  * verification authority through). Nothing is written here.
  */
-export async function prepareCompletionWrite(state: CheckpointResolver, candidate: Ticket, root: string, options?: { verificationAuthority?: VerificationWriteAuthority }): Promise<
+export async function prepareCompletionWrite(state: CheckpointResolver, candidate: Ticket, root: string, options?: { verificationAuthority?: VerificationWriteAuthority; receiptsAuthority?: ReceiptsWriteAuthority }): Promise<
   | { readonly kind: "prepared"; readonly ticket: Ticket; readonly op: { target: string; content: string } }
   | { readonly kind: "checkpoint-blocked"; readonly checkpoints: readonly string[] }
 > {
@@ -101,7 +102,7 @@ export async function prepareCompletionWrite(state: CheckpointResolver, candidat
   if (evidence.length > 0) next.checkpointEvidence = evidence;
   else delete next.checkpointEvidence;
   const ticket = next as Ticket;
-  return { kind: "prepared", ticket, op: await prepareTicketWrite(ticket, root, { authority: COMPLETION_EVIDENCE_AUTHORITY, verificationAuthority: options?.verificationAuthority }) };
+  return { kind: "prepared", ticket, op: await prepareTicketWrite(ticket, root, { authority: COMPLETION_EVIDENCE_AUTHORITY, ...(options?.receiptsAuthority ? { receiptsAuthority: options.receiptsAuthority } : {}), verificationAuthority: options?.verificationAuthority }) };
 }
 
 /**

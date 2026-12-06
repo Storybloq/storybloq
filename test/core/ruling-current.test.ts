@@ -135,8 +135,11 @@ describe("T-567 C1 to C3: heads", () => {
     const root = await project();
     const older = await create(root, ["logs"], { date: "2026-11-01" });
     const newer = await create(root, ["logs"], { date: "2026-11-10" });
-    const sameDayFirst = await create(root, ["logs"], { date: "2026-11-05" });
-    const sameDaySecond = await create(root, ["logs"], { date: "2026-11-05" });
+    const sameDayA = await create(root, ["logs"], { date: "2026-11-05" });
+    const sameDayB = await create(root, ["logs"], { date: "2026-11-05" });
+    // The later createdAt goes to the lower id, so an id tie-break alone
+    // would order the pair the other way round.
+    const [sameDaySecond, sameDayFirst] = [sameDayA, sameDayB].sort() as [string, string];
     rewrite(root, sameDayFirst, (r) => ({ ...r, createdAt: "2026-11-05T01:00:00.000Z" }));
     rewrite(root, sameDaySecond, (r) => ({ ...r, createdAt: "2026-11-05T02:00:00.000Z" }));
     legacy(root, sameDayFirst, null);

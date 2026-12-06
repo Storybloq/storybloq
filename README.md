@@ -281,6 +281,26 @@ A retry with the same key and request is a no-op success, even on a resolved iss
 
 Two branches that both append record an ordinary field conflict. `storybloq conflicts show <id>` prints a ready command that resolves it with the union of every entry (piped through `--addenda-union` and `resolve --value-file=-` when long), or, when one id carries different bodies, every body and no command. For addenda, `--value` and `--value-file` require an array; `--use` selects the stored side unchanged. A non-array conflict side receives `--use` guidance rather than a union command.
 
+#### Refusing likely duplicates (opt-in)
+
+Refusal is off by default: `issue create` only advises, listing possible duplicates beside the issue it created. A project turns refusal on with:
+
+```bash
+storybloq config set-overrides --json '{"duplicatePolicy":"refuse"}'
+```
+
+Under `"refuse"` (CLI and MCP alike), a create is refused, with nothing written, when an open or in-progress issue is a likely duplicate. A candidate counts as one only when BOTH hold:
+1. it shares a location or component with the new issue, and its title, with leading `[...]` tags removed, overlaps the new title by at least 0.45 (a threshold fitted on this project's own issue history, so treat it as a starting point rather than a guarantee);
+2. it then passes the matcher's gates and scores at least 3.0.
+
+This is a bounded best-effort search, not an exhaustive one. Candidates meeting the first condition are ordered by title overlap, then display number, then canonical id, and at most 10 are scored for the second. A likely duplicate beyond those 10 is not searched: the create goes ahead and the usual advisory still reports it. If the check itself fails, the create goes ahead too (it fails open) and the reply carries a warning saying the duplicate check failed.
+
+The refusal names each candidate with the `issue append` command (CLI and MCP) that would add this finding to it, or why append would refuse. `--force-new` (MCP `forceNew: true`) files anyway; under the default it changes nothing.
+
+Unattended callers (review-lens filing and deferred-finding drains) are never refused. Under `"refuse"` they file and record the candidates' ids in `possibleDuplicates`; under the default they behave as before. `issue get` shows the recorded ids, `issue list --possible-duplicates` (MCP `possibleDuplicates: true`) lists open and in-progress issues that carry them, `status` counts them, and `issue meta unset <id> possibleDuplicates` clears one once reviewed.
+
+`status` prints a line while the policy is `"refuse"`. An older storybloq that rewrites `config.json` can drop the setting, which turns refusal off: the status line disappears and creates only advise again. Run the command above to turn it back on. A value other than `"advise"` or `"refuse"` is read as `"advise"`, and `validate` warns.
+
 ### Project
 
 | Command | Description |
@@ -321,9 +341,9 @@ Two branches that both append record an ordinary field conflict. `storybloq conf
 
 | Command | Description |
 |---------|-------------|
-| `storybloq issue list [--status] [--severity] [--component] [--phase] [--priority] [--waiting-on]` | List issues |
+| `storybloq issue list [--status] [--severity] [--component] [--phase] [--priority] [--waiting-on] [--possible-duplicates]` | List issues |
 | `storybloq issue get <id>` | Issue detail |
-| `storybloq issue create --title --severity --impact [--components] [--related-tickets] [--location] [--source-ref <json>] [--dedupe-key] [--created-by] [--priority] [--waiting-on]` | Create, with optional durable review evidence and retry identity |
+| `storybloq issue create --title --severity --impact [--components] [--related-tickets] [--location] [--source-ref <json>] [--dedupe-key] [--created-by] [--priority] [--waiting-on] [--force-new]` | Create, with optional durable review evidence and retry identity |
 | `storybloq issue update <id> [--status] [--title] [--severity] [--priority] [--waiting-on] [--source-ref <json>] ...` | Update |
 | `storybloq issue meta get\|set\|unset <id> [path] [value]` | Manage custom passthrough metadata |
 | `storybloq issue delete <id>` | Delete |

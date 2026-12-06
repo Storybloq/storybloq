@@ -134,6 +134,7 @@ Do NOT search source code for this. The full config.json schema is shown below. 
     "compactThreshold": "string (medium/high/critical; selects pressure limits and rotation trigger; default: high)",
     "reviewBackends": ["codex", "agent"],
     "handoverInterval": "number (default: 3)",
+    "duplicatePolicy": "advise | refuse (default advise; refuse rejects likely-duplicate issue creates)",
     "reviewEffort": "off | light | standard | thorough | size-mapped (default: size-mapped; one dial for how hard review works; standard is today's behavior exactly; see Review effort below)",
     "stages": {
       "WRITE_TESTS": {
@@ -200,7 +201,7 @@ Do NOT search source code for this. The full config.json schema is shown below. 
 
 ### Auto-compact window and usage (T-501)
 
-`autoCompactWindow` is a CLAUDE CODE setting, not a Storybloq one: it decides how large the context grows before Claude Code compacts it. Every turn re-sends the whole context, so allowing larger contexts can increase per-turn usage as the context grows. Storybloq recommends a ceiling of 450,000 tokens.
+`autoCompactWindow` is a CLAUDE CODE setting, not a Storybloq one: it decides how large the context grows before Claude Code compacts it. Every turn re-sends the whole context, so a larger window can raise per-turn usage as the context grows. Storybloq recommends a ceiling of 450,000 tokens.
 
 Claude Code merges it from three files, last DEFINED wins:
 
@@ -238,11 +239,11 @@ Full level table, the `off` semantics, and the `light` landing rule are in
 
 ### Health checks (/story health, T-502)
 
-`storybloq health` (MCP tool `storybloq_health`, skill route `/story health`) checks the tooling AROUND the project, not the ledger. It never edits a settings or config file, though a registry lookup may update the shared version cache; `--refresh` forces that lookup even when the cache is fresh. Every check is `ok`, `advise`, `skip`, or `error`, the run works to a 5 second soft budget, and a completed report exits 0 even when a check reports an error; only invalid arguments exit nonzero.
+`storybloq health` (MCP `storybloq_health`, skill `/story health`) checks the tooling AROUND the project, not the ledger. It never edits a settings or config file, though a registry lookup may update the shared version cache; `--refresh` forces that lookup even when the cache is fresh. Every check is `ok`, `advise`, `skip`, or `error`, the run works to a 5 second soft budget, and a completed report exits 0 even when a check reports an error; only invalid arguments exit nonzero.
 
-Two roots matter. Config comes from the `.story/` root (may be absent). Settings and MCP registrations come from the INVOCATION directory: the CLI's working directory, or the directory the MCP server was launched in. That directory is always reported as `projectDir` in the JSON result and in the header line of the text report.
+Two roots matter. Config comes from the `.story/` root (may be absent). Settings and MCP registrations come from the INVOCATION directory: the CLI's working directory, or the directory the MCP server was launched in. It is always reported as `projectDir` in the JSON result and the text report's header line.
 
-A layer Storybloq cannot READ is never reported as absent. Where the unreadable layer could change the verdict, the check returns `skip` with `unreadable: <path>` instead, so a permission error can never be dressed up as advice. `cross-session-inbound` is the strictest case: all four of its layers must be determinate.
+A layer Storybloq cannot READ is never reported as absent. Where the unreadable layer could change the verdict, the check returns `skip` with `unreadable: <path>` instead, so a permission error never reads as advice. `cross-session-inbound` is the strictest case: all four of its layers must be determinate.
 
 The six checks, with the advice each one pins:
 
@@ -257,9 +258,9 @@ The six checks, with the advice each one pins:
 
 `cross-session-inbound` is a Claude Code setting, so it is skipped under Codex. It merges four layers (managed, user, project, project-local); every layer must be readable or the check skips. When unset, a session running without permission prompts holds messages from your other sessions for manual review, which stalls pen/worker messaging. A session started with a `--settings` flag can replace the user value but not a managed one, and repository files only ever tighten.
 
-`hook-duplicates` reads only the user settings file (no project, local or managed layer) and identifies a row by its semantic command, the storybloq binary basename plus subcommand, never by the full path. Two rows collide when their matcher groups can fire for the same source; the deliberate `compact` plus `resume` pair does not. The check reports and picks no keeper: `storybloq setup-skill` keeps the row of the global launcher (the one `npm root -g` and `which storybloq` agree on) and prints each row it removed. It is skipped under Codex.
+`hook-duplicates` reads only the user settings file (no project, local or managed layer) and identifies a row by its semantic command, the storybloq binary basename plus subcommand, never the full path. Two rows collide when their matcher groups can fire for the same source; the deliberate `compact` plus `resume` pair does not. The check reports and picks no keeper: `storybloq setup-skill` keeps the row of the global launcher (the one `npm root -g` and `which storybloq` agree on) and prints each row it removed. It is skipped under Codex.
 
-`codex-bridge` resolves the registration by name across local, project, and user scope, highest precedence first, and only trusts a winner when no higher scope was unreadable. A server whose name looks like the bridge but whose launch command Storybloq does not recognise produces a `skip`, not a false `ok`.
+`codex-bridge` resolves the registration by name across local, project, and user scope, highest precedence first, and only trusts a winner when no higher scope was unreadable. A bridge-named server whose launch command Storybloq does not recognise produces `skip`, not a false `ok`.
 
 Turn checks off in `.story/config.json`. Omitted keys default to on; a non-boolean value falls back for that key alone rather than rejecting the file:
 

@@ -1,5 +1,6 @@
 import { ledgerStateLine } from "../../core/ledger-state.js";
 import { missingRefResult } from "./missing-ref.js";
+import { withListDiagnostics } from "../../core/record-diagnostics.js";
 import { oneLine } from "./issue-search.js";
 import { todayUtc } from "../../core/ruling-lifecycle.js";
 import { matchIssues, matchQueryUsable, type IssueMatch } from "../../core/issue-match.js";
@@ -231,7 +232,7 @@ export function handleIssueList(
     issues = issues.filter((i) => effectiveWaitingOn(i) === waitingOn);
   }
 
-  return { output: formatIssueList(issues, ctx.format, citationMapFor(issues, loadCitationContext(ctx.root))) };
+  return { output: withListDiagnostics(formatIssueList(issues, ctx.format, citationMapFor(issues, loadCitationContext(ctx.root))), ctx.format, "issue", ctx.state.excludedIssues) };
 }
 
 export function handleIssueGet(id: string, ctx: CommandContext, withActionability?: false, receiptsPage?: number, git?: GitGetFields, proof?: ProofView, ready?: ReadyView): CommandResult;

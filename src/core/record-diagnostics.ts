@@ -175,7 +175,12 @@ export function boundedList(items: readonly string[], separator: string): string
   const shown = items.slice(0, EXCLUDED_SAMPLE).join(separator);
   const more = items.length > EXCLUDED_SAMPLE ? `${separator}and ${items.length - EXCLUDED_SAMPLE} more` : "";
   const text = shown + more;
-  return text.length <= EXCLUDED_DETAIL_CHARS ? text : `${text.slice(0, EXCLUDED_DETAIL_CHARS - 3)}...`;
+  if (text.length <= EXCLUDED_DETAIL_CHARS) return text;
+  let cut = EXCLUDED_DETAIL_CHARS - 3;
+  // Never split a surrogate pair: back up when the cut would keep only its high half.
+  const last = text.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut--;
+  return `${text.slice(0, cut)}...`;
 }
 
 /** The message for a ref that names excluded records. */
@@ -189,4 +194,37 @@ export function invalidRecordMessage(kind: ExcludedKind, ref: string, matches: r
 export function unidentifiedSuffix(unidentified: readonly ExcludedRecord[]): string {
   if (unidentified.length === 0) return "";
   return `. ${unidentified.length} record file(s) on this board could not be identified: ${boundedList(unidentified.map((r) => r.file), ", ")}; run storybloq validate`;
+}
+
+/**
+ * ISS-1430 commit 3: a list reply's report of excluded records, present only
+ * when there are any. JSON gains top-level `diagnostics` (at most
+ * EXCLUDED_SAMPLE records) and `diagnosticsTotal`; Markdown gains one line.
+ * Neither changes `data` or any other key.
+ */
+export function withListDiagnostics(output: string, format: "json" | "md", kind: ExcludedKind, records: readonly ExcludedRecord[]): string {
+  if (records.length === 0) return output;
+  if (format === "json") {
+    try {
+      const env = JSON.parse(output) as unknown;
+      if (env !== null && typeof env === "object" && !Array.isArray(env)) {
+        return JSON.stringify({ ...env, diagnostics: records.slice(0, EXCLUDED_SAMPLE), diagnosticsTotal: records.length }, null, 2);
+      }
+    } catch { /* not an envelope: leave it */ }
+    return output;
+  }
+  return `${output}\n\n${excludedLine(kind, records)}`;
+}
+
+/** One Markdown line naming the excluded files of a kind, bounded. */
+export function excludedLine(kind: ExcludedKind, records: readonly ExcludedRecord[]): string {
+  return `Excluded ${kind} files (${records.length}): ${boundedList(records.map((r) => r.file), ", ")}; run storybloq validate`;
+}
+
+/** The status count, only when something was excluded. */
+export function excludedCounts(state: ExcludedSource): { tickets: number; issues: number } | undefined {
+  // A counts-only partial state (ISS-1112 S4) may carry neither list.
+  const tickets = state.excludedTickets?.length ?? 0;
+  const issues = state.excludedIssues?.length ?? 0;
+  return tickets + issues > 0 ? { tickets, issues } : undefined;
 }

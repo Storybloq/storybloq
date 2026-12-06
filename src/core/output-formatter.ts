@@ -1,4 +1,5 @@
 import { computeIssueFlow, formatIssueFlow, ISSUE_FLOW_SEMANTICS } from "./issue-flow.js";
+import { excludedCounts, excludedLine } from "./record-diagnostics.js";
 import { ExitCode } from "./exit-codes.js";
 export { ExitCode, type ExitCodeValue } from "./exit-codes.js";
 import type { ArrangementCompactResult, ArrangementRebindResult, ArrangementRotateResult, DuetRoute, DuetView } from "./duet-coordination.js";
@@ -815,7 +816,19 @@ export function buildCompactStatusData(
     ...(bus ? { bus: reduceBusForCompact(bus) } : {}),
     arrangements: arrangements.items,
     arrangementWarnings: arrangements.warnings,
+    // ISS-1430: present only when ticket or issue files were excluded.
+    ...(excludedCounts(state) ? { excluded: excludedCounts(state) } : {}),
   };
+}
+
+/** ISS-1430: one line per kind with excluded files, bounded; none on a clean board. */
+function excludedStatusLines(state: ProjectState): string[] {
+  const out: string[] = [];
+  const tickets = state.excludedTickets ?? [];
+  const issues = state.excludedIssues ?? [];
+  if (tickets.length > 0) out.push(excludedLine("ticket", tickets));
+  if (issues.length > 0) out.push(excludedLine("issue", issues));
+  return out;
 }
 
 /** T-507: one line, live and stale only; terminal seats are hidden from status (they stay in `roster list --all`). */
@@ -961,6 +974,8 @@ export function formatStatus(
     // command's exit code reads from.
     arrangements: arrangements.items,
     arrangementWarnings: arrangements.warnings,
+    // ISS-1430: present only when ticket or issue files were excluded.
+    ...(excludedCounts(state) ? { excluded: excludedCounts(state) } : {}),
     // T-507: present only when the caller read the roster (handleStatus
     // always does); an absent key means "not read", never "no seats".
     ...(roster ? { roster } : {}),
@@ -985,6 +1000,7 @@ export function formatStatus(
     `Notes: ${state.activeNoteCount} active, ${state.archivedNoteCount} archived`,
     `Lessons: ${state.activeLessonCount} active, ${state.deprecatedLessonCount} deprecated`,
     `Handovers: ${state.handoverFilenames.length}`,
+    ...excludedStatusLines(state),
     ...rosterStatusLines(roster),
     ...busStatusLines(bus),
     "",

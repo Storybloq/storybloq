@@ -2,6 +2,7 @@ import { assertPreparedWritesCurrent } from "../../core/project-loader.js";
 import type { PreparedContentValidation } from "../../core/update-write-hooks.js";
 import { ledgerStateLine } from "../../core/ledger-state.js";
 import { missingRefResult } from "./missing-ref.js";
+import { withListDiagnostics } from "../../core/record-diagnostics.js";
 import { displayIdOf } from "../../core/resolver.js";
 import { readyView, type ReadyView } from "../../core/landing-ready.js";
 import { receiptsGetView } from "../../core/receipts-page.js";
@@ -177,7 +178,7 @@ export function handleTicketList(
   }
 
   const rulingCtx = loadCitationContext(ctx.root);
-  return { output: formatTicketList(tickets, ctx.format, citationMapFor(tickets, rulingCtx)) };
+  return { output: withListDiagnostics(formatTicketList(tickets, ctx.format, citationMapFor(tickets, rulingCtx)), ctx.format, "ticket", ctx.state.excludedTickets) };
 }
 
 /**

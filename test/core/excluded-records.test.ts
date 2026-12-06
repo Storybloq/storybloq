@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initProject } from "../../src/core/init.js";
 import { loadProject } from "../../src/core/project-loader.js";
-import { boundedField, fileIdentityOf, receivedSummary } from "../../src/core/record-diagnostics.js";
+import { boundedField, boundedList, EXCLUDED_DETAIL_CHARS, fileIdentityOf, receivedSummary } from "../../src/core/record-diagnostics.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -136,6 +136,15 @@ describe("ISS-1430 commit 1: bounded exclusions", () => {
     expect(receivedSummary(false)).toBe("false");
     expect(receivedSummary([1, 2, 3])).toBe("array (3)");
     expect(receivedSummary("abc123")).toBe("string (6 chars)");
+  });
+
+  it("the character limit cuts a long list without splitting a surrogate pair", () => {
+    const item = `${"a".repeat(EXCLUDED_DETAIL_CHARS - 4)}\u{1F600}${"b".repeat(10)}`;
+    const out = boundedList([item], ", ");
+    expect(out.length).toBeLessThanOrEqual(EXCLUDED_DETAIL_CHARS);
+    expect(out.endsWith("...")).toBe(true);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out)).toBe(false);
+    expect(out).toBe(`${"a".repeat(EXCLUDED_DETAIL_CHARS - 4)}...`);
   });
 
   it("a field key with a dot or a newline renders as <key>; at most five segments", () => {

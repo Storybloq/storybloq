@@ -335,4 +335,33 @@ describe("ISS-1509 B2: the recorded possibleDuplicates field", () => {
     expect(JSON.parse(await readFile(await issueFile(dir, 2), "utf-8")).possibleDuplicates).toBeUndefined();
     expect((await tools.call("storybloq_issue_meta_set", { id: "ISS-002", path: "possibleDuplicates", value: ["ISS-001"] })).isError).toBe(true);
   });
+
+  it("compact status (the payload /story loads) carries both fields through the CLI and MCP; an advise board with nothing recorded keeps T-320's keys exactly", async () => {
+    const T320_KEYS = [
+      "project", "totalTickets", "completeTickets", "openTickets", "blockedTickets", "openIssues", "issueFlow",
+      "activeNotes", "activeLessons", "handovers", "isEmptyScaffold", "setupInProgress", "phases", "activeSessions", "resumableSessions",
+      "expiredLeaseSessions", "arrangements", "arrangementWarnings",
+    ];
+    const dir = await twoIssues();
+    const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+    const compactCli = () => {
+      const r = spawnSync(process.execPath, [CLI, "status", "--compact", "--format", "json"], { cwd: dir, encoding: "utf-8" });
+      expect(r.status).toBe(0);
+      return JSON.parse(r.stdout).data as Record<string, unknown>;
+    };
+    const tools = captureTools(dir);
+    const compactMcp = async () => JSON.parse((await tools.call("storybloq_status", { compact: true, format: "json" })).text).data as Record<string, unknown>;
+    // Advise, nothing recorded: exactly today's keys, on both transports.
+    const quiet = await compactMcp();
+    expect(Object.keys(quiet).filter((k) => k !== "sessionDiagnostics" && k !== "bus")).toEqual(T320_KEYS);
+    expect(Object.keys(compactCli()).filter((k) => k !== "sessionDiagnostics" && k !== "bus")).toEqual(T320_KEYS);
+    // Refuse, one issue recorded: both fields appear, after the pinned keys.
+    await setPolicy(dir, "refuse");
+    await patchIssue(dir, 2, (r) => { r.possibleDuplicates = ["ISS-001"]; });
+    for (const data of [await compactMcp(), compactCli()]) {
+      expect(data.duplicatePolicy).toBe("refuse");
+      expect(data.possibleDuplicateIssues).toBe(1);
+      expect(Object.keys(data).filter((k) => k !== "sessionDiagnostics" && k !== "bus")).toEqual([...T320_KEYS, "duplicatePolicy", "possibleDuplicateIssues"]);
+    }
+  });
 });

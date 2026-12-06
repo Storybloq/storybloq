@@ -818,6 +818,9 @@ export function buildCompactStatusData(
     arrangementWarnings: arrangements.warnings,
     // ISS-1430: present only when ticket or issue files were excluded.
     ...(excludedCounts(state) ? { excluded: excludedCounts(state) } : {}),
+    // ISS-1509 B2: conditional, so an advise board with nothing recorded keeps
+    // T-320's key list exactly; the /story skill loads this compact payload.
+    ...duplicateStatusFields(state),
   };
 }
 
@@ -986,8 +989,7 @@ export function formatStatus(
     // (T-320's pinned schema) does not gain it.
     ...(unphasedOpenTickets !== undefined ? { unphasedOpenTickets } : {}),
     // ISS-1509 B2: both present only when they have something to say.
-    ...(duplicatePolicyOf(state.config).policy === "refuse" ? { duplicatePolicy: "refuse" as const } : {}),
-    ...(possibleDuplicateIssueCount(state) > 0 ? { possibleDuplicateIssues: possibleDuplicateIssueCount(state) } : {}),
+    ...duplicateStatusFields(state),
   };
 
   if (format === "json") {
@@ -3261,6 +3263,14 @@ export function isPossibleDuplicateListed(issue: Issue): boolean {
 function possibleDuplicateIssueCount(state: ProjectState): number {
   // A counts-only partial state (package-root callers) carries no issue list.
   return (state.activeIssues ?? []).filter(isPossibleDuplicateListed).length;
+}
+/** ISS-1509 B2: status JSON fields, full and compact alike; each only when it applies. */
+function duplicateStatusFields(state: ProjectState): { duplicatePolicy?: "refuse"; possibleDuplicateIssues?: number } {
+  const n = possibleDuplicateIssueCount(state);
+  return {
+    ...(duplicatePolicyOf(state.config).policy === "refuse" ? { duplicatePolicy: "refuse" as const } : {}),
+    ...(n > 0 ? { possibleDuplicateIssues: n } : {}),
+  };
 }
 function possibleDuplicateStatusLines(state: ProjectState): string[] {
   const lines: string[] = [];

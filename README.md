@@ -293,7 +293,7 @@ Under `"refuse"` (CLI and MCP alike), a create is refused, with nothing written,
 1. it shares a location or component with the new issue, and its title, with leading `[...]` tags removed, overlaps the new title by at least 0.45 (a threshold fitted on this project's own issue history, so treat it as a starting point rather than a guarantee);
 2. it then passes the matcher's gates and scores at least 3.0.
 
-This is a bounded best-effort search, not an exhaustive one. Candidates meeting the first condition are ordered by title overlap, then display number, then canonical id, and at most 10 are scored for the second. A likely duplicate beyond those 10 is not searched: the create goes ahead and the usual advisory still reports it. If the check itself fails, the create goes ahead too (it fails open) and the reply carries a warning saying the duplicate check failed.
+This is a bounded best-effort search, not an exhaustive one. Candidates meeting the first condition are ordered by title overlap, then display number, then canonical id, and at most 10 are scored for the second. Candidates beyond those 10 cannot trigger refusal. If no scored candidate qualifies, creation proceeds and the usual advisory may report additional matches. If the check itself fails, the create goes ahead too (it fails open) and the reply carries a warning saying the duplicate check failed.
 
 The refusal names each candidate with the `issue append` command (CLI and MCP) that would add this finding to it, or why append would refuse. `--force-new` (MCP `forceNew: true`) files anyway; under the default it changes nothing.
 

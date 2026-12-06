@@ -79,18 +79,18 @@ describe("land output at the CLI boundary (ISS-1488 F1-golden)", () => {
   }
 });
 
-describe("the CLI board choice is unchanged (ISS-1488 M10)", () => {
-  it("with --repo elsewhere, the receipt lands on the board discovered from cwd, never the --repo board", async () => {
+describe("the CLI board is the landed repository's (ISS-1488 M10, inverted by ISS-1503)", () => {
+  it("with --repo elsewhere, the receipt lands on the --repo board, never the cwd board", async () => {
     const here = await fixture();
     const there = await fixture();
     const sha = commit(there, { "b.txt": "b\n" });
-    const thereTicket = readFileSync(there.ticket.path, "utf-8");
-    // Both boards hold the same display id, so a board taken from --repo would accept the receipt.
+    const hereTicket = readFileSync(here.ticket.path, "utf-8");
+    // Both boards hold the same display id, so a board taken from cwd would accept the receipt.
     expect(there.ticket.display).toBe(here.ticket.display);
     const out = cli(there, ["HEAD", "--repo", there.repo, "--item", here.ticket.display, "--format", "json"], here.board);
     expect(out.startsWith("exit 0\n")).toBe(true);
     expect(remoteTip(there)).toBe(sha);
-    expect(landingsOf(here.ticket.path)).toHaveLength(1);
-    expect(readFileSync(there.ticket.path, "utf-8")).toBe(thereTicket);
+    expect(landingsOf(there.ticket.path)).toHaveLength(1);
+    expect(readFileSync(here.ticket.path, "utf-8")).toBe(hereTicket);
   }, 60_000);
 });

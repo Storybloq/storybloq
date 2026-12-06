@@ -218,22 +218,23 @@ describe("storybloq land on the CLI (ISS-1432)", () => {
     expect("gitUnavailable" in d).toBe(false);
   });
 
-  it("X6: a board outside any git repository reports gitUnavailable", async () => {
+  it("X6: a board beside the repository (outside its git root) is not used for the receipt: HELD 0 with no push (ISS-1503; was the gitUnavailable row, whose report is covered in board-git-failures)", async () => {
     const fx = await fixture({ board: "separate" });
     const sha = commit(fx, { "b.txt": "b\n" });
+    const ticket = readFileSync(fx.ticket.path, "utf-8");
     const run = cli(fx, fx.board, [sha, "--repo", fx.repo, "--item", fx.ticket.display, "--format", "json"]);
-    expect(run.status).toBe(0);
+    expect(run.status).toBe(1);
     const d = data(run);
-    expect(d.status).toBe("landed");
-    expect(d.receipt.status).toBe("written");
-    expect(typeof d.gitUnavailable).toBe("object");
-    expect(typeof d.gitUnavailable?.reason).toBe("string");
-    expect(remoteTip(fx)).toBe(sha);
+    expect(d.held?.step).toBe("preflight");
+    expect(d.held?.reason).toBe("no storybloq project found for --item");
+    expect(remoteTip(fx)).toBe(fx.T);
+    expect(readFileSync(fx.ticket.path, "utf-8")).toBe(ticket);
   });
 
-  it("X9: an unreadable board in the current folder does not stop land without --item, and is HELD 0 with it", async () => {
-    const fx = await fixture();
-    const cwd = join(fx.base, "elsewhere");
+  it("X9: an unreadable board in the landed repository does not stop land without --item, and is HELD 0 with it", async () => {
+    // ISS-1503: the board is discovered from the landed repository, so the unreadable .story sits there.
+    const fx = await fixture({ board: "separate" });
+    const cwd = fx.repo;
     mkdirSync(join(cwd, ".story"), { recursive: true });
     chmodSync(join(cwd, ".story"), 0o000);
     try {

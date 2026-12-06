@@ -4593,7 +4593,7 @@ export function registerLandCommand(yargs: Argv): Argv {
           .option("remote", { type: "string", default: "origin", describe: "Remote whose URL is the destination" })
           .option("branch", { type: "string", default: "main", describe: "Remote branch to land on" })
           .option("repo", { type: "string", describe: "Repository to land from (default: the current directory)" })
-          .option("item", { type: "string", describe: "Ticket or issue to record the landing receipt on" })
+          .option("item", { type: "string", describe: "Ticket or issue to record the landing receipt on (on the landed repository's board)" })
           .option("secrets-scan", { type: "boolean", default: true, describe: "Scan the commit with gitleaks (--no-secrets-scan skips it)" }),
       ), {
         // Comma literal and no trim, so a{1,3} reaches the handler whole; an empty
@@ -4609,9 +4609,13 @@ export function registerLandCommand(yargs: Argv): Argv {
       // and a discovery failure becomes land's own HELD 0 instead of aborting the CLI.
       let boardRoot: string | null = null;
       let boardError: string | undefined;
+      // The board is the landed repository's own (ISS-1503), as on the MCP tool.
+      const repo = (argv.repo as string | undefined) ?? process.cwd();
       if (argv.item !== undefined) {
         try {
-          boardRoot = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
+          const { resolveLandBoard } = await import("../core/land-board.js");
+          const { LOCAL_TIMEOUT_MS, defaultRunner } = await import("../core/land.js");
+          boardRoot = await resolveLandBoard(repo, landEnv(process.env), defaultRunner, LOCAL_TIMEOUT_MS);
         } catch (err) {
           boardError = err instanceof Error ? err.message : String(err);
         }
@@ -4619,7 +4623,7 @@ export function registerLandCommand(yargs: Argv): Argv {
       const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : v === undefined ? [] : [String(v)]);
       const result = await runLandCommand(argv as BoardWriteArgv, format, landEnv(process.env), {
         sha: String(argv.sha),
-        repo: (argv.repo as string | undefined) ?? process.cwd(),
+        repo,
         remote: argv.remote as string,
         branch: argv.branch as string,
         boardRoot,

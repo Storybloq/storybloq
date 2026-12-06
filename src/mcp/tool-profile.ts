@@ -11,7 +11,7 @@ import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-sc
  * groups of write tools are listed as one tool each, a "write family" that
  * takes an `action` (the list lives in core/write-families.ts):
  *
- * - storybloq_ruling_write: create, supersede, propose, accept, withdraw
+ * - storybloq_ruling_write: create, supersede, propose, accept, withdraw, complete, expire
  * - storybloq_earmark_write: reserve, assign, release
  * - storybloq_checkpoint_write: attach, change, create, reopen, resolve, retire
  * - storybloq_capability_write: add, update (amendment 1)

@@ -2412,6 +2412,19 @@ export function formatRulingWithdrawResult(ruling: Ruling, format: OutputFormat)
   return `Withdrew proposal ${ruling.id}.`;
 }
 
+/** T-567: the result of `ruling complete` / `ruling expire`. */
+export function formatRulingEndingResult(ruling: Ruling, format: OutputFormat): string {
+  if (format === "json") {
+    return JSON.stringify(
+      successEnvelope({ ...ruling, attributionCaveat: rulingAttributionCaveat(ruling.recordedBy) }),
+      null,
+      2,
+    );
+  }
+  const e = ruling.ending!;
+  return `Recorded ${ruling.id} as ${e.kind} on ${e.date} (${e.reason}). It no longer binds; citations of it read as ended.`;
+}
+
 /** T-522 plan section 7: how many proposals a review packet names, and the share of the round budget the block may spend. */
 export const PROPOSALS_MAX = 5;
 export const PROPOSALS_TEXT_BUDGET_FRACTION = 0.05;

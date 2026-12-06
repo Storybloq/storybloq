@@ -28,6 +28,7 @@ import {
 import {
   classifyLifecycle,
   displayStateOf,
+  endingEvidenceProblems,
   todayUtc,
   isEffectivelyAccepted,
   lifecycleOf,
@@ -45,8 +46,9 @@ import {
   RULING_ATTRIBUTIONS,
   type Ruling,
   type RulingAttribution,
+  type RulingEndingKind,
 } from "../../models/ruling.js";
-import type { OwnerTaskLike } from "../../models/types.js";
+import { DateSchema, type OwnerTaskLike } from "../../models/types.js";
 import type { Ticket } from "../../models/ticket.js";
 import type { Issue } from "../../models/issue.js";
 import {
@@ -57,6 +59,7 @@ import {
   formatRulingProposeResult,
   formatRulingAcceptResult,
   formatRulingWithdrawResult,
+  formatRulingEndingResult,
   formatError,
   ExitCode,
 } from "../../core/output-formatter.js";
@@ -945,4 +948,92 @@ export async function handleRulingWithdraw(
   });
   if (!withdrawn) throw new Error("Ruling withdraw did not complete");
   return { output: formatRulingWithdrawResult(withdrawn, format) };
+}
+
+/**
+ * T-567 section 6: `ruling complete` (kind spent) and `ruling expire` (kind
+ * expired) append recorded evidence that an accepted ruling has ended. The
+ * ending is outside the payload digest, so the acceptance stays valid and the
+ * lifecycle stays accepted; only the CLI/MCP display state changes.
+ *
+ * mayAppendEnding refuses, each with no write:
+ * - ruling_already_superseded: an authoritative successor exists (the
+ *   successor is what binds; an ending recorded first survives a LATER
+ *   supersede, G5, but is never appended after one);
+ * - ruling_not_endable: the record is not effectively accepted (proposed,
+ *   withdrawn, quarantined, conflicted);
+ * - ruling_already_ended: `ending` is already present, naming its kind and date.
+ * Refusal names travel in the message under the public `conflict` /
+ * `invalid_input` codes; ErrorCode stays a closed set.
+ */
+export async function handleRulingEnding(
+  kind: RulingEndingKind,
+  id: string,
+  args: { reason: string; date?: string; clientTaskId?: string },
+  format: OutputFormat,
+  root: string,
+): Promise<CommandResult> {
+  const verb = kind === "spent" ? "complete" : "expire";
+  if (typeof args.reason !== "string" || args.reason.trim().length === 0) {
+    throw new CliValidationError("invalid_input", `ruling ${verb} needs --reason: say what ended it`);
+  }
+  const recordedBy = requireCallerIdentity(args.clientTaskId);
+  const opDate = todayUtc();
+  const date = args.date ?? opDate;
+  if (args.date !== undefined && kind === "spent") {
+    throw new CliValidationError("invalid_input", "ruling complete records today's date; --date is for ruling expire only");
+  }
+  if (!DateSchema.safeParse(date).success) {
+    throw new CliValidationError("invalid_input", `--date must be a calendar date (YYYY-MM-DD), got ${JSON.stringify(date)}`);
+  }
+  if (date > opDate) {
+    throw new CliValidationError("invalid_input", `Ending date ${date} is in the future; an ending records what has happened. Set expiresOn for a planned expiry.`);
+  }
+  let ended: Ruling | undefined;
+  await withProjectLock(root, { strict: true }, async (loadResult) => {
+    assertRulingWritesEnabled(loadResult.state.config, root, id);
+    const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries, lifecycleById } = loadRulingsSafe(root);
+    const existing = rulings.find((r) => r.id === id);
+    if (!existing) {
+      if (unavailableIds.has(id) || scanCompleteness !== "complete") {
+        throw new CliValidationError("io_error", `Ruling ${id} cannot be read or the ledger scan is incomplete`);
+      }
+      throw new CliValidationError("not_found", `Ruling ${id} not found`);
+    }
+    // A successor hiding in an unreadable file would make this ending a
+    // write on a record that no longer binds: refuse rather than guess.
+    if (scanCompleteness !== "complete" || unavailableIds.size > 0 || hasUnrecoverableEntries) {
+      throw new CliValidationError("conflict", `Refusing to end ${id}: the ruling ledger is currently unverifiable (an unreadable ruling or incomplete scan), so a successor cannot be ruled out. Fix the unreadable file(s) first.`);
+    }
+    const lc = lifecycleById.get(id)!;
+    if (lc === "superseded") {
+      throw new CliValidationError("conflict", `ruling_already_superseded: ${id} has a successor; the successor is what binds, so there is nothing to end.`);
+    }
+    if (!isEffectivelyAccepted(lc)) {
+      throw new CliValidationError("invalid_input", `ruling_not_endable: ${id} is ${lc}; only an accepted ruling can end.${lc === "proposed" ? " Withdraw a proposal instead." : ""}`);
+    }
+    if (existing.ending) {
+      throw new CliValidationError("conflict", `ruling_already_ended: ${id} already ended (${existing.ending.kind} on ${existing.ending.date}).`);
+    }
+    const candidate = validateOrThrow({
+      ...existing,
+      ending: { kind, reason: args.reason, date, recordedBy, createdAt: new Date().toISOString() },
+    });
+    const problems = endingEvidenceProblems(candidate);
+    if (problems.length > 0) throw new CliValidationError("invalid_input", `Cannot end ${id}: ${problems.join("; ")}`);
+    await writeRulingUnlocked(candidate, root);
+    ended = candidate;
+  });
+  if (!ended) throw new Error(`Ruling ${verb} did not complete`);
+  return { output: formatRulingEndingResult(ended, format) };
+}
+
+/** `ruling complete <id> --reason`: the ruling did its job (kind spent). */
+export function handleRulingComplete(id: string, args: { reason: string; clientTaskId?: string }, format: OutputFormat, root: string): Promise<CommandResult> {
+  return handleRulingEnding("spent", id, args, format, root);
+}
+
+/** `ruling expire <id> --reason [--date]`: the ruling's time ran out (kind expired). */
+export function handleRulingExpire(id: string, args: { reason: string; date?: string; clientTaskId?: string }, format: OutputFormat, root: string): Promise<CommandResult> {
+  return handleRulingEnding("expired", id, args, format, root);
 }

@@ -19,7 +19,7 @@ export const WRITE_FAMILIES: readonly WriteFamily[] = Object.freeze([
   Object.freeze({
     name: "storybloq_ruling_write",
     prefix: "storybloq_ruling_",
-    actions: Object.freeze(["create", "supersede", "propose", "accept", "withdraw"]),
+    actions: Object.freeze(["create", "supersede", "propose", "accept", "withdraw", "complete", "expire"]),
     head: "Rulings, write side",
   }),
   Object.freeze({

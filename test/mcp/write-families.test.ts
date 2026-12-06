@@ -175,7 +175,8 @@ describe("write families (1.20 commit 0)", () => {
   it("lists the five families and none of the eighteen former names", async () => {
     const { tools } = await conn.client.listTools();
     const names = tools.map((t) => t.name);
-    expect(HIDDEN_LEGACY_TOOLS.size).toBe(18);
+    // T-567 adds ruling complete and expire as two more hidden members (18 -> 20).
+    expect(HIDDEN_LEGACY_TOOLS.size).toBe(20);
     for (const family of WRITE_FAMILIES) expect(names).toContain(family.name);
     for (const hidden of HIDDEN_LEGACY_TOOLS) expect(names).not.toContain(hidden);
   });
@@ -274,7 +275,10 @@ describe("write families (1.20 commit 0)", () => {
     }
     // The case the rule exists for: checkpoint `reason` has no minimum on
     // reopen and a minimum of 1 on retire, so the family takes either.
-    expect(unions).toBe(1);
+    // T-567 adds two on storybloq_ruling_write: `reason` (optional on
+    // withdraw, required on complete and expire) and `date` (required on
+    // create, optional on expire). Each member still runs its own schema.
+    expect(unions).toBe(3);
   });
 
   it("accepts at the family every value some member accepts, even under incomparable constraints", async () => {

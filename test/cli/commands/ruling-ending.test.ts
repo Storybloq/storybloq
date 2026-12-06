@@ -2,7 +2,13 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdtemp, rm, readFile, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { handleRulingList, handleRulingGet, handleRulingCreate } from "../../../src/cli/commands/ruling.js";
+import {
+  handleRulingList, handleRulingGet, handleRulingCreate, handleRulingPropose, handleRulingWithdraw,
+  handleRulingSupersede, handleRulingComplete, handleRulingExpire,
+} from "../../../src/cli/commands/ruling.js";
+import { loadRulingsSafe } from "../../../src/core/ruling-loader.js";
+import { validateProject } from "../../../src/core/validation.js";
+import { todayUtc } from "../../../src/core/ruling-lifecycle.js";
 import { initProject } from "../../../src/core/init.js";
 import { loadProject } from "../../../src/core/project-loader.js";
 import { CliValidationError } from "../../../src/cli/helpers.js";
@@ -132,13 +138,134 @@ describe("T-567: ruling get", () => {
     expect(md).toContain(`storybloq ruling expire ${b.expired} --reason`);
   });
 
-  it("X3: reads leave every ruling file byte-identical", async () => {
+  it("X3: reads leave every ruling file byte-identical, a 1.15 record with no status included", async () => {
     const b = await board();
+    const legacy = await create(b.root, "Every log line names the subsystem that wrote it, in brackets", "d");
+    const file = join(b.root, ".story", "rulings", `${legacy}.json`);
+    const { status: _s, acceptance: _a, ...rest } = JSON.parse(await readFile(file, "utf-8"));
+    await writeFile(file, JSON.stringify(rest, null, 2) + "\n");
     const before = await bytes(b.root);
     handleRulingList({ status: "all" }, await ctxFor(b.root));
     handleRulingList({}, await ctxFor(b.root, "md"));
     handleRulingGet(b.expired, await ctxFor(b.root));
     handleRulingGet(b.spent, await ctxFor(b.root, "md"));
+    handleRulingGet(legacy, await ctxFor(b.root));
     expect(await bytes(b.root)).toEqual(before);
   });
+});
+
+const TASK = "test-session-1";
+
+async function propose(root: string, text: string): Promise<string> {
+  const r = await handleRulingPropose({ ...BASE, text, scopeTags: ["p"] }, "json", root);
+  return JSON.parse(r.output).data.id as string;
+}
+
+async function rulingFile(root: string, id: string): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(join(root, ".story", "rulings", `${id}.json`), "utf-8"));
+}
+
+async function refusal(p: Promise<unknown>): Promise<string> {
+  try { await p; } catch (e) { expect(e).toBeInstanceOf(CliValidationError); return (e as Error).message; }
+  throw new Error("expected a refusal");
+}
+
+describe("T-567 L2: complete and expire write an ending", () => {
+  it("complete appends a spent ending recorded by the caller, dated today, and the record stays accepted", async () => {
+    const root = await newProject();
+    const id = await create(root, "Freeze the public API surface until the migration has shipped", "a");
+    const out = JSON.parse((await handleRulingComplete(id, { reason: "the migration shipped", clientTaskId: TASK }, "json", root)).output).data;
+    expect(out.ending).toMatchObject({ kind: "spent", reason: "the migration shipped", date: todayUtc(), recordedBy: { id: TASK } });
+    const { lifecycleById } = loadRulingsSafe(root);
+    expect(lifecycleById.get(id)).toBe("accepted");
+    expect(await listIds(root, { status: "spent" })).toEqual([id]);
+    expect(await listIds(root, { status: "current" })).toEqual([]);
+  });
+
+  it("expire takes a past --date and refuses a future one, a malformed one, and --date on complete", async () => {
+    const root = await newProject();
+    const id = await create(root, "Hold every dependency upgrade until the release branch is cut", "a");
+    expect(await refusal(handleRulingExpire(id, { reason: "x", date: "2999-01-01", clientTaskId: TASK }, "json", root))).toMatch(/in the future/);
+    expect(await refusal(handleRulingExpire(id, { reason: "x", date: "next week", clientTaskId: TASK }, "json", root))).toMatch(/calendar date/);
+    expect(await refusal(handleRulingComplete(id, { reason: "x", date: "2026-10-01", clientTaskId: TASK } as never, "json", root))).toMatch(/--date is for ruling expire only/);
+    expect(await refusal(handleRulingExpire(id, { reason: "  ", clientTaskId: TASK }, "json", root))).toMatch(/needs --reason/);
+    // An ending dated before the acceptance is refused by the evidence check.
+    expect(await refusal(handleRulingExpire(id, { reason: "x", date: "2026-01-01", clientTaskId: TASK }, "json", root))).toMatch(/before it was accepted/);
+    expect(await rulingFile(root, id)).not.toHaveProperty("ending");
+    const out = JSON.parse((await handleRulingExpire(id, { reason: "the branch was cut", date: "2026-10-01", clientTaskId: TASK }, "json", root)).output).data;
+    expect(out.ending).toMatchObject({ kind: "expired", date: "2026-10-01" });
+  });
+
+  it("refused on proposed, withdrawn, quarantined, conflicted, superseded and already-ended records, each with no write", async () => {
+    const root = await newProject();
+    const proposed = await propose(root, "Run the slow suite only on the release branch, never on every push");
+    const withdrawn = await propose(root, "Ship the dark theme behind a flag for one release before enabling it");
+    await handleRulingWithdraw(withdrawn, { clientTaskId: TASK }, "json", root);
+    const quarantined = await create(root, "Every migration ships with a rollback script checked into the repo", "q");
+    await patch(root, quarantined, { text: "Every migration ships with a rollback script, edited after acceptance" });
+    const conflicted = await create(root, "Every exported function carries a doc comment naming its contract", "c");
+    await patch(root, conflicted, { _conflicts: [{ field: "text", ours: "a", theirs: "b" }] });
+    const old = await create(root, "Logs go to stderr and never to stdout in every command we ship", "s");
+    await handleRulingSupersede(old, { text: "Logs go to stderr; machine output alone goes to stdout in every command", attribution: "owner-direct", date: "2026-09-22", scopeTags: ["s"], clientTaskId: TASK, context: "Where do logs go?" }, "json", root);
+    const ended = await create(root, "Freeze the public API surface until the migration has shipped", "e");
+    await handleRulingComplete(ended, { reason: "shipped", clientTaskId: TASK }, "json", root);
+
+    const before = await bytes(root);
+    const cases: [string, RegExp][] = [
+      [proposed, /ruling_not_endable: .* is proposed; only an accepted ruling can end\. Withdraw a proposal instead/],
+      [withdrawn, /ruling_not_endable: .* is withdrawn/],
+      [quarantined, /ruling_not_endable: .* is quarantined/],
+      [conflicted, /ruling_not_endable: .* is conflicted/],
+      [old, /ruling_already_superseded/],
+      [ended, new RegExp(`ruling_already_ended: .*\\(spent on ${todayUtc()}\\)`)],
+    ];
+    for (const [id, re] of cases) {
+      expect(await refusal(handleRulingComplete(id, { reason: "r", clientTaskId: TASK }, "json", root)), id).toMatch(re);
+      expect(await refusal(handleRulingExpire(id, { reason: "r", clientTaskId: TASK }, "json", root)), id).toMatch(re);
+    }
+    expect(await bytes(root)).toEqual(before);
+  });
+
+  it("refused while the ruling ledger is unverifiable, since a successor could be hiding", async () => {
+    const root = await newProject();
+    const id = await create(root, "Freeze the public API surface until the migration has shipped", "a");
+    await writeFile(join(root, ".story", "rulings", "r-zzzzzzzzzzzzzzzz.json"), "{ not json");
+    expect(await refusal(handleRulingComplete(id, { reason: "r", clientTaskId: TASK }, "json", root))).toMatch(/unverifiable/);
+    expect(await rulingFile(root, id)).not.toHaveProperty("ending");
+  });
+
+  it("L2b: expire over a passed expiresOn records the stored evidence; the view source becomes recorded", async () => {
+    const root = await newProject();
+    const id = await create(root, "Hold every dependency upgrade until the release branch is cut", "a");
+    await patch(root, id, { expiresOn: "2026-10-01" });
+    const before = JSON.parse(handleRulingGet(id, await ctxFor(root)).output).data;
+    expect(before.endingView.source).toBe("date");
+    await handleRulingExpire(id, { reason: "the branch was cut", date: "2026-10-02", clientTaskId: TASK }, "json", root);
+    const after = JSON.parse(handleRulingGet(id, await ctxFor(root)).output).data;
+    expect(after.endingView).toMatchObject({ source: "recorded", kind: "expired", reason: "the branch was cut", date: "2026-10-02" });
+    expect(after.expiresOn).toBe("2026-10-01");
+  });
+});
+
+describe("T-567 E1/E2: an ending survives a later supersede", () => {
+  for (const verb of ["complete", "expire"] as const) {
+    it(`${verb === "complete" ? "E1" : "E2"}: ${verb} then supersede keeps the evidence, resolves to the successor, and validates clean`, async () => {
+      const root = await newProject();
+      const old = await create(root, "Freeze the public API surface until the migration has shipped", "a");
+      const end = verb === "complete" ? handleRulingComplete : handleRulingExpire;
+      await end(old, { reason: "the migration shipped", clientTaskId: TASK }, "json", root);
+      const ending = (await rulingFile(root, old)).ending;
+      const sup = JSON.parse((await handleRulingSupersede(old, { text: "Freeze the public API surface again for the second migration wave", attribution: "owner-direct", date: todayUtc(), scopeTags: ["a"], clientTaskId: TASK, context: "Do we freeze again?" }, "json", root)).output).data;
+      expect((await rulingFile(root, old)).ending).toEqual(ending);
+      const { lifecycleById } = loadRulingsSafe(root);
+      expect(lifecycleById.get(old)).toBe("superseded");
+      expect(lifecycleById.get(sup.id)).toBe("accepted");
+      const md = handleRulingGet(old, await ctxFor(root, "md")).output;
+      expect(md).toContain("Ended before it was superseded");
+      const ctx = await ctxFor(root);
+      const rl = loadRulingsSafe(root);
+      const findings = validateProject(ctx.state, undefined, { rulings: rl.rulings, unavailableRulingIds: rl.unavailableIds, rulingScanCompleteness: rl.scanCompleteness }).findings;
+      expect(findings.filter((f) => f.code === "ruling_ending_invalid")).toEqual([]);
+    });
+  }
 });

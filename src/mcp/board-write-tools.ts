@@ -48,6 +48,8 @@ export const BOARD_WRITE_TOOLS: readonly string[] = [
   "storybloq_ruling_propose",
   "storybloq_ruling_accept",
   "storybloq_ruling_withdraw",
+  "storybloq_ruling_complete",
+  "storybloq_ruling_expire",
   "storybloq_capability_add",
   "storybloq_capability_update",
   "storybloq_projection_write",

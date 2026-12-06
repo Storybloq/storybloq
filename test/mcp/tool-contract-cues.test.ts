@@ -472,7 +472,13 @@ describe("tool description contract (T-460)", () => {
     // says it pushes, how a hold is reported, and that an unknown outcome or a
     // failed receipt may follow a push that landed). Ceiling unchanged.
     // ISS-1488 commit 3: the sha field names the base..head form, 91,546.
-    expect(bytes).toBeLessThan(99_000);
+    // T-567 adds the two ending tools (complete, expire) at their
+    // reference.md one-liners, plus the four new `status` filter values on
+    // ruling_list. Measured: 98,719 without the two tools, 100,130 with them
+    // (feature cost 1,411, all schema and one-line description), so the
+    // ceiling is the floor plus that cost per T-523's rule: 101,541, rounded
+    // up to 101,600.
+    expect(bytes).toBeLessThan(101_600);
   });
 
   it("still advertises every tool, so the trim cut prose and not surface", async () => {
@@ -542,6 +548,8 @@ describe("tool description contract (T-460)", () => {
     // the proof it just ran; the CLI `receipt add` calls the same handler.
     // ISS-1488 adds storybloq_land (94 -> 95): a pen or worker session lands a
     // reviewed commit through the same gates as `storybloq land`.
+    // T-567 adds ruling complete and expire as actions of storybloq_ruling_write,
+    // not as listed tools, so the count stays 95 (with storybloq_land).
     expect(result.tools.length).toBe(95);
   });
 });

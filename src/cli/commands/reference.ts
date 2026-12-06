@@ -505,6 +505,18 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--reason", "--client-task-id", "--format", "--commit"],
   },
   {
+    name: "ruling complete",
+    description: "Record that an accepted ruling has done its job (ending kind spent); it stays accepted but no longer binds",
+    usage: "storybloq ruling complete <id> --reason <value> [--client-task-id <value>] [--commit] [--format <json|md>]",
+    flags: ["--reason", "--client-task-id", "--format", "--commit"],
+  },
+  {
+    name: "ruling expire",
+    description: "Record that an accepted ruling's time ran out (ending kind expired), dated today or --date",
+    usage: "storybloq ruling expire <id> --reason <value> [--date <date>] [--client-task-id <value>] [--commit] [--format <json|md>]",
+    flags: ["--reason", "--date", "--client-task-id", "--format", "--commit"],
+  },
+  {
     name: "duet spawn",
     description: "Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). A --dir without .story uses the pen's board. Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns",
     usage: "storybloq duet spawn [--name <value>] [--pen <value>] [--bounds <refs>] [--arrangement auto|none] [--model <value>] [--dir <value>] [--role <value>] [--permission-mode <mode>] [--terminal <app>] [--auto-load=false] [--pen-task-id <id>] [--continue <file>] [--print] [--recover [--open-line <id>]] [--format <json|md>]",
@@ -1212,7 +1224,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_term_write", description: "Glossary terms, write side: action add|update. add: Add a glossary term; a name another entry already owns is refused; update: Edit a glossary term; supplied lists replace the stored ones", params: ["action","id?","term?","definition?","distinction?","aliases?","capabilities?","rulings?","core?","addedBy?","commit?","clear?"] },
   { name: "storybloq_ruling_list", description: "List rulings, optionally filtered by scope tag, superseded state or lifecycle status", params: ["scopeTag?","superseded?","status?"] },
   { name: "storybloq_ruling_get", description: "Get a ruling by ID", params: ["id"] },
-  { name: "storybloq_ruling_write", description: "Rulings, write side: action create|supersede|propose|accept|withdraw. create: Record a ruling verbatim; cites adds its id to each named ticket or issue in one transaction; supersede: Supersede a ruling with an existing one (`with`) or a new one; branch knowingly records a second successor; propose: Propose a ruling; binds nothing until accepted, revokes nothing while proposed; accept: Accept a proposed ruling; the revision is a digest of what was reviewed, not proof of who approved; withdraw: Withdraw a proposed ruling; proposed records only", params: ["action","text?","attribution?","date?","scopeTags?","cites?","clientTaskId?","context?","alternatives?","consequences?","reconsiderWhen?","commit?","id?","with?","branch?","proposesToSupersede?","proposedFor?","revision?","reason?"] },
+  { name: "storybloq_ruling_write", description: "Rulings, write side: action create|supersede|propose|accept|withdraw|complete|expire. create: Record a ruling verbatim; cites adds its id to each named ticket or issue in one transaction; supersede: Supersede a ruling with an existing one (`with`) or a new one; branch knowingly records a second successor; propose: Propose a ruling; binds nothing until accepted, revokes nothing while proposed; accept: Accept a proposed ruling; the revision is a digest of what was reviewed, not proof of who approved; withdraw: Withdraw a proposed ruling; proposed records only; complete: Record an accepted ruling as spent; it stays accepted but no longer binds; expire: Record an accepted ruling as expired, dated today or date", params: ["action","text?","attribution?","date?","scopeTags?","cites?","clientTaskId?","context?","alternatives?","consequences?","reconsiderWhen?","commit?","id?","with?","branch?","proposesToSupersede?","proposedFor?","revision?","reason?"] },
   { name: "storybloq_selftest", description: "Integration smoke test: create/update/delete cycle", params: [] },
   { name: "storybloq_health", description: "Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session message delivery. Works without .story/, read-only", params: ["format?","only?","refresh?"] },
   { name: "storybloq_setup_apply", description: "Payload, resume or resolutions; no .story/. First line [exit N]", params: ["payload?","resume?","setup?","resolutions?"] },

@@ -171,6 +171,8 @@ import {
   handleRulingPropose,
   handleRulingAccept,
   handleRulingWithdraw,
+  handleRulingComplete,
+  handleRulingExpire,
   RULING_LIST_FILTERS,
   type RulingListFilter,
 } from "../cli/commands/ruling.js";
@@ -1617,6 +1619,29 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingWithdraw(args.id, { reason: args.reason, clientTaskId: args.clientTaskId }, format, root),
+  ));
+
+  registerWriteTool(server, "storybloq_ruling_complete", {
+    description: "Record an accepted ruling as spent; it stays accepted but no longer binds",
+    inputSchema: {
+      id: RulingIdSchema.describe("The accepted ruling"),
+      reason: z.string().min(1).describe("What ended it"),
+      clientTaskId: z.string().max(128).optional().describe("Caller identity, if not inferable from the environment"),
+    },
+  }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
+    handleRulingComplete(args.id, { reason: args.reason, clientTaskId: args.clientTaskId }, format, root),
+  ));
+
+  registerWriteTool(server, "storybloq_ruling_expire", {
+    description: "Record an accepted ruling as expired, dated today or date",
+    inputSchema: {
+      id: RulingIdSchema.describe("The accepted ruling"),
+      reason: z.string().min(1).describe("Why it expired"),
+      date: z.string().optional().describe("YYYY-MM-DD, not in the future"),
+      clientTaskId: z.string().max(128).optional().describe("Caller identity, if not inferable from the environment"),
+    },
+  }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
+    handleRulingExpire(args.id, { reason: args.reason, date: args.date, clientTaskId: args.clientTaskId }, format, root),
   ));
 
   // --- Capability inventory tools (T-523) ---

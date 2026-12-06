@@ -143,6 +143,8 @@ import {
   handleRulingPropose,
   handleRulingAccept,
   handleRulingWithdraw,
+  handleRulingComplete,
+  handleRulingExpire,
   RULING_LIST_FILTERS,
   type NarrativeArgs,
 } from "./commands/ruling.js";
@@ -4423,7 +4425,52 @@ export function registerRulingCommand(yargs: Argv): Argv {
             );
           },
         )
-        .demandCommand(1, "Specify a ruling subcommand: list, get, create, supersede, propose, accept, withdraw")
+        .command(
+          "complete <id>",
+          "Record that an accepted ruling has done its job (T-567): appends ending kind spent. It stays accepted but no longer binds; citations of it read as ended.",
+          (y: Argv) => addCommitOption(((y2) =>
+            addFormatOption(
+              y2
+                .positional("id", { type: "string", demandOption: true, describe: "Accepted ruling ID" })
+                .option("reason", { type: "string", demandOption: true, describe: "What ended it (recorded on the record)" })
+                .option("client-task-id", { type: "string", describe: "Explicit caller identity, if not resolvable from the session" }),
+            ))(y)),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            await runRulingWrite(argv, format, (root) =>
+              handleRulingComplete(
+                argv.id as string,
+                { reason: argv.reason as string, clientTaskId: argv["client-task-id"] as string | undefined },
+                format,
+                root,
+              ),
+            );
+          },
+        )
+        .command(
+          "expire <id>",
+          "Record that an accepted ruling's time ran out (T-567): appends ending kind expired, dated today or --date. Also records a passed expiresOn as stored evidence.",
+          (y: Argv) => addCommitOption(((y2) =>
+            addFormatOption(
+              y2
+                .positional("id", { type: "string", demandOption: true, describe: "Accepted ruling ID" })
+                .option("reason", { type: "string", demandOption: true, describe: "Why it expired (recorded on the record)" })
+                .option("date", { type: "string", describe: "When it expired (YYYY-MM-DD, not in the future); defaults to today (UTC)" })
+                .option("client-task-id", { type: "string", describe: "Explicit caller identity, if not resolvable from the session" }),
+            ))(y)),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            await runRulingWrite(argv, format, (root) =>
+              handleRulingExpire(
+                argv.id as string,
+                { reason: argv.reason as string, date: argv.date as string | undefined, clientTaskId: argv["client-task-id"] as string | undefined },
+                format,
+                root,
+              ),
+            );
+          },
+        )
+        .demandCommand(1, "Specify a ruling subcommand: list, get, create, supersede, propose, accept, withdraw, complete, expire")
         .strict(),
     () => {},
   );

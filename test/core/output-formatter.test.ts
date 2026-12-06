@@ -1615,6 +1615,14 @@ describe("T-476 binding ruling: every attribution-displaying ruling formatter ou
       { label: "md", output: outputFormatter.formatRulingWithdrawResult(sampleRuling, "md"), showsAttribution: false },
       { label: "json", output: outputFormatter.formatRulingWithdrawResult(sampleRuling, "json"), showsAttribution: true },
     ],
+    // T-567: the md line names the ending, not the attribution; JSON carries the record and its caveat.
+    formatRulingEndingResult: () => {
+      const ended = { ...sampleRuling, ending: { kind: "spent" as const, reason: "shipped", date: "2026-10-01", recordedBy: { client: "claude" as const, id: "aaa3eb21" }, createdAt: "2026-10-01T09:00:00.000Z" } };
+      return [
+        { label: "md", output: outputFormatter.formatRulingEndingResult(ended, "md"), showsAttribution: false },
+        { label: "json", output: outputFormatter.formatRulingEndingResult(ended, "json"), showsAttribution: true },
+      ];
+    },
   };
 
   it("covers every exported formatRuling* function -- a new one with no adapter here fails loudly", () => {

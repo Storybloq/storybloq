@@ -2629,7 +2629,9 @@ export function sortKeysDeep(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeysDeep);
 
   const obj = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
+  // ISS-1475: null-prototype, so an own `__proto__` key (JSON.parse makes one)
+  // is kept as content instead of being eaten by the prototype setter.
+  const sorted = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(obj).sort()) {
     sorted[key] = sortKeysDeep(obj[key]);
   }

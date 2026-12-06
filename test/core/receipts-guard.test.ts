@@ -6,7 +6,7 @@ import { initProject } from "../../src/core/init.js";
 import { assertPreparedWritesCurrent, prepareIssueWrite, prepareIssueWriteSeams, prepareTicketWrite, prepareTicketWriteSeams, resolutionWriteContextFor, withConflictResolutionLock, runTransactionUnlocked, withProjectLock, writeIssueUnlocked, writeTicketUnlocked } from "../../src/core/project-loader.js";
 import { handleResolve } from "../../src/cli/commands/conflicts.js";
 import { threeWayMerge } from "../../src/core/merge-driver.js";
-import { LANDING_APPEND_AUTHORITY, RECEIPT_APPEND_AUTHORITY } from "../../src/core/receipts-guard.js";
+import { LANDING_APPEND_AUTHORITY, RECEIPT_APPEND_AUTHORITY, assertReceiptsPreservable } from "../../src/core/receipts-guard.js";
 import { MERGE_RESOLUTION_AUTHORITY, resolveReceiptConflict } from "../../src/core/receipt-resolve.js";
 import { resolutionEntryId } from "../../src/core/append-only-merge.js";
 import { appendReceipt } from "../../src/core/receipt-append.js";
@@ -339,16 +339,22 @@ describe("each guard site refuses on its own", () => {
     });
   });
 
-  it("a receipt the serialiser cannot keep (an own __proto__ key) is refused as unpreservable", async () => {
+  it("a receipt with an own __proto__ key is kept through a rewrite (ISS-1475), and the guard still refuses a lossy write", async () => {
+    // Before ISS-1475 the serialiser dropped the key, and this guard refused the
+    // write. The serialiser now keeps it, so the rewrite goes through intact.
     const root = await project();
     writeFileSync(join(root, ".story", "tickets", "T-001.json"), `${JSON.stringify(TICKET).slice(0, -1)},"receipts":[{"kind":"test","__proto__":{"x":1}}]}\n`);
-    const before = raw(root, "tickets/T-001.json");
-    await expect(handleTicketUpdate("T-001", { title: "Renamed" } as never, "json", root)).rejects.toThrow(/receipts_unpreservable/);
-    expect(raw(root, "tickets/T-001.json")).toBe(before);
+    await handleTicketUpdate("T-001", { title: "Renamed" } as never, "json", root);
+    const ticket = JSON.parse(raw(root, "tickets/T-001.json")) as { title: string; receipts: Array<Record<string, unknown>> };
+    expect(ticket.title).toBe("Renamed");
+    expect(JSON.stringify(ticket.receipts)).toBe('[{"__proto__":{"x":1},"kind":"test"}]');
     writeFileSync(join(root, ".story", "issues", "ISS-001.json"), `${JSON.stringify(ISSUE).slice(0, -1)},"receipts":[{"kind":"test","__proto__":{"x":1}}]}\n`);
-    const issueBefore = raw(root, "issues/ISS-001.json");
-    await expect(handleIssueUpdate("ISS-001", { title: "Renamed" } as never, "json", root)).rejects.toThrow(/receipts_unpreservable/);
-    expect(raw(root, "issues/ISS-001.json")).toBe(issueBefore);
+    await handleIssueUpdate("ISS-001", { title: "Renamed" } as never, "json", root);
+    const issue = JSON.parse(raw(root, "issues/ISS-001.json")) as { receipts: Array<Record<string, unknown>> };
+    expect(JSON.stringify(issue.receipts)).toBe('[{"__proto__":{"x":1},"kind":"test"}]');
+    // The guard itself still refuses bytes that lose the content.
+    const record = JSON.parse(`{"id":"T-001","receipts":[{"kind":"test","__proto__":{"x":1}}]}`) as Record<string, unknown>;
+    expect(() => assertReceiptsPreservable(record, '{"id":"T-001","receipts":[{"kind":"test"}]}')).toThrow(/receipts_unpreservable/);
   });
 
   it("an issue prior that does not parse and names an append-only field is never overwritten", async () => {

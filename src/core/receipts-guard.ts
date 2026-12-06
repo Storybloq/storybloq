@@ -215,8 +215,8 @@ function assertResolutionTransition(prior: Raw | null, next: Raw): void {
 /**
  * 3.3 (B2): the bytes about to be written must carry every append-only field
  * with the same canonical content as the record they were serialised from.
- * A writer that loses content (an own `__proto__` key, ISS-1475) is refused,
- * never silently altered.
+ * A writer that loses content is refused, never silently altered. (An own
+ * `__proto__` key was one such loss until ISS-1475 made the serialiser keep it.)
  */
 export function assertReceiptsPreservable(record: Raw, content: string): void {
   let written: Record<string, unknown>;

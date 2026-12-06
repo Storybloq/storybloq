@@ -462,7 +462,14 @@ export async function attachCheckpoint(
 // --- resolve --------------------------------------------------------------------------
 
 export interface ResolveArgs {
-  readonly response: string;
+  /** The owner's answer. Exactly one of `response` and `byDefault` is given (ISS-1436). */
+  readonly response?: string;
+  /**
+   * ISS-1436: apply the checkpoint's defaultOnSilence as the answer. An
+   * explicit pen action, allowed only once the tool clock reaches dueAt; it
+   * takes no response and records no ruling.
+   */
+  readonly byDefault?: boolean;
   readonly artifactRef?: string;
   readonly actor?: string;
   /** Also record the answer as an accepted ruling, committed with the checkpoint in one transaction. */
@@ -485,7 +492,14 @@ function rulingWithQuestion<R extends RulingCreateInput>(ruling: R, cp: OwnerChe
  * completes, and a `resolved` event records the content and the answer.
  */
 export async function resolveCheckpoint(root: string, id: string, expected: ExpectedCheckpoint, args: ResolveArgs): Promise<{ ticket: Ticket; rulingId?: string }> {
-  if (args.response.trim().length === 0) throw new CliValidationError("invalid_input", "A checkpoint resolution needs an explicit response");
+  const byDefault = args.byDefault === true;
+  if (byDefault && (args.response !== undefined || args.ruling !== undefined)) {
+    throw new CliValidationError("invalid_input", "by_default_takes_no_response: a resolution by default records the checkpoint's defaultOnSilence; give no response and no ruling with it");
+  }
+  if (!byDefault && args.response === undefined) {
+    throw new CliValidationError("invalid_input", "resolve_needs_response_or_default: give the owner's response, or byDefault to apply the checkpoint's default once it is due");
+  }
+  if (!byDefault && args.response!.trim().length === 0) throw new CliValidationError("invalid_input", "A checkpoint resolution needs an explicit response");
   const recordedBy = args.ruling ? rulingCreatePreflight(args.ruling.attribution, args.ruling.clientTaskId) : undefined;
   const by = await resolveActor(root, args.actor);
   let out: { ticket: Ticket; rulingId?: string } | undefined;
@@ -502,6 +516,15 @@ export async function resolveCheckpoint(root: string, id: string, expected: Expe
       throw new CliValidationError("conflict", `${label}: the stored digest does not match the checkpoint's content, so what would be approved is ambiguous. Change it to restate the content, then resolve.`);
     }
     if (guidanceStampMismatch(ticket)) throw new CliValidationError("conflict", `${label}: ${GUIDANCE_STAMP_MISMATCH}, then resolve.`);
+    // ISS-1436: the default applies only when the checkpoint names one and a due date, and the tool clock has reached it.
+    const now = new Date();
+    if (byDefault) {
+      if (cp.defaultOnSilence === undefined) throw new CliValidationError("invalid_input", `no_default: ${label} has no defaultOnSilence to apply; set one with checkpoint change, or answer it.`);
+      if (cp.dueAt === undefined) throw new CliValidationError("invalid_input", `no_due_date: ${label} has no dueAt, so its default never applies; set one with checkpoint change, or answer it.`);
+      if (now.getTime() < Date.parse(cp.dueAt)) {
+        throw new CliValidationError("invalid_input", `not_due: ${label} is due at ${cp.dueAt}; its default cannot be applied before then (tool clock ${now.toISOString()}).`);
+      }
+    }
     if (cp.kind === "acceptance" && (args.artifactRef === undefined || args.artifactRef.length === 0)) {
       throw new CliValidationError("invalid_input", `${label} is an acceptance checkpoint: name the reviewed artifact (artifactRef)`);
     }
@@ -523,9 +546,10 @@ export async function resolveCheckpoint(root: string, id: string, expected: Expe
     // reviewed revision, so the question is the one the owner answered.
     const ruling = args.ruling ? rulingWithQuestion(args.ruling, cp) : undefined;
     const prepared = ruling && recordedBy ? await prepareRulingUnlocked(ruling, recordedBy, state.config, root, [ticket]) : undefined;
-    const at = new Date().toISOString();
+    const at = now.toISOString();
     const resolution: CheckpointResolution = {
-      response: args.response,
+      response: byDefault ? cp.defaultOnSilence! : args.response!,
+      ...(byDefault && { appliedByDefault: true as const }),
       respondedBy: by,
       respondedAt: at,
       ...(args.artifactRef !== undefined && args.artifactRef.length > 0 && { artifactRef: args.artifactRef }),

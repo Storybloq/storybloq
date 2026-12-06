@@ -76,4 +76,23 @@ describe("ISS-1436: guidance flags on the checkpoint commands", () => {
     expect(r.out).toContain("explicit offset");
     expect(readdirSync(join(dir, ".story", "tickets"))).toEqual([]);
   });
+
+  it("C3: resolve --by-default is wired: before the due date it is not_due, with --response it is refused, and without either it asks for one; nothing is written", () => {
+    const dir = checkpointsProject();
+    const created = run(dir, "checkpoint", "create", "--title", "Pick a store", "--owner", "owner", "--kind", "decision",
+      "--question", "sqlite or pg?", "--default-on-silence", "sqlite", "--due", "2099-01-02T03:04:05Z", "--format", "json");
+    expect(created.code, created.out).toBe(0);
+    const { id, expected } = (JSON.parse(created.out) as { data: { id: string; expected: State } }).data;
+    const before = JSON.stringify(checkpointOnDisk(dir, id));
+    for (const [extra, text] of [
+      [["--by-default"], "not_due: "],
+      [["--by-default", "--response", "pg"], "by_default_takes_no_response: "],
+      [[], "resolve_needs_response_or_default: "],
+    ] as const) {
+      const r = run(dir, "checkpoint", "resolve", id, ...expectedArgs(expected), ...extra, "--format", "json");
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toContain(text);
+    }
+    expect(JSON.stringify(checkpointOnDisk(dir, id))).toBe(before);
+  });
 });

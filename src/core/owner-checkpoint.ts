@@ -79,6 +79,8 @@ export const CheckpointResolutionSchema = z
     respondedAt: NonEmpty,
     artifactRef: NonEmpty.optional(),
     rulingId: RulingIdSchema.optional(),
+    /** ISS-1436: true only on a resolution by default; never set by a caller. */
+    appliedByDefault: z.literal(true).optional(),
     revision: Counter,
     digest: Digest,
     generation: Counter,

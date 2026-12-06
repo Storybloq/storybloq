@@ -7985,7 +7985,8 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
             addFormatOption(arrayOptions(
               expectedOptions(y2)
                 .positional("id", { type: "string", demandOption: true, describe: "Checkpoint ticket ID" })
-                .option("response", { type: "string", demandOption: true, describe: "The owner's answer" })
+                .option("response", { type: "string", describe: "The owner's answer (required unless --by-default)" })
+                .option("by-default", { type: "boolean", describe: "Apply the checkpoint's --default-on-silence once its --due time is reached (ISS-1436); takes no --response" })
                 .option("artifact-ref", { type: "string", describe: "The reviewed artifact (required for an acceptance)" })
                 .option("ruling", { type: "string", choices: ["owner-direct", "owner-via-manager-with-owner-veto", "manager-delegated"], describe: "Also record the response as an accepted ruling with this attribution, in one transaction" })
                 .option("client-task-id", { type: "string", describe: "Caller identity for the ruling, if not inferable from the environment" })
@@ -8000,7 +8001,8 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
             const { handleCheckpointResolve } = await import("./commands/checkpoint.js");
             await runCheckpointCommand(argv, format, (root) => handleCheckpointResolve(argv.id as string, {
               ...expectedOf(argv),
-              response: argv.response as string,
+              response: argv.response as string | undefined,
+              byDefault: argv["by-default"] === true,
               artifactRef: argv["artifact-ref"] as string | undefined,
               rulingAttribution: argv.ruling as string | undefined,
               rulingScopeTags: argv["ruling-scope-tag"] as string[] | undefined,

@@ -148,7 +148,9 @@ export async function handleCheckpointAttach(
 export async function handleCheckpointResolve(
   id: string,
   input: {
-    generation?: number; revision?: number; digest?: string; response: string; artifactRef?: string; actor?: string;
+    generation?: number; revision?: number; digest?: string; response?: string; artifactRef?: string; actor?: string;
+    /** ISS-1436: apply the checkpoint's defaultOnSilence once it is due. */
+    byDefault?: boolean;
     /** Also record the response as an accepted ruling with this attribution, in the same transaction. */
     rulingAttribution?: string; rulingScopeTags?: readonly string[]; clientTaskId?: string;
     /** T-567: the ruling's context (default: a decision checkpoint's question) and the question-shape opt-out. */
@@ -164,13 +166,14 @@ export async function handleCheckpointResolve(
     throw new CliValidationError("invalid_input", "context, asQuestion, supersedes, extends and unrelated apply only to a ruling; pass rulingAttribution too");
   }
   const { ticket, rulingId } = await resolveCheckpoint(root, id, expectedCheckpoint(input), {
-    response: input.response,
+    ...(input.response !== undefined ? { response: input.response } : {}),
+    ...(input.byDefault === true ? { byDefault: true } : {}),
     ...(input.artifactRef ? { artifactRef: input.artifactRef } : {}),
     ...(input.actor ? { actor: input.actor } : {}),
     ...(input.rulingAttribution !== undefined
       ? {
           ruling: {
-            text: input.response,
+            text: input.response ?? "",
             attribution: input.rulingAttribution,
             date: todayISO(),
             scopeTags: [...(input.rulingScopeTags ?? [])],

@@ -2027,7 +2027,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     description: "Answer a checkpoint. An acceptance needs artifactRef.",
     inputSchema: {
       ...checkpointExpected,
-      response: z.string().min(1).max(65536),
+      response: z.string().min(1).max(65536).optional().describe("Required unless byDefault"),
+      byDefault: z.boolean().optional().describe("Apply defaultOnSilence once dueAt is reached; no response"),
       artifactRef: z.string().max(1024).optional(),
       rulingAttribution: z.enum(RULING_ATTRIBUTIONS).optional().describe("Also record the response as a ruling, in one transaction"),
       rulingScopeTags: z.array(z.string()).optional(),

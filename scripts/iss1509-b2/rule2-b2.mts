@@ -1,7 +1,8 @@
+import { copyBoard } from "./stress-lib.mts";
 import { readFileSync } from "node:fs";
 import { loadProject } from "../../src/core/project-loader.ts";
 import { tokens } from "../../src/core/issue-match.ts";
-const { state } = await loadProject(process.argv[2]!);
+const { state } = await loadProject(await copyBoard(process.argv[2]!));
 const num = (i: any) => Number(String(i.displayId ?? i.id).replace(/^ISS-/, "")) || 0;
 const by = new Map(state.issues.map((i: any) => [num(i), i]));
 const strip = (s: string) => s.replace(/^(\s*\[[^\]]*\])+\s*/, "");

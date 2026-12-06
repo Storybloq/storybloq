@@ -1,6 +1,7 @@
+import { copyBoard } from "./stress-lib.mts";
 import { loadProject } from "../../src/core/project-loader.ts";
 import { matchIssues } from "../../src/core/issue-match.ts";
-const { state } = await loadProject(process.argv[2]!);
+const { state } = await loadProject(await copyBoard(process.argv[2]!));
 const num = (i: any) => Number(String(i.displayId ?? i.id).replace(/^ISS-/, "")) || 0;
 const all = [...state.issues].sort((a: any, b: any) => num(a) - num(b));
 const asOf = (i: any, d: string) => (i.resolvedDate && i.resolvedDate > d) ? { ...i, status: "open", resolvedDate: null } : i;

@@ -2,6 +2,8 @@ import { writeFile } from "node:fs/promises"; import { join } from "node:path";
 import { withProjectLock, matchIssues, precheck, precheckCapped, handleIssueUpdate, text } from "./stress-lib.mts";
 const [dir, role, startAt, n] = [process.argv[2]!, process.argv[3]!, Number(process.argv[4]), process.argv[5]!];
 const q = { title: process.env.QT ?? text(5, 80), finding: process.env.QF ?? text(35, 2000), locations: ["src/a.ts:9"], components: ["core"] };
+import { assertThrowaway } from "./stress-lib.mts";
+assertThrowaway(dir);
 while (Date.now() < startAt) await new Promise((r) => setTimeout(r, 5));
 const t0 = Date.now(); let acquired = 0, released = 0, out = "ok", refused = 0;
 try {

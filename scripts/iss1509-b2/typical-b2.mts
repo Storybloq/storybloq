@@ -1,6 +1,7 @@
+import { throwawayDir } from "./stress-lib.mts";
 import { mkdtemp, rm } from "node:fs/promises"; import { tmpdir } from "node:os"; import { join } from "node:path";
 import { makeBoard, loadProject, precheck, text } from "./stress-lib.mts";
-const dir = await mkdtemp(join(tmpdir(), "b2typ-")); await makeBoard(dir, false); const { state } = await loadProject(dir);
+const dir = await throwawayDir("b2typ-"); await makeBoard(dir, false); const { state } = await loadProject(dir);
 for (const QT of [text(5, 80), text(99999, 80)]) {
   const q = { title: QT, finding: text(35, 2000), locations: ["src/a.ts:9"], components: ["core"] };
   const c = { titleTok: 0, scored: 0 }; const h = precheck(state.issues as any[], q, c).length;

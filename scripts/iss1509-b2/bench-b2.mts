@@ -1,3 +1,4 @@
+import { throwawayDir } from "./stress-lib.mts";
 import { mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os"; import { join } from "node:path";
 import { initProject } from "../../src/core/init.ts";
@@ -7,7 +8,7 @@ import { handleIssueCreate } from "../../src/cli/commands/issue.ts";
 const W = Array.from({ length: 3000 }, (_, i) => `w${i}x`);
 const text = (seed: number, n: number) => { let s = ""; let k = seed; while (s.length < n) { k = (k * 1103515245 + 12345) & 0x7fffffff; s += W[k % W.length] + " "; } return s.slice(0, n); };
 const fp = "a".repeat(64);
-const dir = await mkdtemp(join(tmpdir(), "b2bench-")); await initProject(dir, { name: "b" });
+const dir = await throwawayDir("b2bench-"); await initProject(dir, { name: "b" });
 await handleIssueCreate({ title: "seed", severity: "low", impact: "seed", components: ["core"], relatedTickets: [], location: [] }, "json", dir);
 const idir = join(dir, ".story", "issues"); const seedFile = (await readdir(idir)).find((f) => f.endsWith(".json"))!;
 const seed = JSON.parse(await readFile(join(idir, seedFile), "utf-8")); await rm(join(idir, seedFile));

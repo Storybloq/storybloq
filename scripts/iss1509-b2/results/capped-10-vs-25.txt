@@ -1,0 +1,12 @@
+cap 10 load { 35.14 31.70 30.83 }
+adversarial board: refusal set 0 (create proceeds: true); title tokenise 1500; full scorings 10; the unchanged advisory reports 5, first ISS-705 score 9.06
+capped pre-check, expensive candidates first: p50 59.8 ms, p90 74.1 ms, max 74.8 ms (n=15)
+cap 25 load { 33.09 31.38 30.72 }
+adversarial board: refusal set 0 (create proceeds: true); title tokenise 1500; full scorings 25; the unchanged advisory reports 5, first ISS-705 score 9.06
+capped pre-check, expensive candidates first: p50 144.3 ms, p90 189.8 ms, max 206.4 ms (n=15)
+cap 10 load { 31.08 30.99 30.59 }
+adversarial board: refusal set 0 (create proceeds: true); title tokenise 1500; full scorings 10; the unchanged advisory reports 5, first ISS-705 score 9.06
+capped pre-check, expensive candidates first: p50 91.2 ms, p90 109.5 ms, max 112.6 ms (n=15)
+cap 25 load { 29.73 30.71 30.49 }
+adversarial board: refusal set 0 (create proceeds: true); title tokenise 1500; full scorings 25; the unchanged advisory reports 5, first ISS-705 score 9.06
+capped pre-check, expensive candidates first: p50 187.6 ms, p90 250.1 ms, max 315.4 ms (n=15)

@@ -1,0 +1,2 @@
+capped algorithm over the whole board: 5 pair(s) refused: 293>288 384>380 387>381 810>783 968>955; most full scorings for one filing: 1
+hard negatives refused: 0 of 14; positives refused: 5 of 8; last 50 filings refused: 0

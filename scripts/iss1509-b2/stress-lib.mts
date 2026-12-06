@@ -1,5 +1,29 @@
-import { writeFile, readFile, readdir, rm, mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { writeFile, readFile, readdir, rm, mkdir, mkdtemp, cp } from "node:fs/promises";
+import { existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+/**
+ * Scripts never touch a board they are given: loadProject itself can write
+ * (it recovers a pending transaction journal), so every supplied board is
+ * copied into a fresh temporary directory, marked as a throwaway, and removed
+ * on exit. Writers here refuse any directory without that mark.
+ */
+const MARK = ".iss1509-b2-throwaway";
+export async function throwawayDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  await writeFile(join(dir, MARK), "");
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+export async function copyBoard(supplied: string): Promise<string> {
+  const dir = await throwawayDir("b2copy-");
+  await cp(join(resolve(supplied), ".story"), join(dir, ".story"), { recursive: true });
+  return dir;
+}
+export function assertThrowaway(dir: string): void {
+  if (!existsSync(join(dir, MARK))) throw new Error(`refusing to write ${dir}: not a throwaway board made by these scripts`);
+}
 const S = new URL("../../src", import.meta.url).pathname;
 export const { initProject } = await import(`${S}/core/init.ts`);
 export const { loadProject, withProjectLock } = await import(`${S}/core/project-loader.ts`);
@@ -8,6 +32,7 @@ export const { handleIssueCreate, handleIssueUpdate } = await import(`${S}/cli/c
 const W = Array.from({ length: 3000 }, (_, i) => `w${i}x`);
 export const text = (seed: number, n: number) => { let s = ""; let k = seed; while (s.length < n) { k = (k * 1103515245 + 12345) & 0x7fffffff; s += W[k % W.length] + " "; } return s.slice(0, n); };
 export async function makeBoard(dir: string, sameTitles: boolean) {
+  assertThrowaway(dir);
   await mkdir(dir, { recursive: true }); await initProject(dir, { name: "b" });
   await handleIssueCreate({ title: "seed", severity: "low", impact: "seed", components: ["core"], relatedTickets: [], location: [] }, "json", dir);
   const idir = join(dir, ".story", "issues"); const f = (await readdir(idir)).find((x) => x.endsWith(".json"))!;
@@ -37,9 +62,9 @@ export function precheck(issues: any[], q: { title: string; finding: string; loc
   return matchIssues(pass, q, "2026-12-06").filter((m: any) => m.score >= 3);
 }
 
-/** v3 (D2): the bounded best-effort search. Passing (c) in order of stripped overlap desc, display number asc, canonical id asc; full scoring until 5 qualify or 25 are scored. */
+/** v3 (D2): the bounded best-effort search. Passing (c) in order of stripped overlap desc, display number asc, canonical id asc; full scoring until 5 qualify or CAP are scored. */
 const dnum = (i: any) => { const m = /^ISS-(\d+)/.exec(i.displayId ?? i.id); return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER; };
-export const CAP = 25;
+export const CAP = Number(process.env.B2_CAP ?? 10); // B2_CAP only for comparing caps
 export function precheckCapped(issues: any[], q: { title: string; finding: string; locations: string[]; components: string[] }, opDate = "2026-12-06", counts = { titleTok: 0, scored: 0 }) {
   const locs = q.locations.map(normalizeLocation); const comps = q.components.map((c) => c.trim().toLowerCase());
   const qt = tokens(strip(q.title)); const pass: Array<{ i: any; o: number }> = [];
@@ -61,8 +86,9 @@ export function precheckCapped(issues: any[], q: { title: string; finding: strin
   }
   return out.sort((a, b) => b.score - a.score);
 }
-/** D3 worst case: the first 25 in search order are the most expensive candidates (1,001 locations, 50 addenda tied on date and id) and fail qualification; the rest qualify. */
+/** D3 worst case: the first 25 in search order (more than CAP) are the most expensive candidates (1,001 locations, 50 addenda tied on date and id) and fail qualification; the rest qualify. */
 export async function makeAdversarialBoard(dir: string) {
+  assertThrowaway(dir);
   await makeBoard(dir, true);
   const idir = join(dir, ".story", "issues"); const fp = "a".repeat(64);
   const tags = Array.from({ length: 20 }, (_, k) => `[tag${k}]`).join(" ");

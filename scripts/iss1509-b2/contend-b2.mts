@@ -1,3 +1,4 @@
+import { throwawayDir } from "./stress-lib.mts";
 import { spawn } from "node:child_process"; import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"; import { tmpdir } from "node:os"; import { join } from "node:path";
 import { makeBoard, loadProject, precheck, matchIssues, text } from "./stress-lib.mts";
 const TSX = process.argv[2]!;
@@ -7,7 +8,7 @@ const run = (dir: string, role: string, startAt: number, n: number, env: Record<
 });
 const pct = (xs: number[]) => { xs.sort((a, b) => a - b); return `p50 ${xs[Math.floor(xs.length / 2)]!.toFixed(1)} ms, p90 ${xs[Math.floor(xs.length * 0.9)]!.toFixed(1)} ms`; };
 for (const same of [false, true]) {
-  const dir = await mkdtemp(join(tmpdir(), "b2contend-")); await makeBoard(dir, same);
+  const dir = await throwawayDir("b2contend-"); await makeBoard(dir, same);
   const { state } = await loadProject(dir);
   const QT = same ? "[pre-existing] Ledger cache drops records after partial write" : text(5, 80);
   const q = { title: QT, finding: text(35, 2000), locations: ["src/a.ts:9"], components: ["core"] };

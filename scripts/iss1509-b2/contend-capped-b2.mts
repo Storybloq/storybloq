@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process"; import { readdir, rm } from "node:fs/promises"; import { join } from "node:path";
-const [TSX, dir] = [process.argv[2]!, process.argv[3]!];
+import { throwawayDir, makeAdversarialBoard } from "./stress-lib.mts";
+// Builds its own adversarial board in a throwaway directory; it takes no board argument.
+const TSX = process.argv[2]!;
+const dir = await throwawayDir("b2contendcap-"); await makeAdversarialBoard(dir);
 const env = { QT: "[pre-existing] Ledger cache drops records after partial write", QF: Array.from({ length: 300 }, (_, k) => `qq${k}`).join(" ") };
 const run = (role: string, startAt: number, n: number) => new Promise<any>((res) => {
   const p = spawn(TSX, [join(import.meta.dirname, "worker-b2.mts"), dir, role, String(startAt), String(n)], { env: { ...process.env, ...env } });

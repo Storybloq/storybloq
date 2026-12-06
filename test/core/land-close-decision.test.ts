@@ -231,16 +231,18 @@ describe("the closing record through land (T-576 G and V rows)", () => {
     const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
     let content = "";
     const run = await runLand(fx, { sha: `${fx.T}..${c1}`, item: fx.ticket.display, close: { hooks: { afterPrepare: (op) => { content = op.content; } } } });
-    expect(run.result.held?.reason).toBe("the closing commit is not built in this build (T-576 part 2b)");
+    expect(run.result.status).toBe("landed");
+    const rel = fx.ticket.path.slice(fx.repo.length + 1);
+    expect(g(fx.repo, "show", `${run.result.closingCommit}:${rel}`)).toBe(content);
     const rec = JSON.parse(content) as { status: string; landings: { sha: string; priorTip: string }[] };
     expect(rec.status).toBe("complete");
     expect(rec.landings).toHaveLength(2);
     expect(rec.landings[0]).toEqual(earlier);
     expect(rec.landings[1]).toMatchObject({ sha: c1, priorTip: fx.T, remote: "origin", branch: "main" });
-    expect(pushes(run.calls)).toHaveLength(0);
+    expect(pushes(run.calls)).toHaveLength(1);
   });
 
-  it("G1c and V3: nothing under .story changes, and the validator saw exactly the prepared bytes, once", async () => {
+  it("G1c and V3: on a landed close nothing under .story changes, and the validator saw exactly C's record bytes, once", async () => {
     const fx = await base();
     const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
     const before = storySnapshot(fx);
@@ -250,8 +252,9 @@ describe("the closing record through land (T-576 G and V rows)", () => {
       sha: c1, item: fx.ticket.display,
       close: { validatePreparedContent: (c) => { seen.push(c); }, hooks: { afterPrepare: (op) => { prepared = op.content; } } },
     });
-    expect(run.result.held?.reason).toBe("the closing commit is not built in this build (T-576 part 2b)");
+    expect(run.result.status).toBe("landed");
     expect(seen).toEqual([prepared]);
+    expect(g(fx.repo, "show", `${run.result.closingCommit}:${fx.ticket.path.slice(fx.repo.length + 1)}`)).toBe(prepared);
     expect(storySnapshot(fx)).toEqual(before);
   });
 

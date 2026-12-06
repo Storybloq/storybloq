@@ -5,14 +5,19 @@
  * Part 2a holds the close's preconditions and the first half of its locked
  * phase: the reviewed head's ledger is read outside the lock, then, under the
  * close lock, the live board must equal it and the ticket's record must be
- * exactly head's. Part 2b decides the completion and prepares the closing
- * record (with the landing appended) without writing it. Building the closing
- * commit and the final gate follow in parts 2c and 2d; until then a close
- * that passes every check here holds, naming what is not built.
+ * exactly head's. Then, still under the lock: the completion is decided and
+ * the closing record prepared (landing appended) without writing it, the
+ * closing commit C is built on head with a private index, C's own change is
+ * scanned, a final gate rechecks the decision's inputs, and C is pushed with
+ * the lease on the base. Nothing is written to the board or the real index.
  */
-import { readFile, realpath } from "node:fs/promises";
-import { relative, sep } from "node:path";
-import { withProjectLockForReceipt } from "./project-loader.js";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, sep } from "node:path";
+import { assertPreparedWritesCurrent, readBoardConfig, sortKeysDeep, withProjectLockForReceipt } from "./project-loader.js";
+import { MAX_SUPPORTED_SCHEMA_VERSION } from "./errors.js";
+import { assertTeamWriteCapabilities } from "./team-capabilities.js";
+import type { Config } from "../models/config.js";
 import {
   assertRecordCleanAtHead,
   compareLedgers,
@@ -30,6 +35,10 @@ export interface LandCloseHooks {
   readonly beforeLock?: () => Promise<void> | void;
   /** Test seam: sees the prepared closing record, after its validation. */
   readonly afterPrepare?: (op: { readonly target: string; readonly content: string }) => Promise<void> | void;
+  /** Test seam: runs after C is built and scanned, before the final gate. */
+  readonly afterBuild?: (closingCommit: string) => Promise<void> | void;
+  /** Test seam: runs after the final gate's input checks, before its deadline check. */
+  readonly beforeFinalDeadline?: () => Promise<void> | void;
 }
 
 export interface LandCloseOptions {
@@ -61,6 +70,7 @@ export interface ClosePlan {
   readonly recordAbs: string;
   /** The ticket's canonical id. */
   readonly ticketId: string;
+  readonly displayId: string;
   /** `refs/heads/<name>`, checked out in this worktree at the reviewed head. */
   readonly branchRef: string;
 }
@@ -76,7 +86,7 @@ const posix = (p: string): string => p.split(sep).join("/");
 export async function closePreconditions(input: {
   readonly top: string;
   readonly boardRoot: string | null;
-  readonly item: { readonly kind: "ticket" | "issue"; readonly id: string; readonly path: string; readonly status: string } | null;
+  readonly item: { readonly kind: "ticket" | "issue"; readonly id: string; readonly displayId: string; readonly path: string; readonly status: string } | null;
   readonly head: string;
   readonly git: GitText;
 }): Promise<ClosePlan> {
@@ -90,15 +100,7 @@ export async function closePreconditions(input: {
   const recordAbs = await realpath(item.path).catch(() => item.path);
   if (!recordAbs.startsWith(board + sep)) throw new CloseRefusal("the ticket's record is outside the board");
 
-  const symbolic = await git(["symbolic-ref", "-q", "HEAD"]);
-  const branchRef = symbolic.stdout.trim();
-  if (symbolic.code !== 0 || !branchRef.startsWith("refs/heads/")) {
-    throw new CloseRefusal("HEAD is detached; check out the branch whose tip is the reviewed head");
-  }
-  const at = await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-  if (at.code !== 0 || at.stdout.trim() !== head) {
-    throw new CloseRefusal(`${branchRef.slice("refs/heads/".length)} is not at the reviewed head ${head.slice(0, 8)}; check out the branch whose tip it is`);
-  }
+  const branchRef = await assertBranchAtHead(git, head);
   return {
     top,
     boardRoot: board,
@@ -106,8 +108,42 @@ export async function closePreconditions(input: {
     recordPath: posix(relative(top, recordAbs)),
     recordAbs,
     ticketId: item.id,
+    displayId: item.displayId,
     branchRef,
   };
+}
+
+/** HEAD is a branch, checked out here, at `head`; returns `refs/heads/<name>`. */
+export async function assertBranchAtHead(git: GitText, head: string, expectedRef?: string): Promise<string> {
+  const symbolic = await git(["symbolic-ref", "-q", "HEAD"]);
+  const branchRef = symbolic.stdout.trim();
+  if (symbolic.code !== 0 || !branchRef.startsWith("refs/heads/")) {
+    throw new CloseRefusal("HEAD is detached; check out the branch whose tip is the reviewed head");
+  }
+  if (expectedRef !== undefined && branchRef !== expectedRef) {
+    throw new CloseRefusal(`the checked-out branch changed to ${branchRef.slice("refs/heads/".length)} during the close`);
+  }
+  const at = await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (at.code !== 0 || at.stdout.trim() !== head) {
+    throw new CloseRefusal(`${branchRef.slice("refs/heads/".length)} is not at the reviewed head ${head.slice(0, 8)}; check out the branch whose tip it is`);
+  }
+  return branchRef;
+}
+
+/** A git call for the close: exit code and stdout, with a per-call timeout and extra environment. */
+export type CloseGit = (args: readonly string[], timeoutMs: number, extraEnv?: Readonly<Record<string, string>>) => Promise<{ code: number; stdout: string }>;
+
+/** What land lends the close's locked phase. Errors from these pass through the close unchanged. */
+export interface CloseIo {
+  /** The remote branch tip now, read with at most `timeoutMs`. */
+  readonly tipNow: (timeoutMs: number) => Promise<string | null>;
+  readonly git: CloseGit;
+  /** Land's trailer, hygiene and ledger-file checks plus gitleaks on `parent..commit`. */
+  readonly scan: (parent: string, commit: string, timeoutMs: number) => Promise<void>;
+  /** Pushes `commit` with the lease on the base, then verifies; `afterSend` runs as soon as the push returns. */
+  readonly publish: (commit: string, afterSend: () => void) => Promise<void>;
+  /** Records C on the result as soon as it exists. */
+  readonly onBuilt: (commit: string) => void;
 }
 
 export interface CloseContext {
@@ -118,15 +154,73 @@ export interface CloseContext {
   readonly options: LandCloseOptions;
   /** The landing entry the closing record carries. */
   readonly landing: Record<string, unknown>;
+  /** The remote tip the range lands on. */
+  readonly base: string;
+  /** "<destination> <branch>", for refusal text. */
+  readonly where: string;
+  readonly io: CloseIo;
+  readonly localTimeoutMs: number;
+}
+
+const canonical = (v: unknown): string => JSON.stringify(sortKeysDeep(v));
+
+/** The board's config as the loader would gate a write on it now. */
+async function assertCloseInputsFresh(ctx: CloseContext, decided: Config): Promise<void> {
+  let config: Config;
+  try {
+    config = await readBoardConfig(ctx.plan.boardRoot);
+  } catch (err) {
+    throw new CloseRefusal(`the board's config could not be read again: ${(err as Error).message}`);
+  }
+  if (config.schemaVersion !== undefined && config.schemaVersion > MAX_SUPPORTED_SCHEMA_VERSION) {
+    throw new CloseRefusal(`Config schemaVersion ${config.schemaVersion} exceeds max supported ${MAX_SUPPORTED_SCHEMA_VERSION}. Run: npm update -g @storybloq/storybloq`);
+  }
+  try {
+    assertTeamWriteCapabilities(config);
+  } catch (err) {
+    throw new CloseRefusal((err as Error).message);
+  }
+  if (canonical(config) !== canonical(decided)) throw new CloseRefusal("the board's config changed since the close decided; retry");
+}
+
+/**
+ * C: head's tree with the record replaced by `content`, built with a private
+ * index in a scratch directory; the real index, worktree and refs are not touched.
+ */
+async function buildClosingCommit(ctx: CloseContext, content: string, timeoutMs: () => number): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "storybloq-close-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, "index") };
+    const ok = async (args: readonly string[]): Promise<string> => {
+      const r = await ctx.io.git(args, timeoutMs(), env);
+      if (r.code !== 0) throw new CloseRefusal(`building the closing commit failed at git ${args[0]}`);
+      return r.stdout.trim();
+    };
+    const entry = await ok(["--literal-pathspecs", "ls-tree", "-z", ctx.head, "--", ctx.plan.recordPath]);
+    const m = /^(100644|100755) blob [0-9a-f]+\t/.exec(entry);
+    if (!m) throw new CloseRefusal(`${ctx.plan.recordPath} is not a regular file in ${ctx.head.slice(0, 8)}`);
+    const file = join(dir, "record");
+    await writeFile(file, content);
+    await ok(["read-tree", ctx.head]);
+    const blob = await ok(["hash-object", "-w", "--no-filters", "--", file]);
+    await ok(["update-index", "--cacheinfo", `${m[1]},${blob},${ctx.plan.recordPath}`]);
+    const tree = await ok(["write-tree"]);
+    const message = `chore(story): close ${ctx.plan.displayId}, landed ${ctx.base.slice(0, 8)}..${ctx.head.slice(0, 8)}`;
+    return await ok(["commit-tree", tree, "-p", ctx.head, "-m", message]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /**
  * Reads head's ledger outside the lock, then takes the close lock (which
- * refuses a pending transaction rather than recovering it) and checks the
- * live board against it. The pre-push clock starts before the lock is
- * requested, so the wait for the lock and the live load both count.
+ * refuses a pending transaction rather than recovering it) and, under it,
+ * checks, decides, prepares, builds C, scans it, runs the final gate and
+ * publishes. The pre-push clock starts before the lock is requested, so the
+ * wait for the lock and the live load both count; no push starts after the
+ * deadline. Refusals throw CloseRefusal; errors from `io` pass through.
  */
-export async function closeUnderLock(ctx: CloseContext): Promise<never> {
+export async function closeUnderLock(ctx: CloseContext): Promise<void> {
   const source: HeadLedgerSource = {
     repoTop: ctx.plan.top,
     boardPath: ctx.plan.boardPath,
@@ -145,21 +239,48 @@ export async function closeUnderLock(ctx: CloseContext): Promise<never> {
   const now = ctx.options.now ?? (() => performance.now());
   const budget = ctx.options.prepushDeadlineMs ?? CLOSE_PREPUSH_DEADLINE_MS;
   const started = now();
+  const remaining = (): number => budget - (now() - started);
   const checkDeadline = () => {
-    if (now() - started > budget) throw new CloseRefusal("close deadline passed before push");
+    if (remaining() < 0) throw new CloseRefusal(DEADLINE);
   };
+  /** A subprocess timeout: its own, cut to what is left of the budget. */
+  const within = (own: number) => (): number => {
+    const left = remaining();
+    if (left <= 0) throw new CloseRefusal(DEADLINE);
+    return Math.max(1, Math.min(own, Math.ceil(left)));
+  };
+  const local = within(ctx.localTimeoutMs);
+  let passthrough: unknown;
+  const io = async <T>(f: () => Promise<T>): Promise<T> => {
+    try {
+      return await f();
+    } catch (err) {
+      if (!(err instanceof CloseRefusal)) passthrough = err;
+      throw err;
+    }
+  };
+  const branchGit: GitText = async (args) => io(() => ctx.io.git(args, local()));
 
   try {
     await withProjectLockForReceipt(ctx.plan.boardRoot, async ({ state }) => {
       checkDeadline();
+      const tipNow = await io(() => ctx.io.tipNow(local()));
+      if (tipNow !== ctx.base) {
+        throw new CloseRefusal(`${ctx.where} moved from ${ctx.base.slice(0, 8)} to ${tipNow === null ? "nothing" : tipNow.slice(0, 8)} since step 1; fetch and retry`);
+      }
+      await assertBranchAtHead(branchGit, ctx.head, ctx.plan.branchRef);
+      checkDeadline();
       const diff = compareLedgers(headLedger.state, state);
       if (diff !== null) throw new CloseRefusal(describeLedgerDifference(diff, ctx.head));
       checkDeadline();
-      try {
-        await assertRecordCleanAtHead(source, ctx.plan.recordPath, await readFile(ctx.plan.recordAbs));
-      } catch (err) {
-        throw new CloseRefusal((err as Error).message);
-      }
+      const recordClean = async () => {
+        try {
+          await assertRecordCleanAtHead(source, ctx.plan.recordPath, await readFile(ctx.plan.recordAbs));
+        } catch (err) {
+          throw new CloseRefusal((err as Error).message);
+        }
+      };
+      await recordClean();
       checkDeadline();
       const existing = state.ticketByID(ctx.plan.ticketId);
       if (!existing) throw new CloseRefusal("the ticket is not on the board");
@@ -170,13 +291,39 @@ export async function closeUnderLock(ctx: CloseContext): Promise<never> {
       if (prepared.kind === "refused") throw new CloseRefusal(prepared.reason);
       await ctx.options.hooks?.afterPrepare?.(prepared.op);
       checkDeadline();
-      throw new CloseRefusal(NOT_BUILT);
+
+      const closing = await buildClosingCommit(ctx, prepared.op.content, local);
+      ctx.io.onBuilt(closing);
+      checkDeadline();
+      await io(() => ctx.io.scan(ctx.head, closing, remaining()));
+      checkDeadline();
+      await ctx.options.hooks?.afterBuild?.(closing);
+
+      // The final gate, immediately before the push.
+      await assertCloseInputsFresh(ctx, state.config);
+      await recordClean();
+      const current = () => {
+        try {
+          assertPreparedWritesCurrent(ctx.plan.boardRoot, [prepared.op]);
+        } catch (err) {
+          throw new CloseRefusal((err as Error).message);
+        }
+      };
+      current();
+      await assertBranchAtHead(branchGit, ctx.head, ctx.plan.branchRef);
+      await ctx.options.hooks?.beforeFinalDeadline?.();
+      checkDeadline();
+
+      await io(() => ctx.io.publish(closing, () => {
+        // Ownership lost while the push was in flight: io.publish reports it.
+        current();
+      }));
     });
   } catch (err) {
+    if (err === passthrough && passthrough !== undefined) throw err;
     if (err instanceof CloseRefusal) throw err;
     throw new CloseRefusal((err as Error).message);
   }
-  throw new CloseRefusal(NOT_BUILT);
 }
 
-const NOT_BUILT = "the closing commit is not built in this build (T-576 part 2b)";
+const DEADLINE = "close deadline passed before push";

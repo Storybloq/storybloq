@@ -19,7 +19,7 @@
  * runner under a sanitised environment, so the parent environment can never
  * select the repository or redirect the push.
  */
-import { CloseRefusal, closePreconditions, closeUnderLock, type ClosePlan, type LandCloseOptions } from "./land-close.js";
+import { CloseRefusal, closePreconditions, closeUnderLock, type CloseGit, type ClosePlan, type LandCloseOptions } from "./land-close.js";
 import { execFile } from "node:child_process";
 import { access, constants as fsConstants, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
@@ -69,6 +69,8 @@ export interface LandResult {
   receipt: LandReceipt;
   /** "git report unavailable: <message>" when the CLI report step threw. */
   gitReport?: string;
+  /** T-576: the closing commit, once a close has built it. */
+  closingCommit?: string;
 }
 
 export interface RunRequest {
@@ -423,6 +425,22 @@ export async function land(opts: LandOptions): Promise<LandResult> {
 
   let target: LandItemTarget | null = null;
   let closePlan: ClosePlan | null = null;
+  /** The gitleaks binary step 4 resolved and probed; null when the scan is skipped. */
+  let gitleaksBin: string | null = null;
+  /** T-576: the landing a close published inside C; the board itself is not written. */
+  let closeLanding: LandReceiptEntry | null = null;
+  const runGitleaks = async (from: string, to: string, timeoutMs: number): Promise<void> => {
+    const scan = await run(gitleaksBin!, ["git", "--no-banner", "--redact", "--exit-code", "1", `--log-opts=${from}..${to}`, top], top, timeoutMs);
+    if (scan.kind === "failed") {
+      throw new Held("secrets", scan.reason === "timeout" ? "gitleaks timed out" : `gitleaks failed: ${scan.reason}`);
+    }
+    if (scan.code === 1) {
+      const text = `${scan.stdout.toString("utf-8")}\n${scan.stderr}`;
+      const rules = [...new Set([...text.matchAll(/RuleID:\s*(\S+)/g)].map((m) => m[1]!))];
+      throw new Held("secrets", rules.length ? `secrets found (rules: ${rules.join(", ")})` : "secrets found");
+    }
+    if (scan.code !== 0) throw new Held("secrets", `gitleaks failed: ${firstLine(scan.stderr) || `exit ${scan.code}`}`);
+  };
   let tip = "";
   let destination = "";
 
@@ -612,7 +630,7 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         closePlan = await closeStep(() => closePreconditions({
           top,
           boardRoot: opts.boardRoot,
-          item: { kind, id: target!.id, path: target!.path, status: String((record as { status?: unknown }).status) },
+          item: { kind, id: target!.id, displayId: target!.displayId, path: target!.path, status: String((record as { status?: unknown }).status) },
           head: result.sha,
           git: gitText,
         }));
@@ -678,14 +696,15 @@ export async function land(opts: LandOptions): Promise<LandResult> {
 
     // ---- step 2: trailers --------------------------------------------------
     current = "trailers";
-    for (const commitSha of rangeCommits) {
+    const checkTrailers = async (commitSha: string): Promise<void> => {
       const message = decodeUtf8((await need("log", git(["log", "-1", "--format=%B", commitSha]))).stdout, "trailers", "commit message");
       for (const line of message.split("\n")) {
         for (const p of trailerPatterns) {
           if (p.re.test(line)) throw new Held("trailers", `${commitSha.slice(0, 12)} carries "${line.trimEnd()}"`);
         }
       }
-    }
+    };
+    for (const commitSha of rangeCommits) await checkTrailers(commitSha);
     pass("trailers");
 
     // ---- step 3: hygiene ---------------------------------------------------
@@ -695,8 +714,7 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     // file that one commit breaks and the next repairs. Every check runs on each
     // parent..commit pair against that commit; a range hold names the commit.
     const named = (reason: string, commitSha: string): string => (rangeBase === null ? reason : `${commitSha.slice(0, 12)}: ${reason}`);
-    let parent = tip;
-    for (const commitSha of rangeCommits) {
+    const checkHygiene = async (parent: string, commitSha: string): Promise<void> => {
       const diff = await need("diff", git([
         "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0",
         "--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
@@ -725,6 +743,10 @@ export async function land(opts: LandOptions): Promise<LandResult> {
           throw new Held("hygiene", named(`${path} is not valid JSON: ${(err as Error).message}`, commitSha));
         }
       }
+    };
+    let parent = tip;
+    for (const commitSha of rangeCommits) {
+      await checkHygiene(parent, commitSha);
       parent = commitSha;
     }
     pass("hygiene");
@@ -753,18 +775,79 @@ export async function land(opts: LandOptions): Promise<LandResult> {
       if (drivers.code === 0 && drivers.stdout.toString("utf-8").trim() !== "") {
         throw new Held("secrets", "diff driver configured; gitleaks could scan converted text");
       }
-      const scan = await run(gitleaks, ["git", "--no-banner", "--redact", "--exit-code", "1", `--log-opts=${tip}..${result.sha}`, top], top, GITLEAKS_TIMEOUT_MS);
-      if (scan.kind === "failed") {
-        throw new Held("secrets", scan.reason === "timeout" ? "gitleaks timed out" : `gitleaks failed: ${scan.reason}`);
-      }
-      if (scan.code === 1) {
-        const text = `${scan.stdout.toString("utf-8")}\n${scan.stderr}`;
-        const rules = [...new Set([...text.matchAll(/RuleID:\s*(\S+)/g)].map((m) => m[1]!))];
-        throw new Held("secrets", rules.length ? `secrets found (rules: ${rules.join(", ")})` : "secrets found");
-      }
-      if (scan.code !== 0) throw new Held("secrets", `gitleaks failed: ${firstLine(scan.stderr) || `exit ${scan.code}`}`);
+      gitleaksBin = gitleaks;
+      await runGitleaks(tip, result.sha, GITLEAKS_TIMEOUT_MS);
       pass("secrets");
     }
+
+    // ---- steps 5 and 6: push, verify ------------------------------------------
+    /** Pushes `sha` with the lease on the tip read at step 1, then verifies. */
+    const pushAndVerify = async (sha: string, afterSend?: () => void): Promise<void> => {
+      current = "push";
+      await opts.hooks?.beforePush?.();
+      const unknown = `outcome unknown, check ${destination} ${opts.branch} by hand`;
+      const pushed = await git([
+        "push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no",
+        `--force-with-lease=${remoteRef}:${tip}`, destination, `${sha}:${remoteRef}`,
+      ], NETWORK_TIMEOUT_MS);
+      if (pushed.kind === "failed") {
+        if (pushed.reason === "spawn") throw new Held("push", `git could not start: ${pushed.detail}`, false);
+        throw new Held("push", unknown, true);
+      }
+      if (afterSend !== undefined) {
+        try {
+          afterSend();
+        } catch (err) {
+          throw new Held("push", `${(err as Error).message}; the push may have published ${sha}; verify ${destination} ${opts.branch} before anything else`, true);
+        }
+      }
+      const records = new TextDecoder("utf-8", { fatal: false }).decode(pushed.stdout).split("\n")
+        .map((l) => /^(.)\t([^\t]*):([^\t]*)\t?(.*)$/.exec(l))
+        .filter((m): m is RegExpExecArray => m !== null && m[3] === remoteRef);
+      const record = records.length === 1 ? records[0]! : null;
+      if (pushed.code === 0) {
+        if (!record) throw new Held("push", "unexpected push result", true);
+        if (record[1] === "=") throw new Held("push", `already on ${destination} ${opts.branch} when pushed`, false);
+        if (record[1] !== " ") throw new Held("push", "unexpected push result", true);
+      } else {
+        if (record && record[1] === "!") {
+          const summary = record[4] ?? "";
+          if (summary.includes("stale info")) {
+            let reason = `${destination} ${opts.branch} moved since step 1`;
+            // ISS-1488: for a range, one extra read names the new tip; a failed read never guesses one.
+            if (rangeBase !== null) {
+              let now: string | null = null;
+              try {
+                now = await readTip(false);
+              } catch {
+                now = null;
+              }
+              reason += now !== null
+                ? `; the remote moved from ${rangeBase} to ${now}; fetch and retry`
+                : `; the remote moved from ${rangeBase}; its new tip could not be read`;
+            }
+            throw new Held("push", reason, false);
+          }
+          const remoteLines = pushed.stderr.split("\n").filter((l) => l.startsWith("remote:")).map((l) => l.slice(7).trim()).filter(Boolean);
+          throw new Held("push", `rejected ${summary}${remoteLines.length ? `: ${remoteLines.join("; ")}` : ""}`, false);
+        }
+        throw new Held("push", unknown, true);
+      }
+      pass("push");
+
+      // ---- step 6: verify ----------------------------------------------------
+      current = "verify";
+      let after: string | null;
+      try {
+        after = await readTip(true);
+      } catch (err) {
+        if (err instanceof Held) throw new Held("verify", unknown, true);
+        throw err;
+      }
+      if (after === null) throw new Held("verify", unknown, true);
+      if (after !== sha) throw new Held("verify", `push reported success but ${destination} ${opts.branch} is ${after}`, true);
+      pass("verify");
+    };
 
     // ---- step 4.5: close (T-576) ---------------------------------------------
     if (opts.close !== undefined && closePlan !== null) {
@@ -787,68 +870,50 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         landedAt,
         steps: steps.map((s) => ({ step: s.step, outcome: s.outcome })),
       };
-      await closeStep(() => closeUnderLock({ plan, head: result.sha, env, snapshotTimeoutMs: LOCAL_TIMEOUT_MS, options: opts.close!, landing: { ...landing } }));
-      pass("close");
-    }
-
-    // ---- step 5: push ------------------------------------------------------
-    current = "push";
-    await opts.hooks?.beforePush?.();
-    const unknown = `outcome unknown, check ${destination} ${opts.branch} by hand`;
-    const pushed = await git([
-      "push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no",
-      `--force-with-lease=${remoteRef}:${tip}`, destination, `${result.sha}:${remoteRef}`,
-    ], NETWORK_TIMEOUT_MS);
-    if (pushed.kind === "failed") {
-      if (pushed.reason === "spawn") throw new Held("push", `git could not start: ${pushed.detail}`, false);
-      throw new Held("push", unknown, true);
-    }
-    const records = new TextDecoder("utf-8", { fatal: false }).decode(pushed.stdout).split("\n")
-      .map((l) => /^(.)\t([^\t]*):([^\t]*)\t?(.*)$/.exec(l))
-      .filter((m): m is RegExpExecArray => m !== null && m[3] === remoteRef);
-    const record = records.length === 1 ? records[0]! : null;
-    if (pushed.code === 0) {
-      if (!record) throw new Held("push", "unexpected push result", true);
-      if (record[1] === "=") throw new Held("push", `already on ${destination} ${opts.branch} when pushed`, false);
-      if (record[1] !== " ") throw new Held("push", "unexpected push result", true);
-    } else {
-      if (record && record[1] === "!") {
-        const summary = record[4] ?? "";
-        if (summary.includes("stale info")) {
-          let reason = `${destination} ${opts.branch} moved since step 1`;
-          // ISS-1488: for a range, one extra read names the new tip; a failed read never guesses one.
-          if (rangeBase !== null) {
-            let now: string | null = null;
-            try {
-              now = await readTip(false);
-            } catch {
-              now = null;
-            }
-            reason += now !== null
-              ? `; the remote moved from ${rangeBase} to ${now}; fetch and retry`
-              : `; the remote moved from ${rangeBase}; its new tip could not be read`;
-          }
-          throw new Held("push", reason, false);
+      const closeGit: CloseGit = async (args, timeoutMs, extraEnv) => {
+        const r = await need(`git ${args[0]}`, runner({ cmd: "git", args: ["--git-dir", gitDir, "--work-tree", top, ...args], cwd: top, env: { ...env, ...extraEnv }, timeoutMs }), [0, 1, 128]);
+        return { code: r.code, stdout: r.stdout.toString("utf-8") };
+      };
+      /** C's own change through land's checks; a hold names the closing commit and stays at step close. */
+      const scanClosing = async (parent: string, commitSha: string, budgetMs: number): Promise<void> => {
+        try {
+          await checkTrailers(commitSha);
+          await checkHygiene(parent, commitSha);
+          if (gitleaksBin !== null) await runGitleaks(parent, commitSha, Math.max(1, Math.min(GITLEAKS_TIMEOUT_MS, Math.ceil(budgetMs))));
+        } catch (err) {
+          if (err instanceof Held) throw new Held("close", `closing commit ${commitSha.slice(0, 12)}: ${err.reason}`, err.outcomeUnknown);
+          throw err;
         }
-        const remoteLines = pushed.stderr.split("\n").filter((l) => l.startsWith("remote:")).map((l) => l.slice(7).trim()).filter(Boolean);
-        throw new Held("push", `rejected ${summary}${remoteLines.length ? `: ${remoteLines.join("; ")}` : ""}`, false);
-      }
-      throw new Held("push", unknown, true);
+      };
+      let published = false;
+      closeLanding = landing;
+      await closeStep(() => closeUnderLock({
+        plan, head: result.sha, base: tip, where: `${destination} ${opts.branch}`, env,
+        snapshotTimeoutMs: LOCAL_TIMEOUT_MS, localTimeoutMs: LOCAL_TIMEOUT_MS, options: opts.close!, landing: { ...landing },
+        io: {
+          tipNow: async () => {
+            try {
+              return await readTip(false);
+            } catch (err) {
+              if (err instanceof Held) throw new Held("close", `the remote tip could not be read again: ${err.reason}`);
+              throw err;
+            }
+          },
+          git: closeGit,
+          scan: scanClosing,
+          onBuilt: (c) => { result.closingCommit = c; },
+          publish: async (c, afterSend) => {
+            pass("close");
+            await pushAndVerify(c, afterSend);
+            published = true;
+          },
+        },
+      }));
+      if (!published) throw new Held("close", "the close ended without publishing");
+    } else {
+      await pushAndVerify(result.sha);
     }
-    pass("push");
 
-    // ---- step 6: verify ----------------------------------------------------
-    current = "verify";
-    let after: string | null;
-    try {
-      after = await readTip(true);
-    } catch (err) {
-      if (err instanceof Held) throw new Held("verify", unknown, true);
-      throw err;
-    }
-    if (after === null) throw new Held("verify", unknown, true);
-    if (after !== result.sha) throw new Held("verify", `push reported success but ${destination} ${opts.branch} is ${after}`, true);
-    pass("verify");
     result.status = "landed";
   } catch (err) {
     if (!(err instanceof Held)) throw err;
@@ -861,7 +926,12 @@ export async function land(opts: LandOptions): Promise<LandResult> {
   }
 
   // ---- step 7: receipt (only after a confirmed landing) ----------------------
-  if (opts.item !== undefined && target && opts.boardRoot) {
+  if (closeLanding !== null && opts.item !== undefined) {
+    // The closing commit carries the landing; writing the live board would
+    // put it ahead of the branch the user updates from C.
+    result.receipt = { status: "written", item: opts.item, entry: closeLanding };
+    steps.push({ step: "receipt", number: 7, outcome: "passed", detail: "in the closing commit" });
+  } else if (opts.item !== undefined && target && opts.boardRoot) {
     await opts.hooks?.afterVerify?.();
     try {
       // Built inside the try: a throwing clock or an invalid Date after the remote

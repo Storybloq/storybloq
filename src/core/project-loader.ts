@@ -2404,6 +2404,15 @@ function classifyId(id: string, entityType: EntityType): "legacy" | "team" | nul
 
 // --- Internal Helpers ---
 
+/**
+ * T-576: the board's config.json read again through the loader's own parse,
+ * for a caller that must know whether the config it decided on still holds.
+ */
+export async function readBoardConfig(root: string): Promise<Config> {
+  const absRoot = resolve(root);
+  return loadSingletonFile<Config>("config.json", join(absRoot, ".story"), absRoot, ConfigSchema);
+}
+
 async function loadSingletonFile<T>(
   filename: string,
   wrapDir: string,

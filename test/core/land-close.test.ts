@@ -2,7 +2,7 @@
  * T-576 part 2a: `land` with `close` holds at step `close` on every slice
  * precondition (before any network call) and on every difference between the
  * live board and the reviewed head's ledger (under the close lock, before any
- * push). A close that passes every check holds naming the part not built yet.
+ * push). A close that passes every check lands its closing commit.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
@@ -11,13 +11,11 @@ import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
 import { handleTicketCreate, handleTicketUpdate } from "../../src/cli/commands/ticket.js";
 import { handleCheckpointCreate, handleCheckpointEnable } from "../../src/cli/commands/checkpoint.js";
 import { withProjectLock, PENDING_JOURNAL_MESSAGE } from "../../src/core/project-loader.js";
-import { commit, fixture, g, network, pushes, runLand, storySnapshot, writePendingJournal, type Fx, type LandRun } from "./land-fixtures.js";
+import { commit, fixture, g, network, pushes, remoteTip, runLand, storySnapshot, writePendingJournal, type Fx, type LandRun } from "./land-fixtures.js";
 
 let restoreGit: () => void;
 beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
-
-const NOT_BUILT = "the closing commit is not built in this build (T-576 part 2b)";
 
 function expectCloseHold(run: LandRun, reason: string): void {
   expect(run.result.status).toBe("held");
@@ -91,10 +89,15 @@ describe("close preconditions (T-576 part 2a), before any network call", () => {
 });
 
 describe("the live board against the reviewed head, under the close lock (T-576 part 2a)", () => {
-  it("I6: a clean board passes every check and holds at the part not built yet", async () => {
+  it("I6: a clean board passes every check and lands its closing commit, with one push", async () => {
     const fx = await fixture();
-    const run = await runLand(fx, { sha: reviewed(fx), item: fx.ticket.display, close: {} });
-    expectCloseHold(run, NOT_BUILT);
+    const c1 = reviewed(fx);
+    const run = await runLand(fx, { sha: c1, item: fx.ticket.display, close: {} });
+    expect(run.result.status).toBe("landed");
+    expect(pushes(run.calls)).toHaveLength(1);
+    const closing = run.result.closingCommit!;
+    expect(remoteTip(fx)).toBe(closing);
+    expect(g(fx.repo, "rev-parse", `${closing}^`).trim()).toBe(c1);
   });
 
   it("J1: a pending journal is refused by the close lock, never recovered", async () => {

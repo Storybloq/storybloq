@@ -260,16 +260,19 @@ export function listFiles(dir: string): string[] {
 /**
  * T-576: everything under the board's `.story`, for "nothing changed" rows:
  * every file's path (relative, posix) and content hash, recursively, beside
- * the repository index's `.story` entries. Excluded: only the project lock
- * directory `.story/.lock`, which the lock creates and removes around each
- * locked call (project-loader withLock).
+ * the repository index's `.story` entries. Excluded: only the project lock's
+ * own transient files, `.story/.lock` and `.story/.lock.tmp.*`, which the lock
+ * creates and removes around each locked call (project-lock.ts).
  */
+/** The project lock's transient files, relative to `.story`. */
+export const isLockTransient = (posix: string): boolean => posix === ".lock" || posix.startsWith(".lock/") || posix.startsWith(".lock.tmp.");
+
 export function storySnapshot(fx: Fx): { readonly files: Record<string, string>; readonly index: string } {
   const dir = join(fx.board, ".story");
   const files: Record<string, string> = {};
   for (const rel of listFiles(dir)) {
     const posix = rel.split("\\").join("/");
-    if (posix === ".lock" || posix.startsWith(".lock/")) continue;
+    if (isLockTransient(posix)) continue;
     files[posix] = sha256(join(dir, rel));
   }
   return { files, index: g(fx.repo, "ls-files", "-s", "--", ".story") };

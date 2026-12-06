@@ -338,7 +338,7 @@ describe("write families (1.20 commit 0)", () => {
 
   it("refuses an accept that does not carry the reviewed revision with the same code through both names", async () => {
     const proposed = await conn.call("storybloq_ruling_write", {
-      action: "propose", text: "Ship on green.", attribution: "owner-direct", date: "2026-02-02", clientTaskId: "families-test",
+      action: "propose", text: "Ship a build only when every check on it is green, always", attribution: "owner-direct", date: "2026-02-02", clientTaskId: "families-test",
     });
     expect(proposed.isError, proposed.text).toBe(false);
     const id = /\b(r-[0-9a-z]+)\b/.exec(proposed.text)?.[1];

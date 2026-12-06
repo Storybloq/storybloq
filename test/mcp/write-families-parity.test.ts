@@ -199,13 +199,13 @@ const reservedWithLiveSession: Setup = async (c) => {
 const RULING = { attribution: "owner-direct", date: "2026-02-02", clientTaskId: "parity-task" };
 
 const ruled: Setup = async (c) => {
-  const r = await c.call("storybloq_ruling_create", { text: "Ship on green.", ...RULING });
+  const r = await c.call("storybloq_ruling_create", { text: "Ship a build only when every check on it is green, always", ...RULING });
   expect(r.isError, r.text).toBe(false);
   return { ruling: /\b(r-[0-9a-z]{16})\b/.exec(r.text)![1]! };
 };
 
 const proposed: Setup = async (c) => {
-  const r = await c.call("storybloq_ruling_propose", { text: "Ship on green.", ...RULING });
+  const r = await c.call("storybloq_ruling_propose", { text: "Ship a build only when every check on it is green, always", ...RULING });
   const m = /Proposed ruling (r-[0-9a-z]+) \(revision ([0-9a-f]{64})\)/.exec(r.text);
   expect(m, r.text).not.toBeNull();
   return { ruling: m![1]!, revision: m![2]! };
@@ -257,15 +257,15 @@ interface Row {
 
 const ROWS: Row[] = [
   // ruling
-  { label: "create", legacy: "storybloq_ruling_create", args: () => ({ text: "Ship on green.", ...RULING }), outcome: "ok" },
-  { label: "create, committed", legacy: "storybloq_ruling_create", args: () => ({ text: "Ship on green.", ...RULING, commit: true }), outcome: "ok", shows: /Git: committed [0-9a-f]+/ },
-  { label: "supersede", legacy: "storybloq_ruling_supersede", setup: ruled, args: (x) => ({ id: x.ruling, text: "Ship on amber.", ...RULING }), outcome: "ok", shows: /now supersedes/ },
-  { label: "propose", legacy: "storybloq_ruling_propose", args: () => ({ text: "Ship on green.", ...RULING }), outcome: "ok", shows: /Proposed ruling/ },
+  { label: "create", legacy: "storybloq_ruling_create", args: () => ({ text: "Ship a build only when every check on it is green, always", ...RULING }), outcome: "ok" },
+  { label: "create, committed", legacy: "storybloq_ruling_create", args: () => ({ text: "Ship a build only when every check on it is green, always", ...RULING, commit: true }), outcome: "ok", shows: /Git: committed [0-9a-f]+/ },
+  { label: "supersede", legacy: "storybloq_ruling_supersede", setup: ruled, args: (x) => ({ id: x.ruling, text: "Ship a build on amber checks only with the owner signing off", ...RULING }), outcome: "ok", shows: /now supersedes/ },
+  { label: "propose", legacy: "storybloq_ruling_propose", args: () => ({ text: "Ship a build only when every check on it is green, always", ...RULING }), outcome: "ok", shows: /Proposed ruling/ },
   { label: "accept", legacy: "storybloq_ruling_accept", setup: proposed, args: (x) => ({ id: x.ruling, revision: x.revision, ...RULING }), outcome: "ok" },
   { label: "withdraw", legacy: "storybloq_ruling_withdraw", setup: proposed, args: (x) => ({ id: x.ruling, reason: "talked it through", clientTaskId: "parity-task" }), outcome: "ok", shows: /Withdrew proposal/ },
   { label: "complete", legacy: "storybloq_ruling_complete", setup: ruled, args: (x) => ({ id: x.ruling, reason: "the migration shipped", clientTaskId: "parity-task" }), outcome: "ok" },
   { label: "expire", legacy: "storybloq_ruling_expire", setup: ruled, args: (x) => ({ id: x.ruling, reason: "the window closed", clientTaskId: "parity-task" }), outcome: "ok" },
-  { label: "propose behind the team version fence", legacy: "storybloq_ruling_propose", setup: fenced(), args: () => ({ text: "Ship on green.", ...RULING }), outcome: "refused", shows: /99\.0\.0/ },
+  { label: "propose behind the team version fence", legacy: "storybloq_ruling_propose", setup: fenced(), args: () => ({ text: "Ship a build only when every check on it is green, always", ...RULING }), outcome: "refused", shows: /99\.0\.0/ },
   // earmark
   { label: "reserve", legacy: "storybloq_earmark_reserve", setup: arranged, args: (x) => ({ ref: x.ticket, role: "worker", arrangement: x.arrangement, clientTaskId: RESERVER }), outcome: "ok" },
   { label: "reserve an item another task holds", legacy: "storybloq_earmark_reserve", setup: reserved, args: (x) => ({ ref: x.ticket, role: "pen", arrangement: x.arrangement, clientTaskId: PEN_TASK }), outcome: "refused", shows: /Cannot reserve .*held by/ },

@@ -60,7 +60,7 @@ describe("ruling get", () => {
     const { root } = await makeProjectRepo();
     setOrigin(root);
     const tools = captureTools(root);
-    const created = await tools.call("storybloq_ruling_create", { text: "Ship on green.", attribution: "owner-direct", date: "2026-02-02", clientTaskId: "c7-task" });
+    const created = await tools.call("storybloq_ruling_create", { text: "Ship a build only when every check on it is green, always", attribution: "owner-direct", date: "2026-02-02", clientTaskId: "c7-task" });
     expect(created.isError, created.text).toBe(false);
     const id = /\br-[0-9a-z]+\b/.exec(created.text)![0];
     const md = await tools.call("storybloq_ruling_get", { id });

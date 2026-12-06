@@ -1072,6 +1072,16 @@ const MATRIX: Coverage[] = [
     },
   },
   {
+    key: "issue append --location",
+    check: (dir) => {
+      expect(run(dir, "issue", "create", "--title", "i", "--severity", "low", "--impact", "x").code).toBe(0);
+      const res = run(dir, "issue", "append", "ISS-001", "--finding", "f", "--location", "src/a,b.ts:10", "--location", " ");
+      expect(res.code, res.out).toBe(0);
+      const addenda = byDisplayId(dir, "issues", "ISS-001").addenda as Array<{ location?: string[] }>;
+      expect(addenda[0]!.location).toEqual(["src/a,b.ts"]);
+    },
+  },
+  {
     key: "issue create --source-ref",
     check: (dir) => {
       seedFile(dir);

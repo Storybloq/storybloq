@@ -1486,6 +1486,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       alternatives: z.string().optional().describe("Narrative: what else was considered"),
       consequences: z.string().optional().describe("Narrative: what follows"),
       reconsiderWhen: z.string().optional().describe("Narrative: when to revisit"),
+      asQuestion: z.boolean().optional().describe("false records question-shaped text"),
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingCreate(
@@ -1500,6 +1501,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         alternatives: args.alternatives,
         consequences: args.consequences,
         reconsiderWhen: args.reconsiderWhen,
+        asQuestion: args.asQuestion,
       },
       format,
       root,
@@ -1524,6 +1526,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       alternatives: z.string().optional().describe("Narrative: what else was considered"),
       consequences: z.string().optional().describe("Narrative: what follows"),
       reconsiderWhen: z.string().optional().describe("Narrative: when to revisit"),
+      asQuestion: z.boolean().optional().describe("false records question-shaped text"),
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingSupersede(
@@ -1540,6 +1543,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         alternatives: args.alternatives,
         consequences: args.consequences,
         reconsiderWhen: args.reconsiderWhen,
+        asQuestion: args.asQuestion,
       },
       format,
       root,
@@ -1566,6 +1570,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       alternatives: z.string().optional().describe("Narrative: what else was considered"),
       consequences: z.string().optional().describe("Narrative: what follows"),
       reconsiderWhen: z.string().optional().describe("Narrative: when to revisit"),
+      asQuestion: z.boolean().optional().describe("false records question-shaped text"),
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingPropose(
@@ -1581,6 +1586,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         alternatives: args.alternatives,
         consequences: args.consequences,
         reconsiderWhen: args.reconsiderWhen,
+        asQuestion: args.asQuestion,
       },
       format,
       root,
@@ -1958,6 +1964,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       rulingAttribution: z.enum(RULING_ATTRIBUTIONS).optional().describe("Also record the response as a ruling, in one transaction"),
       rulingScopeTags: z.array(z.string()).optional(),
       clientTaskId: z.string().max(128).optional(),
+      context: z.string().optional().describe("Ruling context; default: a decision's question"),
+      asQuestion: z.boolean().optional(),
     },
   }, (args) => runMcpWriteTool(pinnedRoot, (root, format) => handleCheckpointResolve(args.id, args, format, root)));
 

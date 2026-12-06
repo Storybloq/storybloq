@@ -480,6 +480,9 @@ describe("tool description contract (T-460)", () => {
     // up to 101,600. Round-1 review (F6) reworded the ruling_list `status`
     // description: 100,128 bytes, 2 fewer, so floor plus cost is 101,539,
     // which still rounds up to 101,600.
+    // T-567 commit 4 adds asQuestion to create, supersede and propose, and
+    // context plus asQuestion to checkpoint_resolve: 100,128 -> 100,500
+    // bytes (372, all schema). Under the ceiling, so no raise.
     expect(bytes).toBeLessThan(101_600);
   });
 

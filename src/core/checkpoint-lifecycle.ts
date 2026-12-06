@@ -377,6 +377,16 @@ export interface ResolveArgs {
 }
 
 /**
+ * T-567: a decision checkpoint's question is the ruling's context when the
+ * caller gives none. An explicit context wins, even an invalid one: the
+ * answer-shape gate then judges it, never the question behind it.
+ */
+function rulingWithQuestion<R extends RulingCreateInput>(ruling: R, cp: OwnerCheckpoint): R {
+  if (ruling.context !== undefined || cp.kind !== "decision" || cp.question === undefined) return ruling;
+  return { ...ruling, context: cp.question };
+}
+
+/**
  * Approves the checkpoint at its current revision. A decision needs a
  * response; an acceptance also needs the reviewed artifact. The ticket
  * completes, and a `resolved` event records the content and the answer.
@@ -414,7 +424,10 @@ export async function resolveCheckpoint(root: string, id: string, expected: Expe
     }
 
     const generation = nextCounter(cp.generation, "generation");
-    const prepared = args.ruling && recordedBy ? await prepareRulingUnlocked(args.ruling, recordedBy, state.config, root) : undefined;
+    // T-567: read from the checkpoint this lock just loaded and checked at the
+    // reviewed revision, so the question is the one the owner answered.
+    const ruling = args.ruling ? rulingWithQuestion(args.ruling, cp) : undefined;
+    const prepared = ruling && recordedBy ? await prepareRulingUnlocked(ruling, recordedBy, state.config, root) : undefined;
     const at = new Date().toISOString();
     const resolution: CheckpointResolution = {
       response: args.response,

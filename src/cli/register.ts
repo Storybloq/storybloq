@@ -4109,6 +4109,7 @@ const RULING_NARRATIVE_OPTIONS = {
   alternatives: { type: "string", describe: "Narrative: what else was considered" },
   consequences: { type: "string", describe: "Narrative: what follows from the decision" },
   "reconsider-when": { type: "string", describe: "Narrative: the condition under which to revisit it" },
+  "as-question": { type: "boolean", describe: "--no-as-question records text that reads as a question" },
 } as const;
 
 function narrativeArgs(argv: Record<string, unknown>): NarrativeArgs {
@@ -4117,6 +4118,7 @@ function narrativeArgs(argv: Record<string, unknown>): NarrativeArgs {
     alternatives: argv.alternatives as string | undefined,
     consequences: argv.consequences as string | undefined,
     reconsiderWhen: argv["reconsider-when"] as string | undefined,
+    asQuestion: argv["as-question"] as boolean | undefined,
   };
 }
 
@@ -7795,7 +7797,9 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
                 .option("response", { type: "string", demandOption: true, describe: "The owner's answer" })
                 .option("artifact-ref", { type: "string", describe: "The reviewed artifact (required for an acceptance)" })
                 .option("ruling", { type: "string", choices: ["owner-direct", "owner-via-manager-with-owner-veto", "manager-delegated"], describe: "Also record the response as an accepted ruling with this attribution, in one transaction" })
-                .option("client-task-id", { type: "string", describe: "Caller identity for the ruling, if not inferable from the environment" }),
+                .option("client-task-id", { type: "string", describe: "Caller identity for the ruling, if not inferable from the environment" })
+                .option("context", { type: "string", describe: "The ruling's context; a decision's question by default" })
+                .option("as-question", { type: "boolean", describe: "--no-as-question records text that reads as a question" }),
               { "ruling-scope-tag": { ...SPLIT_LIST, describe: "Scope tags for that ruling" } },
             )))(y)),
           async (argv) => {
@@ -7808,6 +7812,8 @@ export function registerCheckpointCommand(yargs: Argv): Argv {
               rulingAttribution: argv.ruling as string | undefined,
               rulingScopeTags: argv["ruling-scope-tag"] as string[] | undefined,
               clientTaskId: argv["client-task-id"] as string | undefined,
+              context: argv.context as string | undefined,
+              asQuestion: argv["as-question"] as boolean | undefined,
             }, format, root));
           },
         )

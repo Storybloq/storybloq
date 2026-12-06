@@ -70,6 +70,7 @@ import { rulingLifecycleReadiness } from "../../core/team-setup.js";
 import type { Config } from "../../models/config.js";
 import type { CommandContext, CommandResult } from "../types.js";
 import type { OutputFormat } from "../../models/types.js";
+import { checkRulingText } from "../../core/ruling-gates.js";
 
 function requireCallerIdentity(clientTaskId: string | undefined): OwnerTaskLike {
   const ownerTask = ownerTaskForCurrentClient(clientTaskId ?? null);
@@ -88,6 +89,8 @@ export interface NarrativeArgs {
   alternatives?: string;
   consequences?: string;
   reconsiderWhen?: string;
+  /** T-567: false skips only the question-shape check. Never stored. */
+  asQuestion?: boolean;
 }
 
 function narrativeFrom(args: NarrativeArgs): Ruling["narrative"] | undefined {
@@ -414,6 +417,8 @@ export function rulingCreatePreflight(attribution: string, clientTaskId: string 
 function buildAcceptedRuling(input: RulingCreateInput, recordedBy: OwnerTaskLike, config: Config, root: string): Ruling {
   const newId = generateCanonicalId("r");
   assertRulingWritesEnabled(config, root, newId);
+  // T-567: the answer-shape gate, before anything else is checked or written.
+  checkRulingText(input);
   const narrative = narrativeFrom(input);
   const payload = {
     id: newId,
@@ -716,6 +721,8 @@ export async function handleRulingSupersede(
       );
     }
     const recordedBy = requireCallerIdentity(args.clientTaskId);
+    // T-567: the answer-shape gate runs first on the new ruling's text.
+    checkRulingText({ text: args.text, context: args.context, alternatives: args.alternatives, asQuestion: args.asQuestion });
     const refusal = validateSupersedeCandidate(rulings, newId, oldId, { branch: args.branch });
     if (refusal) {
       throw new CliValidationError("invalid_input", `Cannot supersede ${oldId}: ${refusal.detail}`);
@@ -778,6 +785,8 @@ export async function handleRulingPropose(
   await withProjectLock(root, { strict: true }, async (loadResult) => {
     const newId = generateCanonicalId("r");
     assertRulingWritesEnabled(loadResult.state.config, root, newId);
+    // T-567: the answer-shape gate runs first, before any other check.
+    checkRulingText(args);
     const { rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries } = loadRulingsSafe(root);
     const target = args.proposesToSupersede ?? null;
     if (target !== null) {

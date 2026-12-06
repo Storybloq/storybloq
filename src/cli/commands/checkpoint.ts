@@ -131,10 +131,15 @@ export async function handleCheckpointResolve(
     generation?: number; revision?: number; digest?: string; response: string; artifactRef?: string; actor?: string;
     /** Also record the response as an accepted ruling with this attribution, in the same transaction. */
     rulingAttribution?: string; rulingScopeTags?: readonly string[]; clientTaskId?: string;
+    /** T-567: the ruling's context (default: a decision checkpoint's question) and the question-shape opt-out. */
+    context?: string; asQuestion?: boolean;
   },
   format: OutputFormat,
   root: string,
 ): Promise<CommandResult> {
+  if (input.rulingAttribution === undefined && (input.context !== undefined || input.asQuestion !== undefined)) {
+    throw new CliValidationError("invalid_input", "context and asQuestion apply only to a ruling; pass rulingAttribution too");
+  }
   const { ticket, rulingId } = await resolveCheckpoint(root, id, expectedCheckpoint(input), {
     response: input.response,
     ...(input.artifactRef ? { artifactRef: input.artifactRef } : {}),
@@ -146,6 +151,8 @@ export async function handleCheckpointResolve(
             attribution: input.rulingAttribution,
             date: todayISO(),
             scopeTags: [...(input.rulingScopeTags ?? [])],
+            ...(input.context !== undefined ? { context: input.context } : {}),
+            ...(input.asQuestion !== undefined ? { asQuestion: input.asQuestion } : {}),
             ...(input.clientTaskId ? { clientTaskId: input.clientTaskId } : {}),
           },
         }

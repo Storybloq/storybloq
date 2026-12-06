@@ -441,6 +441,10 @@ export function validatePostWriteIssueStates(
  * deferral drains). Never read from arguments: under refuse it files instead
  * of refusing and records the possible duplicates on the new issue.
  */
+/** ISS-1509 B2 (Codex E2): fixed text, never the exception's. */
+export const DUPLICATE_CHECK_FAILED_WARNING =
+  "The duplicate check failed, so this issue was filed without it (recipeOverrides.duplicatePolicy is refuse).";
+
 export interface IssueCreateInternal {
   readonly recordPossibleDuplicates: true;
 }
@@ -481,6 +485,7 @@ export async function handleIssueCreate(
   let createdIssue: Issue | undefined;
   let deduplicated = false;
   let createdInState: ProjectState | undefined;
+  let precheckFailed = false;
 
   await withProjectLock(root, { strict: true }, async ({ state }) => {
     if (args.dedupeKey) {
@@ -522,7 +527,10 @@ export async function handleIssueCreate(
       try {
         found = precheckPossibleDuplicates(state.activeIssues, { title: args.title, finding: args.impact.slice(0, 2000), locations: args.location, components: args.components }, todayUtc());
       } catch {
+        // Fail open, but say so (Codex E2): a check that keeps failing must not
+        // look like a quiet board.
         found = [];
+        precheckFailed = true;
       }
       if (found.length > 0) {
         if (internal?.recordPossibleDuplicates === true) {
@@ -594,10 +602,18 @@ export async function handleIssueCreate(
   const branchWarning = !deduplicated && createdInState
     ? checkBranchAllocationWarning(root, "issue", createdInState, displayIdOf(createdIssue))
     : null;
-  const warnings = branchWarning ? [branchWarning] : undefined;
+  const allWarnings = [
+    ...(branchWarning ? [branchWarning] : []),
+    ...(precheckFailed ? [DUPLICATE_CHECK_FAILED_WARNING] : []),
+  ];
+  const warnings = allWarnings.length > 0 ? allWarnings : undefined;
   if (format === "json") {
     const envelope = successEnvelope(issueJsonBody(createdIssue)) as unknown as Record<string, unknown>;
     if (possibleDuplicates.length > 0) envelope.possibleDuplicates = possibleDuplicates;
+    // The CLI's applyHandlerWarnings leaves any non-standard envelope alone, and
+    // the advisory makes this one non-standard: carry the warnings here so they
+    // are never dropped (Codex E2). On a standard envelope the result is the same.
+    if (warnings) envelope.warnings = warnings;
     return {
       output: JSON.stringify(
         deduplicated ? { ...envelope, meta: { deduplicated: true } } : envelope,

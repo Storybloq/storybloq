@@ -11,6 +11,7 @@
  */
 import { ADDENDA_LIMIT, AddendumSchema, type AddendaView } from "./addenda.js";
 import { normalizeLocation } from "./issue-match.js";
+import { shellArg } from "./shell-arg.js";
 
 /** The characters an appended finding may hold. */
 export const APPEND_FINDING_CHARS = 4000;
@@ -35,7 +36,7 @@ export function appendFindingRefusal(finding: string): AppendRefusal | null {
 /** Check 1b, before replay: the issue's addenda can be appended to at all. */
 export function appendContainerRefusal(view: AddendaView, shown: string): AppendRefusal | null {
   return view.container === "malformed"
-    ? { code: "invalid_input", message: `Issue ${shown}: addenda is not an array; repair it with "storybloq issue meta unset ${shown} addenda" first` }
+    ? { code: "invalid_input", message: `Issue ${shown}: addenda is not an array; repair it with "storybloq issue meta unset ${shellArg(shown)} addenda" first` }
     : null;
 }
 
@@ -54,7 +55,7 @@ export function appendNewEntryRefusal(
   if (issue.status === "resolved") {
     return {
       code: "conflict",
-      message: `Issue ${shown} is resolved; nothing written. Reopen it ("storybloq issue update ${shown} --status open") or file a new issue ("storybloq issue create --title <title> --severity <severity> --impact <finding>"; append has no title or severity; if this project refuses possible duplicates, add --force-new).`,
+      message: `Issue ${shown} is resolved; nothing written. Reopen it ("storybloq issue update ${shellArg(shown)} --status open") or file a new issue ("storybloq issue create --title <title> --severity <severity> --impact <finding>"; append has no title or severity; if this project refuses possible duplicates, add --force-new).`,
     };
   }
   if (finding.length > APPEND_FINDING_CHARS) {

@@ -19,6 +19,7 @@ import { buildLineageGraph, type LineageScan, type ScannedFile } from "./handove
 import { ADDENDA_LIMIT, AddendumSchema, readAddenda } from "./addenda.js";
 import { POSSIBLE_DUPLICATES_LIMIT, readPossibleDuplicates } from "./possible-duplicates.js";
 import { duplicatePolicyOf } from "./duplicate-policy.js";
+import { shellArg } from "./shell-arg.js";
 
 const DEFAULT_EARMARK_STALE_THRESHOLD_HOURS = 48;
 
@@ -189,7 +190,7 @@ export function validateProject(
     if (view.container === "malformed") {
       const shape = raw === null ? "null" : typeof raw;
       findings.push({ level: "warning", code: "malformed_addenda", entity: issue.id,
-        message: `${displayIdOf(issue)}: addenda is ${shape}, not an array; it is ignored. Run storybloq issue meta unset ${displayIdOf(issue)} addenda to remove it.` });
+        message: `${displayIdOf(issue)}: addenda is ${shape}, not an array; it is ignored. Run storybloq issue meta unset ${shellArg(displayIdOf(issue))} addenda to remove it.` });
       continue;
     }
     for (const index of view.malformed) {
@@ -211,7 +212,7 @@ export function validateProject(
     const count = Array.isArray(issue.possibleDuplicates) ? issue.possibleDuplicates.length : 0;
     if (view.container === "malformed" || view.malformed.length > 0 || count > POSSIBLE_DUPLICATES_LIMIT) {
       findings.push({ level: "warning", code: "malformed_possible_duplicates", entity: issue.id,
-        message: `${displayIdOf(issue)}: possibleDuplicates is not a list of at most ${POSSIBLE_DUPLICATES_LIMIT} issue ids; unreadable entries are skipped. Run storybloq issue meta unset ${displayIdOf(issue)} possibleDuplicates to clear it.` });
+        message: `${displayIdOf(issue)}: possibleDuplicates is not a list of at most ${POSSIBLE_DUPLICATES_LIMIT} issue ids; unreadable entries are skipped. Run storybloq issue meta unset ${shellArg(displayIdOf(issue))} possibleDuplicates to clear it.` });
     }
   }
   const policyNote = duplicatePolicyOf(state.config).note;

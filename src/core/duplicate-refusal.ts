@@ -11,6 +11,7 @@ import { readAddenda } from "./addenda.js";
 import { appendContainerRefusal, appendFindingRefusal, appendLocations, appendNewEntryRefusal } from "./append-eligibility.js";
 import { displayIdOf } from "./resolver.js";
 import { shellQuote } from "./project-loader.js";
+import { shellArg } from "./shell-arg.js";
 
 /** The append a refusal offers for one candidate, or why none would succeed. */
 export type AppendRoute =
@@ -55,7 +56,7 @@ export function duplicateRefusalMessage(
     const route = candidate ? appendRouteFor(candidate, impact, rawLocations) : { ok: false as const, reason: "the issue was not found" };
     if (route.ok) {
       const flags = route.locations.map((l) => ` --location ${shellQuote(l)}`).join("");
-      lines.push(`  Add this finding to it instead. CLI (the finding on stdin): storybloq issue append ${route.displayId} --stdin${flags}`);
+      lines.push(`  Add this finding to it instead. CLI (the finding on stdin): storybloq issue append ${shellArg(route.id)} --stdin${flags}`);
       lines.push(`  MCP: storybloq_issue_append ${JSON.stringify({ id: route.id, finding: impact, location: route.locations })}`);
     } else {
       lines.push(`  append not available: ${route.reason}`);

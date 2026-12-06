@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,9 @@ import { loadProject } from "../../src/core/project-loader.js";
 import { handleIssueAppend, handleIssueCreate, handleIssueUpdate } from "../../src/cli/commands/issue.js";
 import { PRECHECK_CAP, precheckPossibleDuplicates, strippedTitle, type PrecheckProbe } from "../../src/core/issue-match.js";
 import { appendRouteFor } from "../../src/core/duplicate-refusal.js";
+import { appendContainerRefusal, appendNewEntryRefusal } from "../../src/core/append-eligibility.js";
+import { shellArg } from "../../src/core/shell-arg.js";
+import { handleValidate } from "../../src/cli/commands/validate.js";
 import { issueCreateFingerprint } from "../../src/autonomous/pending-artifacts.js";
 import { captureTools } from "../mcp/board-git-fixtures.js";
 import { StageContext } from "../../src/autonomous/stages/types.js";
@@ -224,7 +227,8 @@ describe("ISS-1509 B2: the bounded search", () => {
     const twins = [{ ...b!, id: "i-zzz", displayId: "ISS-001" }, { ...a!, id: "i-aaa", displayId: "ISS-001" }] as never[];
     const probe: PrecheckProbe = { titleTests: 0, fullScorings: 0 };
     const found = precheckPossibleDuplicates(twins, { title: TITLE, finding: IMPACT, locations: ["src/cache.ts"], components: ["core"] }, "2026-12-06", probe);
-    expect(found.map((m) => m.id).sort()).toEqual(["i-aaa", "i-zzz"]);
+    // Equal overlap, display number and score: the canonical id decides, in the returned order itself.
+    expect(found.map((m) => m.id)).toEqual(["i-aaa", "i-zzz"]);
   });
 });
 
@@ -274,7 +278,8 @@ describe("ISS-1509 B2: the recovery routes", () => {
     const tools = captureTools(dir);
     expect((await tools.call("storybloq_issue_append", { ...mcpArgs, finding: `${mcpArgs.finding} again` })).isError).toBe(false);
     expect((await issues(dir))[0]!.addenda).toHaveLength(2);
-    expect(readFileSync(join(dir, ".story", "issues", (await issueFiles(dir))[0]!), "utf-8")).not.toContain("pwned\"");
+    expect(existsSync(join(dir, "pwned"))).toBe(false);
+    expect(after.addenda[0].text).toBe(`${IMPACT} ${hostile}`);
   });
 });
 
@@ -364,5 +369,38 @@ describe("ISS-1509 B2: the unattended filers record instead of refusing", () => 
     const { possibleDuplicates: _recorded, ...without } = written;
     expect(issueCreateFingerprint(written)).not.toBeNull();
     expect(issueCreateFingerprint(written)).toEqual(issueCreateFingerprint(without));
+  });
+
+  it("Codex E1: a hostile stored display id never enters an executable command", async () => {
+    const dir = await board();
+    await create(dir);
+    const evil = "ISS-001$(touch hacked)`touch hacked2`;touch hacked3";
+    await patch(dir, "ISS-001", (r) => { r.displayId = evil; });
+    await setPolicy(dir, "refuse");
+    const err = await create(dir).then(() => null, (e) => e);
+    expect(err?.code).toBe("conflict");
+    const cliLine = (err.message as string).split("\n").find((l) => l.includes("CLI (the finding on stdin):"))!;
+    const cmd = cliLine.slice(cliLine.indexOf("storybloq issue append"));
+    expect(cmd).not.toContain("touch");
+    const { state } = await loadProject(dir);
+    const canonical = state.activeIssues[0]!.id;
+    expect(cmd.startsWith(`storybloq issue append ${shellArg(canonical)} --stdin`)).toBe(true);
+    const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+    const r = spawnSync("sh", ["-c", cmd.replace(/^storybloq /, `"${process.execPath}" "${CLI}" `)], { cwd: dir, input: IMPACT, encoding: "utf-8" });
+    expect(r.status).toBe(0);
+    for (const f of ["hacked", "hacked2", "hacked3"]) expect(existsSync(join(dir, f))).toBe(false);
+    // The other printed commands quote a stored id too, and leave ordinary ids as they were.
+    const view = { container: "malformed", entries: [], malformed: [], total: 0 } as never;
+    expect(appendContainerRefusal(view, evil)!.message).toContain(`storybloq issue meta unset ${shellArg(evil)} addenda`);
+    expect(appendNewEntryRefusal({ status: "resolved" }, { container: "array", entries: [], malformed: [], total: 0 } as never, evil, "x", [])!.message).toContain(`storybloq issue update ${shellArg(evil)} --status open`);
+    // validate's repair commands quote it too.
+    await patch(dir, evil, (rec) => { rec.addenda = "bad"; rec.possibleDuplicates = "bad"; });
+    const ctx = { ...(await loadProject(dir)), root: dir, handoversDir: join(dir, ".story", "handovers"), format: "json" } as never;
+    const validated = (await handleValidate(ctx)).output as string;
+    expect(validated).toContain(JSON.stringify(`storybloq issue meta unset ${shellArg(evil)} addenda`).slice(1, -1));
+    expect(validated).toContain(JSON.stringify(`storybloq issue meta unset ${shellArg(evil)} possibleDuplicates`).slice(1, -1));
+    expect(shellArg(evil)).toBe(`'${evil}'`);
+    expect(shellArg("ISS-001")).toBe("ISS-001");
+    expect(shellArg("it's")).toBe(`'it'\\''s'`);
   });
 });

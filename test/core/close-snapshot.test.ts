@@ -8,7 +8,7 @@
  * itself is commit 2).
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTempDirs, git, isolateGit, tempDir } from "../mcp/board-git-fixtures.js";
@@ -245,6 +245,61 @@ describe("head ledger snapshot (T-576 S rows)", () => {
     const b = await makeBoard();
     closeSnapshotSeams.onTempDir = (dir) => { made.push(dir); throw new Error("callback failed"); };
     await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow("callback failed");
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("L1a: short writes are completed, and each materialised file equals its blob byte for byte", async () => {
+    const b = await makeBoard();
+    closeSnapshotSeams.write = async (fh, buf, off, len) => fh.write(buf, off, Math.min(len, 7));
+    const same = await withHeadLedger(source(b), () => {
+      const dir = made[0]!;
+      const files = git(b.repo, "ls-tree", "-r", "--name-only", "HEAD", "--", ".story").trim().split("\n");
+      return files.every((f) => readFileSync(join(dir, f)).equals(execFileSync("git", ["cat-file", "blob", `HEAD:${f}`], { cwd: b.repo })));
+    });
+    expect(same).toBe(true);
+  });
+
+  it("L1b: a write that reports more than it wrote is caught by the size check, and the temp directory is removed", async () => {
+    const b = await makeBoard();
+    closeSnapshotSeams.write = async (fh, buf, off, len) => {
+      const r = await fh.write(buf, off, Math.max(0, len - 1));
+      return { bytesWritten: r.bytesWritten + (len > 0 ? 1 : 0), buffer: buf };
+    };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow(/^materialised \.story\/\S+ is \d+ bytes, expected \d+$/);
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("L1c: a write that makes no progress is refused, and the temp directory is removed", async () => {
+    const b = await makeBoard();
+    closeSnapshotSeams.write = async (_fh, buf) => ({ bytesWritten: 0, buffer: buf });
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow(/^writing \.story\/\S+ made no progress$/);
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("L2a: a failed write rejects only after git has exited", async () => {
+    const b = await makeBoard();
+    writeFileSync(join(b.board, ".story", "notes-big.txt"), "y".repeat(512 * 1024));
+    commitAll(b.repo, "big");
+    const procs: ChildProcess[] = [];
+    closeSnapshotSeams.onSpawn = (proc) => { procs.push(proc); };
+    closeSnapshotSeams.write = async () => { throw new Error("disk full"); };
+    let exitedAtCleanup: boolean[] = [];
+    closeSnapshotSeams.beforeCleanup = () => { exitedAtCleanup = procs.map((p) => p.exitCode !== null || p.signalCode !== null); };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow("disk full");
+    expect(exitedAtCleanup.length).toBeGreaterThan(1);
+    expect(exitedAtCleanup.every(Boolean)).toBe(true);
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("L2b: a timed-out git rejects only after it has exited", async () => {
+    const b = await makeBoard();
+    const procs: ChildProcess[] = [];
+    closeSnapshotSeams.onSpawn = (proc) => { procs.push(proc); };
+    let exitedAtCleanup: boolean[] = [];
+    closeSnapshotSeams.beforeCleanup = () => { exitedAtCleanup = procs.map((p) => p.exitCode !== null || p.signalCode !== null); };
+    await expect(withHeadLedger({ ...source(b), timeoutMs: 1 }, () => "loaded")).rejects.toThrow(/timed out after 1 ms reading the head ledger/);
+    expect(exitedAtCleanup.length).toBeGreaterThan(0);
+    expect(exitedAtCleanup.every(Boolean)).toBe(true);
     expect(allRemoved()).toBe(true);
   });
 });

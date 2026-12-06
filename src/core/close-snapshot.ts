@@ -17,8 +17,8 @@
  *
  * Nothing here is exposed yet; the close itself is commit 2.
  */
-import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, open, rm, type FileHandle } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { chmod, mkdir, mkdtemp, open, rm, stat, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { ProjectLoaderError, INTEGRITY_WARNING_TYPES } from "./errors.js";
@@ -69,10 +69,16 @@ export const closeSnapshotSeams: {
   onTempDir: (dir: string) => void;
   load: (root: string) => Promise<LoadResult>;
   limits: LedgerReadLimits;
+  onSpawn: (proc: ChildProcess) => void;
+  beforeCleanup: () => void;
+  write: (file: FileHandle, buffer: Buffer, offset: number, length: number) => Promise<{ bytesWritten: number; buffer: Buffer }>;
 } = {
   onTempDir: () => {},
   load: (root) => loadProjectNoRecover(root),
   limits: DEFAULT_LEDGER_READ_LIMITS,
+  onSpawn: () => {},
+  beforeCleanup: () => {},
+  write: (file, buffer, offset, length) => file.write(buffer, offset, length),
 };
 
 /** `<boardPath>/.story`, the ledger path inside the repository. */
@@ -89,45 +95,58 @@ interface TreeEntry {
 }
 
 interface Child {
+  /** The outcome: resolves on exit 0, rejects with a named refusal otherwise. Settles only after the process has closed. */
   readonly done: Promise<void>;
+  /** Resolves once the process has exited and its pipes have closed. */
+  readonly closed: Promise<void>;
   readonly stdout: NodeJS.ReadableStream;
-  kill(): void;
+  /** Kills git and waits until it has closed. */
+  stop(): Promise<void>;
 }
 
 /**
- * Starts git with a timeout. `done` resolves on exit 0 and rejects with a
- * named refusal on any other end. Output is consumed by the caller.
+ * Starts git with a timeout. Every way out, a timeout included, settles only
+ * after the child has closed, so no caller returns while git or its pipes are
+ * still alive. Output is consumed by the caller.
  */
 function startGit(src: HeadLedgerSource, args: readonly string[], stdin?: Buffer): Child {
   const child = spawn("git", ["--literal-pathspecs", ...args], { cwd: src.repoTop, env: src.env, stdio: ["pipe", "pipe", "pipe"] });
+  closeSnapshotSeams.onSpawn(child);
   let err = "";
   child.stderr.on("data", (b: Buffer) => { if (err.length < 4096) err += b.toString("utf-8"); });
   child.stdin.on("error", () => {});
   child.stdin.end(stdin ?? Buffer.alloc(0));
-  const done = new Promise<void>((resolvePromise, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill("SIGKILL");
-      reject(new CloseSnapshotRefusal(`git ${args[0]} timed out after ${src.timeoutMs} ms reading the head ledger`));
-    }, src.timeoutMs);
+  let spawnError: Error | null = null;
+  const closed = new Promise<number | null>((resolveClosed) => {
+    child.on("close", (code) => resolveClosed(code));
     child.on("error", (e) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new CloseSnapshotRefusal(`git ${args[0]} could not run: ${e.message}`));
-    });
-    child.on("close", (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (code === 0) resolvePromise();
-      else reject(new CloseSnapshotRefusal(`git ${args[0]} failed reading the head ledger: ${err.trim() || `exit ${code}`}`));
+      spawnError = e;
+      // A child that never started emits no close.
+      if (child.pid === undefined) resolveClosed(null);
     });
   });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, src.timeoutMs);
+  const done = closed.then((code) => {
+    clearTimeout(timer);
+    if (timedOut) throw new CloseSnapshotRefusal(`git ${args[0]} timed out after ${src.timeoutMs} ms reading the head ledger`);
+    if (spawnError !== null && child.pid === undefined) throw new CloseSnapshotRefusal(`git ${args[0]} could not run: ${(spawnError as Error).message}`);
+    if (code !== 0) throw new CloseSnapshotRefusal(`git ${args[0]} failed reading the head ledger: ${err.trim() || `exit ${code}`}`);
+  });
   done.catch(() => {});
-  return { done, stdout: child.stdout, kill: () => { child.kill("SIGKILL"); } };
+  return {
+    done,
+    closed: closed.then(() => {}),
+    stdout: child.stdout,
+    stop: async () => {
+      clearTimeout(timer);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed;
+    },
+  };
 }
 
 /** Runs git and returns its whole output, refusing past `maxBytes`. */
@@ -143,7 +162,7 @@ async function gitOnce(src: HeadLedgerSource, args: readonly string[], maxBytes:
     }
     await child.done;
   } catch (e) {
-    child.kill();
+    await child.stop();
     throw e;
   }
   return Buffer.concat(chunks, size);
@@ -194,6 +213,7 @@ async function streamBlobs(src: HeadLedgerSource, items: readonly { oid: string;
   let trailer = false; // the newline after content
   let total = 0;
   let file: FileHandle | null = null;
+  const sizes: number[] = [];
   const openNext = async (size: number) => {
     const item = items[index]!;
     if (size > maxObjectBytes) throw new CloseSnapshotRefusal(`head's ledger object ${item.path} is ${size} bytes, over the ${maxObjectBytes}-byte limit`);
@@ -232,12 +252,13 @@ async function streamBlobs(src: HeadLedgerSource, items: readonly { oid: string;
           const m = /^([0-9a-f]+) blob (\d+)$/.exec(text);
           if (!m || m[1] !== items[index]!.oid) throw new CloseSnapshotRefusal(`unexpected object reading the head ledger: ${text.slice(0, 120)}`);
           remaining = Number(m[2]);
+          sizes[index] = remaining;
           await openNext(remaining);
           if (remaining === 0) { remaining = -1; trailer = true; await closeCurrent(); }
           continue;
         }
         const take = Math.min(remaining, chunk.length - at);
-        await file!.write(chunk, at, take);
+        await writeFully(file!, chunk, at, take, items[index]!.path);
         at += take;
         remaining -= take;
         if (remaining === 0) { remaining = -1; trailer = true; await closeCurrent(); }
@@ -246,10 +267,28 @@ async function streamBlobs(src: HeadLedgerSource, items: readonly { oid: string;
     await child.done;
     if (index !== items.length || remaining >= 0 || trailer) throw new CloseSnapshotRefusal("truncated blob stream reading the head ledger");
   } catch (e) {
-    child.kill();
+    await child.stop();
     throw e;
   } finally {
     if (file !== null) await (file as FileHandle).close().catch(() => {});
+  }
+  // Cheap, and catches any write that reported more than it wrote.
+  for (let i = 0; i < items.length; i++) {
+    const actual = (await stat(items[i]!.target)).size;
+    if (actual !== sizes[i]) throw new CloseSnapshotRefusal(`materialised ${items[i]!.path} is ${actual} bytes, expected ${sizes[i]}`);
+  }
+}
+
+/**
+ * Writes the whole slice, advancing by what each write reports. A write that
+ * makes no progress refuses rather than looping.
+ */
+async function writeFully(file: FileHandle, buffer: Buffer, offset: number, length: number, path: string): Promise<void> {
+  let done = 0;
+  while (done < length) {
+    const { bytesWritten } = await closeSnapshotSeams.write(file, buffer, offset + done, length - done);
+    if (bytesWritten <= 0) throw new CloseSnapshotRefusal(`writing ${path} made no progress`);
+    done += bytesWritten;
   }
 }
 
@@ -314,6 +353,7 @@ export async function withHeadLedger<T>(src: HeadLedgerSource, use: (head: LoadR
     await assertStrictLoad(loaded);
     return await use(loaded);
   } finally {
+    closeSnapshotSeams.beforeCleanup();
     await rm(dir, { recursive: true, force: true });
   }
 }

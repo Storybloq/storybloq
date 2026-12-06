@@ -664,7 +664,10 @@ export async function land(opts: LandOptions): Promise<LandResult> {
     // ---- step 3: hygiene ---------------------------------------------------
     current = "hygiene";
     // Per commit, never the net range diff: a line added in one commit and removed
-    // in the next is still pushed, inside the earlier commit.
+    // in the next is still pushed, inside the earlier commit, and so is a ledger
+    // file that one commit breaks and the next repairs. Every check runs on each
+    // parent..commit pair against that commit; a range hold names the commit.
+    const named = (reason: string, commitSha: string): string => (rangeBase === null ? reason : `${commitSha.slice(0, 12)}: ${reason}`);
     let parent = tip;
     for (const commitSha of rangeCommits) {
       const diff = await need("diff", git([
@@ -673,29 +676,29 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         parent, commitSha,
       ]));
       const hit = scanAddedLines(new TextDecoder("utf-8", { fatal: false }).decode(diff.stdout), hygienePatterns);
-      if (hit) throw new Held("hygiene", rangeBase === null ? hit : `${commitSha.slice(0, 12)}: ${hit}`);
-      parent = commitSha;
-    }
-    const names = (await need("diff --name-only", git(["diff", "--no-renames", "--name-only", "-z", "--diff-filter=AMT", tip, result.sha, "--", ".story"])))
-      .stdout.toString("utf-8").split("\0").filter(Boolean);
-    for (const path of names) {
-      if (!path.endsWith(".json")) continue;
-      const entry = (await need("ls-tree", run("git", ["--literal-pathspecs", "--git-dir", gitDir, "--work-tree", top, "ls-tree", "-z", result.sha, "--", path], top, LOCAL_TIMEOUT_MS)))
+      if (hit) throw new Held("hygiene", named(hit, commitSha));
+      const names = (await need("diff --name-only", git(["diff", "--no-renames", "--name-only", "-z", "--diff-filter=AMT", parent, commitSha, "--", ".story"])))
         .stdout.toString("utf-8").split("\0").filter(Boolean);
-      const m = entry.length === 1 ? /^(\d{6}) (\w+) ([0-9a-f]+)\t/.exec(entry[0]!) : null;
-      if (!m || (m[1] !== "100644" && m[1] !== "100755") || m[2] !== "blob") throw new Held("hygiene", `${path} is not a regular file`);
-      const blob = await need("cat-file blob", git(["cat-file", "blob", m[3]!]));
-      let text: string;
-      try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(blob.stdout);
-      } catch {
-        throw new Held("hygiene", `${path} is not valid JSON: not valid UTF-8`);
+      for (const path of names) {
+        if (!path.endsWith(".json")) continue;
+        const entry = (await need("ls-tree", run("git", ["--literal-pathspecs", "--git-dir", gitDir, "--work-tree", top, "ls-tree", "-z", commitSha, "--", path], top, LOCAL_TIMEOUT_MS)))
+          .stdout.toString("utf-8").split("\0").filter(Boolean);
+        const m = entry.length === 1 ? /^(\d{6}) (\w+) ([0-9a-f]+)\t/.exec(entry[0]!) : null;
+        if (!m || (m[1] !== "100644" && m[1] !== "100755") || m[2] !== "blob") throw new Held("hygiene", named(`${path} is not a regular file`, commitSha));
+        const blob = await need("cat-file blob", git(["cat-file", "blob", m[3]!]));
+        let text: string;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(blob.stdout);
+        } catch {
+          throw new Held("hygiene", named(`${path} is not valid JSON: not valid UTF-8`, commitSha));
+        }
+        try {
+          JSON.parse(text);
+        } catch (err) {
+          throw new Held("hygiene", named(`${path} is not valid JSON: ${(err as Error).message}`, commitSha));
+        }
       }
-      try {
-        JSON.parse(text);
-      } catch (err) {
-        throw new Held("hygiene", `${path} is not valid JSON: ${(err as Error).message}`);
-      }
+      parent = commitSha;
     }
     pass("hygiene");
 

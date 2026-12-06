@@ -6,7 +6,7 @@
  * read after any competitor action, so a row asserts the delta from there.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
 import { CLOCK, GIT_BIN_DIR, commit, fixture, g, landingsOf, otherClone, pushes, remoteTip, runLand, sub, type Fx } from "./land-fixtures.js";
@@ -249,5 +249,32 @@ describe("range landing (ISS-1488 commit 3)", () => {
     expect((run.result.receipt as { error: string }).error).toContain("requires storybloq CLI 999.0.0");
     expect(readFileSync(fx.ticket.path, "utf-8")).toBe(ticket);
     expect(remoteTip(fx)).toBe(c3);
+  }, 30_000);
+
+  it("F1: ledger JSON broken in commit 2 and repaired in commit 3 is held at hygiene, naming commit 2", async () => {
+    const fx = await fixture();
+    const [, c2, c3] = three(fx, [{ "c1.txt": "1\n" }, { ".story/extra.json": "{bad\n" }, { ".story/extra.json": "{}\n" }]);
+    const run = await runLand(fx, { sha: `${fx.T}..${c3}`, item: fx.ticket.display });
+    expect(run.result.held?.step).toBe("hygiene");
+    expect(run.result.held?.reason.startsWith(`${c2.slice(0, 12)}: .story/extra.json is not valid JSON`)).toBe(true);
+    expect(pushes(run.calls)).toHaveLength(0);
+    expect(landingsOf(fx.ticket.path)).toBeUndefined();
+    expect(remoteTip(fx)).toBe(fx.T);
+  }, 30_000);
+
+  it("F1: a ledger symlink added in commit 2 and removed in commit 3 is held at hygiene, naming commit 2", async () => {
+    const fx = await fixture();
+    commit(fx, { "c1.txt": "1\n" }, "c1");
+    const link = join(fx.repo, ".story", "link.json");
+    symlinkSync("../c1.txt", link);
+    const c2 = commit(fx, {}, "c2");
+    unlinkSync(link);
+    const c3 = commit(fx, { "c3.txt": "3\n" }, "c3");
+    const run = await runLand(fx, { sha: `${fx.T}..${c3}`, item: fx.ticket.display });
+    expect(run.result.held?.step).toBe("hygiene");
+    expect(run.result.held?.reason).toBe(`${c2.slice(0, 12)}: .story/link.json is not a regular file`);
+    expect(pushes(run.calls)).toHaveLength(0);
+    expect(landingsOf(fx.ticket.path)).toBeUndefined();
+    expect(remoteTip(fx)).toBe(fx.T);
   }, 30_000);
 });

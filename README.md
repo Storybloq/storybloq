@@ -275,11 +275,11 @@ A ticket or issue file that fails to load (invalid JSON, a schema failure, or an
 
 `storybloq issue append <id> --finding <text>` (or `--stdin`, with `--location`, `--key`, `--created-by`; MCP `storybloq_issue_append`) adds a dated entry to the issue's `addenda` instead of filing a duplicate. Limits: 4,000 characters, 20 locations, 50 entries (malformed ones count). A resolved issue refuses: reopen it or file a new one. New locations join the issue's.
 
-A retry with the same key and request is a no-op success, even on a resolved issue or at the limit; the same key with another request is a conflict. Replay protection covers only entries the issue still holds: if a conflict resolution discards an entry, a retry of it writes it again.
+A retry with the same key and request is a no-op success, even on a resolved issue or at the limit; the same key with another request is a conflict. Replay protection covers only entries the issue still holds: if a conflict resolution discards an entry, its retry is treated as a new append, subject to status and limits.
 
 `issue get` shows entries oldest first after the impact; the matcher reads the newest ten; `validate` warns on a malformed container, malformed entries and more than 50. `issue meta` cannot edit `addenda`, except that `meta unset <id> addenda` removes a container that is not an array.
 
-Two branches that both append record an ordinary field conflict. `storybloq conflicts show <id>` prints a ready command that resolves it with the union of every entry (piped through `--addenda-union` and `resolve --value-file=-` when long), or, when one id carries different bodies, every body and no command. `resolve --field addenda` takes only an array.
+Two branches that both append record an ordinary field conflict. `storybloq conflicts show <id>` prints a ready command that resolves it with the union of every entry (piped through `--addenda-union` and `resolve --value-file=-` when long), or, when one id carries different bodies, every body and no command. For addenda, `--value` and `--value-file` require an array; `--use` selects the stored side unchanged. A non-array conflict side receives `--use` guidance rather than a union command.
 
 ### Project
 

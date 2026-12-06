@@ -258,6 +258,19 @@ The recommendation engine generates federation-specific suggestions: nodes block
 
 All commands accept `--format json|md` (default `md`). Pipe JSON through `jq` for scripting, read the markdown variant directly.
 
+#### Records that fail to load
+
+A ticket or issue file that fails to load (invalid JSON, a schema failure, or an unreadable file) is left out of the board and reported, never echoed: replies name the board-relative file, the field, the expected values and a safe summary of what was found, and never the file's content.
+
+- **Get and meta get.** A ticket or issue whose file exists but failed to load gives the error code `invalid_record` instead of `not_found`. Its message names the file and the reason and ends with the next step, `storybloq validate`. Over MCP this reply is a tool error. An id that no file claims stays `not_found`; when the board holds files whose id cannot be recovered, that message also names them.
+- **Lists.** On a board with excluded files, `ticket list` and `issue list` in JSON add `diagnostics`, a sample of at most three excluded records, and `diagnosticsTotal`, the full count; Markdown adds one line naming the files. `data` is unchanged. On a board with no excluded files, neither key nor line appears.
+- **Status.** JSON (full and `--compact`) adds `excluded: {tickets, issues}` only when either count is above zero; Markdown adds one line per kind.
+- **Writes.** A write on such a board still refuses with `project_corrupt`; its message is `Strict mode: <file>: <reason>; run storybloq validate`.
+
+#### Status aliases
+
+`in_progress`, `in-progress` and `in progress`, in any case, are read as `inprogress` by ticket and issue `update --status` and `list --status`. The CLI says so: JSON adds a top-level `notes` list and Markdown a `Note:` line. Over MCP the same four tools normalise silently and the advertised values stay `open`, `inprogress` and `complete` or `resolved`. Any other value is refused as before.
+
 ### Project
 
 | Command | Description |

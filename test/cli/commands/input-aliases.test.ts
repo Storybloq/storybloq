@@ -58,8 +58,8 @@ describe("ISS-1482: the table", () => {
     expect(normaliseEnum("issue", "status", "complete").value).toBe("resolved");
     expect(normaliseEnum("ticket", "status", "resolved").value).toBe("complete");
     expect(normaliseEnum("issue", "severity", "Blocker").value).toBe("critical");
-    expect(Object.keys(ENUM_FIELDS.ticket.status.aliases).sort()).toEqual(["closed", "done", "in progress", "in-progress", "in_progress", "new", "resolved", "todo", "wip"]);
-    expect(Object.keys(ENUM_FIELDS.issue.status.aliases).sort()).toEqual(["closed", "complete", "done", "in progress", "in-progress", "in_progress", "new", "todo", "wip"]);
+    expect(Object.keys(ENUM_FIELDS.ticket.status!.aliases).sort()).toEqual(["closed", "done", "in progress", "in-progress", "in_progress", "new", "resolved", "todo", "wip"]);
+    expect(Object.keys(ENUM_FIELDS.issue.status!.aliases).sort()).toEqual(["closed", "complete", "done", "in progress", "in-progress", "in_progress", "new", "todo", "wip"]);
     expect(FIELD_ALIASES).toEqual({ issue: { alias: "description", canonical: "impact" }, ticket: { alias: "impact", canonical: "description" } });
   });
 

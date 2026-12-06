@@ -108,6 +108,11 @@ describe("reference command", () => {
     expect(names).toContain("storybloq_bus_thread_update");
   });
 
+  it("the JSON envelope paragraph names invalid_record and what it means (ISS-1430)", () => {
+    const line = handleReference("md").split("\n").find((l) => l.startsWith("`--format json` returns"));
+    expect(line).toContain("`invalid_record`: the file exists but failed to load.");
+  });
+
   it("reference.md matches handleReference output (drift detection)", () => {
     const refPath = join(PROJECT_ROOT, "src", "skill", "reference.md");
     const onDisk = readFileSync(refPath, "utf-8");

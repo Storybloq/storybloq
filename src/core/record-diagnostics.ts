@@ -112,9 +112,14 @@ export function errnoOf(err: unknown): string | undefined {
 
 /** One sanitised sentence for an excluded record; LoadWarning messages and refusals use it. */
 export function describeExcluded(r: ExcludedRecord): string {
-  if (r.reason === "read") return `${r.file} could not be read${r.errno ? ` (${r.errno})` : ""}`;
-  if (r.reason === "parse") return `${r.file} is not valid JSON`;
-  const parts = [`${r.file} fails the ${r.kind} schema`];
+  return `${r.file} ${excludedReason(r)}`;
+}
+
+/** The sanitised reason alone, without the file: "is not valid JSON", "fails the ticket schema, at ...". */
+export function excludedReason(r: ExcludedRecord): string {
+  if (r.reason === "read") return `could not be read${r.errno ? ` (${r.errno})` : ""}`;
+  if (r.reason === "parse") return "is not valid JSON";
+  const parts = [`fails the ${r.kind} schema`];
   if (r.field) parts.push(`at ${r.field}`);
   if (r.expected) parts.push(`expected one of ${r.expected.join(", ")}`);
   if (r.received) parts.push(`received ${r.received}`);
@@ -231,11 +236,13 @@ export function excludedCounts(state: ExcludedSource): { tickets: number; issues
 
 /**
  * ISS-1430 commit 6: the strict-mode refusal. A ticket or issue file the
- * load excluded is described by the sanitised formatter, named once, with
- * the guidance; any other integrity warning keeps today's form.
+ * load excluded keeps the "Strict mode: <file>: " prefix, then the sanitised
+ * reason (the file named once) and the guidance; any other integrity
+ * warning keeps today's form.
  */
 export function strictCorruptMessage(warning: { file: string; message: string }, state: ExcludedSource): string {
   const record = [...(state.excludedTickets ?? []), ...(state.excludedIssues ?? [])].find((r) => r.file === warning.file);
-  if (record) return `Strict mode: ${describeExcluded(record)}; run storybloq validate`;
+  // The "Strict mode: <file>: " prefix is kept: Mac parity rows match on it.
+  if (record) return `Strict mode: ${record.file}: ${excludedReason(record).replace(/^is /, "")}; run storybloq validate`;
   return `Strict mode: ${warning.file}: ${warning.message}`;
 }

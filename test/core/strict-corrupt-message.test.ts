@@ -1,6 +1,7 @@
 /**
  * ISS-1430 commit 6: a strict write on a board with an excluded ticket or
- * issue refuses with project_corrupt naming the file once, through the
+ * issue refuses with project_corrupt, keeping the "Strict mode: <file>: "
+ * prefix Mac parity rows match on, naming the file once, through the
  * sanitised formatter, with the guidance; no ledger byte changes and nothing
  * a broken record holds leaks.
  */
@@ -62,9 +63,9 @@ async function snapshot(root: string): Promise<string[]> {
 
 describe("ISS-1430 commit 6: the strict refusal names the record", () => {
   it.each([
-    ["secret", ".story/tickets/T-003.json fails the ticket schema, at status, expected one of open, inprogress, complete, received string (13 chars)"],
-    ["alias", ".story/issues/ISS-003.json fails the issue schema, at status, expected one of open, inprogress, resolved, received in_progress"],
-    ["apikey", ".story/issues/ISS-002.json is not valid JSON"],
+    ["secret", ".story/tickets/T-003.json: fails the ticket schema, at status, expected one of open, inprogress, complete, received string (13 chars)"],
+    ["alias", ".story/issues/ISS-003.json: fails the issue schema, at status, expected one of open, inprogress, resolved, received in_progress"],
+    ["apikey", ".story/issues/ISS-002.json: not valid JSON"],
   ] as const)("the strict load on the %s board gives the exact message", async (bad, described) => {
     await expect(loadProject(await board(bad), { strict: true })).rejects.toMatchObject({
       code: "project_corrupt",
@@ -77,7 +78,7 @@ describe("ISS-1430 commit 6: the strict refusal names the record", () => {
     const before = await snapshot(root);
     await expect(handleTicketUpdate("T-001", { title: "x" }, "json", root)).rejects.toMatchObject({
       code: "project_corrupt",
-      message: "Strict mode: .story/tickets/T-003.json fails the ticket schema, at status, expected one of open, inprogress, complete, received string (13 chars); run storybloq validate",
+      message: "Strict mode: .story/tickets/T-003.json: fails the ticket schema, at status, expected one of open, inprogress, complete, received string (13 chars); run storybloq validate",
     });
     expect(await snapshot(root)).toEqual(before);
   });

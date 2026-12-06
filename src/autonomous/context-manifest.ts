@@ -325,6 +325,15 @@ export async function diffContextManifest(
         if (!incorporated) governing.push({ id, kind: "superseded", from: id, to: res.current.id });
         continue;
       }
+      // T-567 round 2 (F11): the authoritative generation recorded this head
+      // as ended, and it binds again (expiresOn moved later, or the recorded
+      // ending removed). Its digest is unchanged, so only the snapshot shows
+      // the plan was written while it did not bind.
+      const endedBefore = prev?.rulings.find((r) => r.id === id && r.tier === "binding" && r.ending !== undefined);
+      if (endedBefore?.ending !== undefined) {
+        governing.push({ id, kind: "newly-accepted", from: endedBefore.ending, to: "accepted" });
+        continue;
+      }
       const ruling = boardContext(ctx, res.board).rulingsById.get(id);
       const digest = ruling ? payloadDigest(ruling) : null;
       if (before?.tier === "proposed") {

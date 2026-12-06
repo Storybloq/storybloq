@@ -236,6 +236,60 @@ describe("the diff: governing versus incidental", () => {
     expect((await diffContextManifest(root, dir, pointer!, "T-2")).governing).toContainEqual(expect.objectContaining({ id: R.R2, kind: "withdrawn", to: "expired" }));
   });
 
+  /** T-2 cites R2, ended by `end`; the first pair records the ending and its plan is approved. */
+  async function endedThenApproved(end: (r: Record<string, unknown>) => Record<string, unknown>) {
+    const { root, dir } = copy();
+    const t = join(root, ".story", "tickets", "T-2.json");
+    writeFileSync(t, JSON.stringify({ ...JSON.parse(readFileSync(t, "utf-8")), citesRulings: [R.R2] }, null, 2));
+    editRuling(root, R.R2, end);
+    const first = await enter(root, dir);
+    const pair = readManifestPair(dir, first.pointer!.current);
+    if (!pair.ok) throw new Error(pair.reason);
+    expect(pair.manifest.rulings).toContainEqual(expect.objectContaining({ id: R.R2, tier: "binding", ending: expect.any(String) }));
+    const ref = manifestRef(first.pointer!.current);
+    const approved = clearOnApproval(markReviewStart(first.pointer!, ref), ref);
+    expect(blocksCodeReview(approved)).toBe(false);
+    return { root, dir, approved };
+  }
+
+  /** The ruling binds again: raised once as newly accepted, settled by the replan and its approval. */
+  async function reactivationSettles(root: string, dir: string, approved: ContextPointer, from: string) {
+    const detected = await governingChangeGate(root, dir, { contextManifests: { "T-2": approved } } as never, "T-2");
+    expect(detected.pointer!.outstanding).toContainEqual(expect.objectContaining({ id: R.R2, kind: "newly-accepted", from, to: "accepted" }));
+    expect(blocksCodeReview(detected.pointer)).toBe(true);
+    const replanned = await enter(root, dir, detected.map);
+    const ref = manifestRef(replanned.pointer!.current);
+    const reapproved = clearOnApproval(markReviewStart(replanned.pointer!, ref), ref);
+    expect(reapproved.outstanding).toEqual([]);
+    const again = await governingChangeGate(root, dir, { contextManifests: { "T-2": reapproved } } as never, "T-2");
+    expect(again.pointer!.outstanding).toEqual([]);
+    expect(again.changed).toBe(false);
+    expect(blocksCodeReview(again.pointer)).toBe(false);
+  }
+
+  it("F11a: an expiry moved later makes the ruling bind again, and that is governing once (T-567)", async () => {
+    const { root, dir, approved } = await endedThenApproved((r) => ({ ...r, expiresOn: "2026-10-01" }));
+    editRuling(root, R.R2, (r) => ({ ...r, expiresOn: "2099-12-31" }));
+    await reactivationSettles(root, dir, approved, "expired");
+  });
+
+  it("F11b: a recorded ending removed makes the ruling bind again, and that is governing once (T-567)", async () => {
+    const { root, dir, approved } = await endedThenApproved((r) => ({ ...r, ending: SPENT }));
+    editRuling(root, R.R2, ({ ending: _drop, ...r }) => r);
+    await reactivationSettles(root, dir, approved, "spent");
+  });
+
+  it("F11c: a ruling that binds again as a suggestion, its citation dropped, is governing (T-567)", async () => {
+    const { root, dir, approved } = await endedThenApproved((r) => ({ ...r, ending: SPENT }));
+    const t = join(root, ".story", "tickets", "T-2.json");
+    writeFileSync(t, JSON.stringify({ ...JSON.parse(readFileSync(t, "utf-8")), citesRulings: [] }, null, 2));
+    editRuling(root, R.R2, ({ ending: _drop, ...r }) => r);
+    const brief = await buildContextBrief(root, "T-2");
+    expect(brief.delivered.suggested).toContain(R.R2);
+    const diff = await diffContextManifest(root, dir, approved, "T-2");
+    expect(diff.governing).toContainEqual({ id: R.R2, kind: "newly-accepted", from: "spent", to: "accepted" });
+  });
+
   it("a newly accepted ruling the item's keys reach is governing", async () => {
     const { root, dir, pointer } = await published();
     addRuling(root, NEW_ID, { scopeTags: ["jobs"], date: "2026-09-21", text: "Owner: every job logs its attempt number.", createdAt: "2026-09-21T09:00:00.000Z" });

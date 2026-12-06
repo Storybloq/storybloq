@@ -43,7 +43,7 @@ import { checkpointCounts, checkpointSummary, type CheckpointCounts, type Checkp
 import type { CitationResolution } from "./ruling.js";
 import { renderCitation, rulingAttributionCaveat } from "./ruling.js";
 import type { Ruling } from "../models/ruling.js";
-import { payloadDigest, type LifecycleReason, type RulingLifecycle } from "./ruling-lifecycle.js";
+import { displayStateOf, payloadDigest, type EndingView, type LifecycleReason, type RulingLifecycle } from "./ruling-lifecycle.js";
 
 /**
  * How many diagnostic lines the human-readable section may carry (ISS-897).
@@ -2215,6 +2215,16 @@ export interface RulingViewExtras {
   readonly reasons?: readonly LifecycleReason[];
   /** Ids of proposals whose `proposesToSupersede` names this ruling. */
   readonly proposalsAgainst?: readonly string[];
+  /** T-567: the ending on the operation date (recorded or derived from expiresOn), or null. */
+  readonly ending?: EndingView | null;
+  /** T-567: rulings whose `extends` names this one (derived, never stored). */
+  readonly extendedBy?: readonly string[];
+}
+
+/** T-567: one line describing an ending, for every Markdown surface. */
+export function endingText(ending: EndingView): string {
+  if (ending.source === "date") return `expired by expiresOn ${ending.expiresOn}`;
+  return `${ending.kind} on ${ending.date} (${ending.reason}), recorded by ${ending.recordedBy.client}/${ending.recordedBy.id}`;
 }
 
 export function formatRuling(
@@ -2241,7 +2251,9 @@ export function formatRuling(
         ...ruling,
         attributionCaveat: rulingAttributionCaveat(ruling.recordedBy),
         chainStatus: rendered ?? null,
-        ...(lifecycle !== undefined && { lifecycle, revision }),
+        ...(lifecycle !== undefined && { lifecycle, displayState: displayStateOf(lifecycle, extras.ending ?? null), revision }),
+        ...(extras.ending !== undefined && { endingView: extras.ending }),
+        ...(extras.extendedBy && { extendedBy: extras.extendedBy }),
         ...(extras.reasons && extras.reasons.length > 0 && { lifecycleViolations: extras.reasons }),
         ...(extras.proposalsAgainst && { proposalsAgainst: extras.proposalsAgainst }),
       }),
@@ -2250,7 +2262,7 @@ export function formatRuling(
     );
   }
   const lines: string[] = [
-    `# Ruling ${escapeMarkdownInline(ruling.id)}${lifecycle ? ` [${lifecycle}]` : ""}`,
+    `# Ruling ${escapeMarkdownInline(ruling.id)}${lifecycle ? ` [${displayStateOf(lifecycle, extras.ending ?? null)}]` : ""}`,
     "",
     `Attribution: ${ruling.attribution} | Recorded by: ${ruling.recordedBy.client}/${ruling.recordedBy.id} | Date: ${ruling.date}`,
   ];
@@ -2264,6 +2276,11 @@ export function formatRuling(
     if (ruling.proposesToSupersede) lines.push(`Proposes to supersede: ${escapeMarkdownInline(ruling.proposesToSupersede)}`);
     if ((ruling.proposedFor ?? []).length > 0) lines.push(`Proposed for: ${(ruling.proposedFor ?? []).map(escapeMarkdownInline).join(", ")}`);
   }
+  if ((ruling.extends ?? []).length > 0) lines.push(`Extends: ${(ruling.extends ?? []).map(escapeMarkdownInline).join(", ")}`);
+  if (extras.extendedBy && extras.extendedBy.length > 0) lines.push(`Extended by: ${extras.extendedBy.map(escapeMarkdownInline).join(", ")}`);
+  if (ruling.unrelatedTo !== undefined) lines.push(`Declared unrelated to: ${ruling.unrelatedTo.length > 0 ? ruling.unrelatedTo.map(escapeMarkdownInline).join(", ") : "(no overlapping rulings were visible)"}`);
+  if (ruling.expiresOn !== undefined) lines.push(`Expires on: ${ruling.expiresOn}`);
+  if (ruling.expiresWhen !== undefined) lines.push(`Expires when: ${escapeMarkdownInline(ruling.expiresWhen)}`);
   if (revision !== undefined) lines.push(`Revision: ${revision}`);
   lines.push("", "## Text", "", fencedBlock(ruling.text));
   lines.push("", rulingAttributionCaveat(ruling.recordedBy));
@@ -2274,6 +2291,17 @@ export function formatRuling(
   } else if (lifecycle === "quarantined" || lifecycle === "conflicted") {
     lines.push("", `QUARANTINED (${lifecycle}): this record claims a state its evidence does not support. It binds nothing and its edges are not trusted.`);
     for (const reason of extras.reasons ?? []) lines.push(`- ${reason.code}: ${escapeMarkdownInline(reason.detail)}`);
+  }
+  if (extras.ending) {
+    const ended = extras.ending;
+    lines.push(
+      "",
+      lifecycle === "superseded"
+        ? `Ended before it was superseded: ${escapeMarkdownInline(endingText(ended))}.`
+        : `ENDED: ${escapeMarkdownInline(endingText(ended))}. It no longer binds.${
+            ended.source === "date" ? " Record it with `storybloq ruling expire " + ruling.id + " --reason ...`." : ""
+          }`,
+    );
   }
   if (ruling.acceptance && lifecycle !== undefined && lifecycle !== "quarantined" && lifecycle !== "conflicted") {
     lines.push("", `Accepted: ${ruling.acceptance.attribution} (claimed), recorded by ${ruling.acceptance.recordedBy.client}/${ruling.acceptance.recordedBy.id} on ${ruling.acceptance.date}`);
@@ -2308,6 +2336,7 @@ export function formatRulingList(
   rulings: readonly Ruling[],
   format: OutputFormat,
   lifecycleById?: ReadonlyMap<string, RulingLifecycle>,
+  endingById?: ReadonlyMap<string, EndingView>,
 ): string {
   if (format === "json") {
     // Codex round-2 finding 2: attribution is a CLAIM (see
@@ -2319,6 +2348,8 @@ export function formatRulingList(
         ...r,
         attributionCaveat: rulingAttributionCaveat(r.recordedBy),
         ...(lifecycleById?.has(r.id) && { lifecycle: lifecycleById.get(r.id) }),
+        ...(lifecycleById?.has(r.id) && endingById && { displayState: displayStateOf(lifecycleById.get(r.id)!, endingById.get(r.id) ?? null) }),
+        ...(endingById?.has(r.id) && { endingView: endingById.get(r.id) }),
       }))),
       null,
       2,
@@ -2329,8 +2360,11 @@ export function formatRulingList(
     .map((r) => {
       const preview = r.text.length > 80 ? `${r.text.slice(0, 80)}...` : r.text;
       const lc = lifecycleById?.get(r.id);
+      const ending = endingById?.get(r.id) ?? null;
+      const shown = lc ? displayStateOf(lc, ending) : undefined;
       return [
-        `- ${escapeMarkdownInline(r.id)}${lc ? ` [${lc}]` : ""} [${r.attribution}] (${r.date}): "${escapeMarkdownInline(preview)}"`,
+        `- ${escapeMarkdownInline(r.id)}${shown ? ` [${shown}]` : ""} [${r.attribution}] (${r.date}): "${escapeMarkdownInline(preview)}"`,
+        ...(ending && shown !== lc ? [`  ${escapeMarkdownInline(endingText(ending))}${ending.source === "date" ? `; record it: storybloq ruling expire ${r.id} --reason ...` : ""}`] : []),
         `  ${rulingAttributionCaveat(r.recordedBy)}`,
       ].join("\n");
     })

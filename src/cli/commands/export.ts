@@ -7,8 +7,8 @@ import type { Term } from "../../models/glossary.js";
 import { CliValidationError } from "../helpers.js";
 import type { CommandContext, CommandResult } from "../types.js";
 import { loadRulingsSafe } from "../../core/ruling-loader.js";
-import { buildCitationResolutionContext, buildSuccessorIndex, resolveCitation } from "../../core/ruling.js";
-import { proposalsFor } from "../../core/ruling-lifecycle.js";
+import { buildCitationResolutionContext, buildSuccessorIndex, endingMapFor, resolveCitation } from "../../core/ruling.js";
+import { proposalsFor, todayUtc } from "../../core/ruling-lifecycle.js";
 import { formatDecisionsListing, type DecisionsListingItem } from "../../core/decisions-listing.js";
 import type { Ruling } from "../../models/ruling.js";
 
@@ -234,9 +234,11 @@ export function decisionsSection(
   const md: string[] = [scope === "all" ? `## Decisions (${kept.length})` : `## Decisions (${kept.length}, cited by this phase)`];
   for (const w of warnings) md.push(`_Ruling scan: ${text(w)}_`);
   for (const d of diagnostics) md.push(`_Citation: ${text(d)}_`);
-  md.push("", formatDecisionsListing(kept, lifecycleById, { index }, items));
+  // T-567: one operation date for the endings this export shows.
+  const endingById = endingMapFor(kept, lifecycleById, todayUtc());
+  md.push("", formatDecisionsListing(kept, lifecycleById, { index }, items, endingById));
   const json = {
-    rulings: kept.map((r) => ({ ...r, lifecycle: lifecycleById.get(r.id) ?? null })),
+    rulings: kept.map((r) => ({ ...r, lifecycle: lifecycleById.get(r.id) ?? null, endingView: endingById.get(r.id) ?? null })),
     warnings,
     diagnostics,
   };

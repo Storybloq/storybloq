@@ -248,6 +248,17 @@ const RULING_RULES: Record<string, MergeRule> = {
   recordedBy: { kind: "identity" },
   ...Object.fromEntries(RULING_LIFECYCLE_MEMBERS.map((m) => [m, RULING_LIFECYCLE_RULE])),
   narrative: { kind: "latest-wins", timestampField: "updatedAt" },
+  // T-567: none of these is in the reviewed payload, so none joins the
+  // lifecycle group: an ending recorded on one branch and an acceptance on
+  // the other merge cleanly. `ending` is ONE unit (hard-conflict compares the
+  // whole object), so two different endings conflict and the record reads as
+  // conflicted until resolved, never as a mix of both. Relation lists union.
+  ending: { kind: "hard-conflict" },
+  expiresOn: { kind: "hard-conflict" },
+  expiresWhen: { kind: "hard-conflict" },
+  extends: { kind: "commutative" },
+  unrelatedTo: { kind: "commutative" },
+  reviewedCandidates: { kind: "commutative" },
 };
 
 // T-529: a CAPABILITY entry inside `.story/capabilities.json`. What an entry

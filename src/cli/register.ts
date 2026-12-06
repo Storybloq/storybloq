@@ -143,7 +143,7 @@ import {
   handleRulingPropose,
   handleRulingAccept,
   handleRulingWithdraw,
-  RULING_LIFECYCLES,
+  RULING_LIST_FILTERS,
   type NarrativeArgs,
 } from "./commands/ruling.js";
 import { RULING_ATTRIBUTIONS } from "../models/ruling.js";
@@ -4166,8 +4166,8 @@ export function registerRulingCommand(yargs: Argv): Argv {
                 .option("superseded", { type: "boolean", describe: "Filter to superseded (true) or current (false) rulings only" })
                 .option("status", {
                   type: "string",
-                  choices: RULING_LIFECYCLES,
-                  describe: "Filter by lifecycle. `accepted` is what binds now (superseded records are their own bucket); `--format md` renders the Decisions listing",
+                  choices: RULING_LIST_FILTERS,
+                  describe: "Filter by lifecycle. `accepted` is what binds now (superseded records are their own bucket); `current` excludes spent and expired rulings, which the unfiltered list hides (`all` shows everything); `--format md` renders the Decisions listing",
                 }),
             ),
           async (argv) => {

@@ -1,6 +1,6 @@
 import type { Ruling } from "../models/ruling.js";
-import { escapeMarkdownDocument, escapeMarkdownInline, fencedBlock } from "./output-formatter.js";
-import { classifyLifecycle, isEffectivelyAccepted, payloadDigest, proposalsAgainst, type RulingLifecycle } from "./ruling-lifecycle.js";
+import { endingText, escapeMarkdownDocument, escapeMarkdownInline, fencedBlock } from "./output-formatter.js";
+import { classifyLifecycle, displayStateOf, isEffectivelyAccepted, payloadDigest, proposalsAgainst, type EndingView, type RulingLifecycle } from "./ruling-lifecycle.js";
 import { rulingAttributionCaveat, type CitationResolutionContext } from "./ruling.js";
 
 /**
@@ -53,6 +53,8 @@ export function formatDecisionsListing(
   lifecycleById: ReadonlyMap<string, RulingLifecycle>,
   ctx: Pick<CitationResolutionContext, "index">,
   items: readonly DecisionsListingItem[] = [],
+  /** T-567: endings on the operation date. Sections never move (the Mac app's labels come from them); the header and an ENDED line say it. */
+  endingById: ReadonlyMap<string, EndingView> = new Map(),
 ): string {
   if (rulings.length === 0) return "No rulings found.";
   const citedBy = new Map<string, string[]>();
@@ -80,7 +82,7 @@ export function formatDecisionsListing(
       out.push("", `## ${title}`);
       lastSection = title;
     }
-    for (const r of list) out.push("", renderDecision(r, lc, rulings, ctx, citedBy.get(r.id) ?? []));
+    for (const r of list) out.push("", renderDecision(r, lc, rulings, ctx, citedBy.get(r.id) ?? [], endingById.get(r.id) ?? null));
   }
   return out.join("\n");
 }
@@ -91,10 +93,11 @@ function renderDecision(
   all: readonly Ruling[],
   ctx: Pick<CitationResolutionContext, "index">,
   citingItems: readonly string[],
+  ending: EndingView | null = null,
 ): string {
   const e = escapeMarkdownInline;
   const d = escapeMarkdownDocument;
-  const lines: string[] = [`### ${e(r.id)} [${lifecycle}]`, ""];
+  const lines: string[] = [`### ${e(r.id)} [${displayStateOf(lifecycle, ending)}]`, ""];
   const meta = [`Date: ${d(r.date)}`, `Attribution: ${r.attribution}`, `Recorded by: ${d(r.recordedBy.client)}/${d(r.recordedBy.id)}`];
   if (r.scopeTags.length > 0) meta.push(`Scope: ${r.scopeTags.map(d).join(", ")}`);
   lines.push(meta.join(" | "));
@@ -103,6 +106,14 @@ function renderDecision(
     lines.push(`Revision: ${payloadDigest(r)}`);
   }
   lines.push("", fencedBlock(r.text));
+  if (ending) {
+    lines.push(
+      "",
+      lifecycle === "superseded"
+        ? `Ended before it was superseded: ${d(endingText(ending))}.`
+        : `ENDED: ${d(endingText(ending))}. It no longer binds.`,
+    );
+  }
   const narrative = r.narrative;
   if (narrative && Object.values(narrative).some((v) => typeof v === "string" && v.length > 0)) {
     lines.push("", `Recorded by ${d(r.recordedBy.client)}/${d(r.recordedBy.id)} (commentary, not the decision):`);

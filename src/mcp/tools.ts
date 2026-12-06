@@ -171,7 +171,8 @@ import {
   handleRulingPropose,
   handleRulingAccept,
   handleRulingWithdraw,
-  RULING_LIFECYCLES,
+  RULING_LIST_FILTERS,
+  type RulingListFilter,
 } from "../cli/commands/ruling.js";
 // T-523: all six capability leaves reach MCP. The inventory's primary consumer
 // is the agent deciding whether a task is already built, so a leaf it needs is
@@ -194,7 +195,6 @@ import {
 } from "../cli/commands/term.js";
 import { CAPABILITY_STATUSES } from "../models/capability.js";
 import { RULING_ATTRIBUTIONS } from "../models/ruling.js";
-import type { RulingLifecycle } from "../core/ruling-lifecycle.js";
 // T-474: no MCP list tool, same reasoning and same ruling as T-473's
 // arrangement list -- list-shaped tools stay CLI-only.
 import {
@@ -1458,8 +1458,9 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       // unfilterable through this tool.
       scopeTag: z.string().optional(),
       superseded: z.boolean().optional().describe("true = only superseded rulings, false = only current rulings, omit for all"),
-      status: z.enum(RULING_LIFECYCLES as [RulingLifecycle, ...RulingLifecycle[]]).optional().describe(
-        "Lifecycle filter (T-522): `accepted` is what binds now; `proposed` binds nothing; `superseded` is its own bucket",
+      status: z.enum(RULING_LIST_FILTERS as unknown as [RulingListFilter, ...RulingListFilter[]]).optional().describe(
+        "Lifecycle filter (T-522): `accepted` is what binds now; `proposed` binds nothing; `superseded` is its own bucket. " +
+          "T-567: `current` excludes spent and expired rulings; omitting the filter hides them; `spent`, `expired` or `all` shows them",
       ),
     },
   }, (args) => runMcpReadTool(pinnedRoot, (ctx) => handleRulingList({ scopeTag: args.scopeTag, superseded: args.superseded, status: args.status }, ctx)));

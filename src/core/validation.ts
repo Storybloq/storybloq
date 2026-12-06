@@ -11,7 +11,7 @@ import { isTicketEarmarkStale, isIssueEarmarkStale } from "./earmarks.js";
 import type { Ruling } from "../models/ruling.js";
 import type { RulingScanCompleteness } from "./ruling-loader.js";
 import { buildSuccessorIndex, buildCitationResolutionContext, lifecycleMapFor, resolveCitation, type UpwardBoard } from "./ruling.js";
-import { classifyLifecycle, isEffectivelyAccepted } from "./ruling-lifecycle.js";
+import { classifyLifecycle, endingEvidenceProblems, endingOf, isEffectivelyAccepted, todayUtc } from "./ruling-lifecycle.js";
 import { RESERVED_RESPONSE_KEYS, dispositionEvidenceView, dispositionRefForm, effectiveResolutionKind, resolutionKindView, ticketResolutionKindView } from "./resolution-kind.js";
 import { hasOwnerCheckpoint, parseEvidenceMode } from "./owner-checkpoint.js";
 import { RULING_CANONICAL_ID_REGEX } from "../models/types.js";
@@ -1202,6 +1202,17 @@ function validateRulings(
   // `validate`'s output and the read-side quarantine can never disagree.
   const lifecycleIndex = buildSuccessorIndex(rulings);
   const lifecycleById = lifecycleMapFor(rulings, lifecycleIndex);
+  // T-567: one operation date for every ending this validation judges.
+  const opDate = todayUtc();
+  const legacyCount = rulings.filter((r) => r.status === undefined).length;
+  if (legacyCount > 0) {
+    findings.push({
+      level: "info",
+      code: "ruling_legacy_records",
+      message: `${legacyCount} ruling${legacyCount === 1 ? " has" : "s have"} no status (1.15 records, accepted by shape). They are read as accepted and never rewritten.`,
+      entity: null,
+    });
+  }
   const completedItemIds = new Set<string>([
     ...state.tickets.filter((t) => t.status === "complete").map((t) => t.id),
     ...state.issues.filter((i) => i.status === "resolved").map((i) => i.id),
@@ -1211,6 +1222,24 @@ function validateRulings(
       findings.push({ level: "error", code: reason.code, message: `Ruling ${reason.detail}.`, entity: r.id });
     }
     const lifecycle = lifecycleById.get(r.id);
+    // T-567: ending EVIDENCE is judged on its own; a later successor never
+    // makes a valid ending invalid (complete, then supersede, is history).
+    for (const problem of endingEvidenceProblems(r)) {
+      findings.push({ level: "error", code: "ruling_ending_invalid", message: `Ruling ${problem}.`, entity: r.id });
+    }
+    if (lifecycle === "accepted" || lifecycle === "accepted-legacy") {
+      const ending = endingOf(r, opDate);
+      if (ending) {
+        findings.push({
+          level: "info",
+          code: "ruling_ended",
+          message: ending.source === "date"
+            ? `Ruling ${r.id} expired by expiresOn ${ending.expiresOn} and no longer binds; record it with \`storybloq ruling expire ${r.id} --reason ...\`.`
+            : `Ruling ${r.id} is ${ending.kind} (${ending.date}) and no longer binds.`,
+          entity: r.id,
+        });
+      }
+    }
     if (lifecycle === "proposed") {
       for (const itemId of r.proposedFor ?? []) {
         if (completedItemIds.has(itemId)) {
@@ -1449,6 +1478,8 @@ function validateRulings(
     // history, not a defect.
     if ((index.successorsByTarget.get(r.id) ?? []).length > 0) continue;
     if (reachedCurrentIds.has(r.id)) continue;
+    // T-567: an ended ruling is not current, so "no item cites it" is not a gap.
+    if (endingOf(r, opDate) !== null) continue;
     findings.push({
       level: "info",
       code: "unreachable_ruling",

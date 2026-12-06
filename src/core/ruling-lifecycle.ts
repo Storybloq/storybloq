@@ -227,3 +227,79 @@ export function makeAcceptance(
     payloadDigest: payloadDigest(ruling),
   };
 }
+
+// --- T-567: endings. Derived at read time, like everything above. ---
+
+/**
+ * The operation date: ONE UTC calendar day, captured once per operation and
+ * passed down, so a call that straddles midnight cannot call a ruling expired
+ * in one place and current in another. Compared as YYYY-MM-DD strings.
+ */
+export function todayUtc(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * Why a still-accepted ruling no longer binds. `recorded` is the stored
+ * `ending` object, verbatim. `date` is DERIVED from `expiresOn` alone and
+ * carries nothing else: no reason or recorder is invented for it.
+ */
+export type EndingView =
+  | {
+      readonly source: "recorded";
+      readonly kind: "spent" | "expired";
+      readonly reason: string;
+      readonly date: string;
+      readonly recordedBy: OwnerTaskLike;
+      readonly createdAt: string | null;
+    }
+  | { readonly source: "date"; readonly kind: "expired"; readonly expiresOn: string };
+
+/**
+ * The ending a record carries on `opDate`, or null. Reads the record's own
+ * fields only; whether the ending MATTERS is the caller's question (a
+ * superseded record keeps its evidence, but "superseded" already says why it
+ * stopped binding). A recorded ending wins over a derived one.
+ */
+export function endingOf(ruling: Ruling, opDate: string): EndingView | null {
+  const e = ruling.ending;
+  if (e) return { source: "recorded", kind: e.kind, reason: e.reason, date: e.date, recordedBy: e.recordedBy, createdAt: e.createdAt ?? null };
+  if (ruling.expiresOn !== undefined && ruling.expiresOn < opDate) return { source: "date", kind: "expired", expiresOn: ruling.expiresOn };
+  return null;
+}
+
+/** What a CLI or MCP reader is told a ruling is. Never projected: the Mac decoder knows only RulingLifecycle. */
+export type RulingDisplayState = RulingLifecycle | "spent" | "expired";
+
+/** Binding lifecycles (accepted, accepted-legacy) with an ending display as the ending's kind; everything else as itself. */
+export function displayStateOf(lifecycle: RulingLifecycle, ending: EndingView | null): RulingDisplayState {
+  if ((lifecycle === "accepted" || lifecycle === "accepted-legacy") && ending !== null) return ending.kind;
+  return lifecycle;
+}
+
+/** True when the ruling binds now: accepted or accepted-legacy, with no ending. */
+export function isBinding(lifecycle: RulingLifecycle, ending: EndingView | null): boolean {
+  return (lifecycle === "accepted" || lifecycle === "accepted-legacy") && ending === null;
+}
+
+/**
+ * Is the stored ending EVIDENCE valid? Shape is the schema's job; this checks
+ * that the record it sits on was accepted and that the ending does not
+ * predate the acceptance. It deliberately ignores successors: a ruling that
+ * was completed and later superseded keeps valid evidence (whether an ending
+ * may be APPENDED now is a separate, write-time question).
+ */
+export function endingEvidenceProblems(ruling: Ruling): string[] {
+  const e = ruling.ending;
+  if (!e) return [];
+  const problems: string[] = [];
+  const base = classifyLifecycle(ruling).lifecycle;
+  if (base !== "accepted" && base !== "accepted-legacy" && base !== "conflicted") {
+    problems.push(`${ruling.id} carries an ending (${e.kind}) but is ${base}; only an accepted ruling can end`);
+  }
+  const acceptedOn = ruling.acceptance?.date ?? ruling.date;
+  if (e.date < acceptedOn) {
+    problems.push(`${ruling.id}'s ending date ${e.date} is before it was accepted (${acceptedOn})`);
+  }
+  return problems;
+}

@@ -35,7 +35,8 @@ describe("validateProject with rulings aux", () => {
       rulingScanCompleteness: "complete",
       citingEntityLoadComplete: true,
     });
-    expect(result.findings.filter((f) => f.code.includes("ruling"))).toEqual([]);
+    // T-567: the 1.15-records count is an info line about the ledger, not a citation finding.
+    expect(result.findings.filter((f) => f.code.includes("ruling") && f.code !== "ruling_legacy_records")).toEqual([]);
   });
 
   it("flags a dangling citation to a ruling id that does not exist", () => {
@@ -155,7 +156,9 @@ describe("ruling reachability (T-494 scope 5)", () => {
     const baseline = validateProject(state);
     expect(result.errorCount).toBe(baseline.errorCount);
     expect(result.warningCount).toBe(baseline.warningCount);
-    expect(result.infoCount).toBe(baseline.infoCount + 1);
+    // T-567: plus the 1.15-records count (the fixture's ruling has no status).
+    expect(result.infoCount).toBe(baseline.infoCount + 2);
+    expect(result.findings.filter((f) => f.code === "ruling_legacy_records")).toHaveLength(1);
   });
 
   it("does not report a current ruling that is cited", () => {
@@ -349,7 +352,8 @@ describe("ruling lifecycle (T-522)", () => {
   it("produces no lifecycle finding on a legacy-only ledger", () => {
     const rulings = [makeRuling({ id: "r-0000000000000001" }), makeRuling({ id: "r-0000000000000002", supersedes: "r-0000000000000001" })];
     const c = codes(validateProject(makeState({}), undefined, aux(rulings)));
-    expect(c.filter((x) => x.startsWith("ruling_") && x !== "ruling_unreachable")).toEqual([]);
+    // T-567: `ruling_legacy_records` is the info-level count of 1.15 records, not a lifecycle finding.
+    expect(c.filter((x) => x.startsWith("ruling_") && x !== "ruling_unreachable" && x !== "ruling_legacy_records")).toEqual([]);
   });
 });
 

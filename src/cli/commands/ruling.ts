@@ -19,12 +19,16 @@ import type { ProjectState } from "../../core/project-state.js";
 import {
   buildCitationResolutionContext,
   buildSuccessorIndex,
+  endingMapFor,
+  extendedByFor,
   resolveCitation,
   validateAcceptCandidate,
   validateSupersedeCandidate,
 } from "../../core/ruling.js";
 import {
   classifyLifecycle,
+  displayStateOf,
+  todayUtc,
   isEffectivelyAccepted,
   lifecycleOf,
   makeAcceptance,
@@ -94,6 +98,16 @@ function narrativeFrom(args: NarrativeArgs): Ruling["narrative"] | undefined {
 export const RULING_LIFECYCLES: readonly RulingLifecycle[] = ["proposed", "accepted", "withdrawn", "superseded", "quarantined", "conflicted"];
 
 /**
+ * T-567: the list filter vocabulary. Every T-522 value keeps its meaning
+ * (`accepted` still includes an accepted ruling that has since ended); the
+ * new ones are `current` (binding and not ended), `spent`, `expired` and
+ * `all`. With no filter the list hides spent and expired rulings; any
+ * explicit filter shows exactly what it names.
+ */
+export const RULING_LIST_FILTERS = [...RULING_LIFECYCLES, "current", "spent", "expired", "all"] as const;
+export type RulingListFilter = (typeof RULING_LIST_FILTERS)[number];
+
+/**
  * T-522 plan section 8: in a team-mode project EVERY ruling write (all of
  * them produce 1.16 records) refuses until `team setup` has raised the fence
  * to 1.16.0 and written the rulings merge attribute. Reads are never refused.
@@ -144,17 +158,37 @@ export function handleRulingList(
     filtered = filtered.filter((r) => r.scopeTags.includes(filters.scopeTag!));
   }
   const allWarnings = [...warnings];
+  // T-567: one operation date for every ending this call derives.
+  const opDate = todayUtc();
+  const endingById = endingMapFor(rulings, lifecycleById, opDate);
+  const shownAs = (r: Ruling) => {
+    const lc = lifecycleById.get(r.id);
+    return lc === undefined ? undefined : displayStateOf(lc, endingById.get(r.id) ?? null);
+  };
   if (filters.status !== undefined) {
     // T-522: `accepted` means the effectively accepted set minus superseded
     // (what binds NOW); `superseded` is its own bucket; the legacy form is
     // folded into `accepted` because a 1.15 record is accepted by shape.
-    if (!RULING_LIFECYCLES.includes(filters.status as RulingLifecycle)) {
-      throw new CliValidationError("invalid_input", `Unknown status "${filters.status}": must be one of ${RULING_LIFECYCLES.join(", ")}`);
+    if (!(RULING_LIST_FILTERS as readonly string[]).includes(filters.status)) {
+      throw new CliValidationError("invalid_input", `Unknown status "${filters.status}": must be one of ${RULING_LIST_FILTERS.join(", ")}`);
     }
     filtered = filtered.filter((r) => {
       const lc = lifecycleById.get(r.id);
-      if (filters.status === "accepted") return lc === "accepted" || lc === "accepted-legacy";
-      return lc === filters.status;
+      const binding = lc === "accepted" || lc === "accepted-legacy";
+      switch (filters.status as RulingListFilter) {
+        case "all": return true;
+        case "accepted": return binding;
+        case "current": return binding && !endingById.has(r.id);
+        case "spent":
+        case "expired": return shownAs(r) === filters.status;
+        default: return lc === filters.status;
+      }
+    });
+  } else {
+    // T-567: with no filter, an ended ruling is hidden; `--status all` (or the ending's own name) shows it.
+    filtered = filtered.filter((r) => {
+      const shown = shownAs(r);
+      return shown !== "spent" && shown !== "expired";
     });
   }
   if (filters.superseded !== undefined) {
@@ -180,10 +214,10 @@ export function handleRulingList(
   if (ctx.format === "md") {
     // T-522 plan section 6: the Markdown list IS the Decisions listing.
     const index = buildSuccessorIndex(rulings);
-    const output = formatDecisionsListing(filtered, lifecycleById, { index }, [...ctx.state.tickets, ...ctx.state.issues]);
+    const output = formatDecisionsListing(filtered, lifecycleById, { index }, [...ctx.state.tickets, ...ctx.state.issues], endingById);
     return { output, ...(allWarnings.length > 0 && { warnings: allWarnings }) };
   }
-  return { output: formatRulingList(filtered, ctx.format, lifecycleById), ...(allWarnings.length > 0 && { warnings: allWarnings }) };
+  return { output: formatRulingList(filtered, ctx.format, lifecycleById, endingById), ...(allWarnings.length > 0 && { warnings: allWarnings }) };
 }
 
 export function handleRulingGet(id: string, ctx: CommandContext): CommandResult {
@@ -219,10 +253,13 @@ export function handleRulingGet(id: string, ctx: CommandContext): CommandResult 
   const rulingCtx = buildCitationResolutionContext(rulings, unavailableIds, scanCompleteness, hasUnrecoverableEntries);
   const resolution = resolveCitation(id, rulingCtx);
   const lifecycle = rulingCtx.lifecycleById.get(id);
+  const ending = endingMapFor([ruling], rulingCtx.lifecycleById, rulingCtx.opDate ?? todayUtc()).get(id) ?? null;
   const extras = {
     ...(lifecycle !== undefined && { lifecycle }),
     reasons: classifyLifecycle(ruling).reasons,
     proposalsAgainst: proposalsAgainst(rulings, id).map((p) => p.id),
+    ending,
+    extendedBy: extendedByFor(rulings, id),
   };
   return { output: formatRuling(ruling, ctx.format, resolution, extras), ...(warnings.length > 0 && { warnings }) };
 }

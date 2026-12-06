@@ -22,7 +22,7 @@ import {
   type CitationResolutionContext,
   type UpwardBoard,
 } from "./ruling.js";
-import { classifyLifecycle, isEffectivelyAccepted, proposalsAgainst, type RulingLifecycle } from "./ruling-lifecycle.js";
+import { classifyLifecycle, endingOf, isEffectivelyAccepted, proposalsAgainst, todayUtc, type RulingLifecycle } from "./ruling-lifecycle.js";
 import type { CapabilityCheckReport, CheckOptions } from "./capability.js";
 import { checkTerms, termReferenceIndexFrom, type CapabilityScan } from "./glossary.js";
 
@@ -519,7 +519,10 @@ export async function buildDecisionsProjection(
   // cites is still judged against the orchestrator's board.
   const pointerRecorded = capture.pointer.ok || capture.pointer.code !== "no-pointer";
   const upward = citationIds.length > 0 ? deps.upwardBoard(capture.pointer) : undefined;
-  const local = buildCitationResolutionContext(scan.rulings, scan.unavailableIds, scan.scanCompleteness, scan.hasUnrecoverableEntries);
+  // T-567: the operation date comes from the projection's own clock, so a
+  // fixture built at FIXED_NOW projects the same endings on every machine.
+  const opDate = todayUtc(deps.now());
+  const local = buildCitationResolutionContext(scan.rulings, scan.unavailableIds, scan.scanCompleteness, scan.hasUnrecoverableEntries, opDate);
   const ctx: CitationResolutionContext = upward ? { ...local, upward } : local;
   const upwardDependency = ctx.upward !== undefined;
 
@@ -532,6 +535,10 @@ export async function buildDecisionsProjection(
     }
   }
 
+  const ended = (r: Ruling, lifecycle: RulingLifecycle) => {
+    const ending = isEffectivelyAccepted(lifecycle) ? endingOf(r, opDate) : null;
+    return ending ? { ending } : {};
+  };
   const rulings = [...scan.rulings].sort(byId).map((r: Ruling) => {
     const lifecycle = scan.lifecycleById.get(r.id) ?? classifyLifecycle(r).lifecycle;
     return {
@@ -543,6 +550,12 @@ export async function buildDecisionsProjection(
       uncertainSuccessors: sortedStrings(local.index.uncertainSuccessorsByTarget.get(r.id) ?? []),
       proposalsAgainst: isEffectivelyAccepted(lifecycle) ? sortedStrings(proposalsAgainst(scan.rulings, r.id).map((p) => p.id)) : [],
       citedBy: sortedStrings(citedBy.get(r.id) ?? []),
+      // T-567: additive. `lifecycle` above stays the stored lifecycle (an
+      // ended accepted ruling projects as accepted, never as a new value the
+      // Mac decoder's closed enum lacks); the ending travels here instead.
+      // Omitted when there is none, so a ledger without endings projects
+      // byte-for-byte as before (the shared projection fixtures included).
+      ...ended(r, lifecycle),
       record: r,
     };
   });

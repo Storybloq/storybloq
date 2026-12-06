@@ -51,6 +51,26 @@ export const RulingNarrativeSchema = z
   .passthrough();
 
 /**
+ * T-567: the recorded end of a ruling that is still accepted but no longer
+ * binds: `spent` (the decision did its job) or `expired` (its time ran out).
+ * ONE unit: merged whole (field-classification.ts), never per member. Outside
+ * the payload digest: an ending describes the decision's life, it is not the
+ * decision.
+ */
+export const RULING_ENDING_KINDS = ["spent", "expired"] as const;
+export type RulingEndingKind = (typeof RULING_ENDING_KINDS)[number];
+
+export const RulingEndingSchema = z
+  .object({
+    kind: z.enum(RULING_ENDING_KINDS),
+    reason: z.string().min(1, "An ending needs a reason"),
+    date: DateSchema,
+    recordedBy: OwnerTaskLikeSchema,
+    createdAt: TimestampSchema,
+  })
+  .passthrough();
+
+/**
  * A verbatim, attributed decision record with a supersedes-chain.
  *
  * `text` carries NO transform/trim -- verbatim means byte-verbatim, per the
@@ -91,10 +111,25 @@ export const RulingSchema = z
     narrative: RulingNarrativeSchema.optional(),
     acceptance: RulingAcceptanceSchema.optional(),
     withdrawal: RulingWithdrawalSchema.optional(),
+    // T-567: additive, optional, and outside the payload digest. Each one is
+    // commentary on the decision, so an older CLI's acceptance of a record
+    // carrying them stays valid and theirs stays valid here.
+    /** Earlier LOCAL rulings this one adds to; they still stand. `extendedBy` is derived. */
+    extends: z.array(RulingIdSchema).optional(),
+    /** Overlapping rulings the writer declared unrelated. Present (even empty) means the choice was made. */
+    unrelatedTo: z.array(RulingIdSchema).optional(),
+    /** Written by a gated propose: the overlap candidates it saw, whatever relation it chose. */
+    reviewedCandidates: z.array(RulingIdSchema).optional(),
+    /** The ruling stops binding after this date (derived expiry, compared as UTC YYYY-MM-DD). */
+    expiresOn: DateSchema.optional(),
+    /** Free text or an item id naming the condition that ends the ruling. Never evaluated. */
+    expiresWhen: z.string().min(1).optional(),
+    ending: RulingEndingSchema.optional(),
   })
   .passthrough();
 
 export type RulingStatus = (typeof RULING_STATUSES)[number];
 export type RulingAcceptance = z.infer<typeof RulingAcceptanceSchema>;
+export type RulingEnding = z.infer<typeof RulingEndingSchema>;
 
 export type Ruling = z.infer<typeof RulingSchema>;

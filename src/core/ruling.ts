@@ -5,6 +5,9 @@ import {
   classifyLifecycle,
   claimsAcceptance,
   conflictAlternatives,
+  endingOf,
+  type EndingView,
+  todayUtc,
   isEffectivelyAccepted,
   lifecycleOf,
   type LifecycleReason,
@@ -213,6 +216,32 @@ export function lifecycleMapFor(rulings: readonly Ruling[], index: SuccessorInde
   return new Map(rulings.map((r) => [r.id, lifecycleOf(r, index)]));
 }
 
+/**
+ * T-567: the ending of every effectively accepted record on `opDate`.
+ * Proposals, withdrawals and quarantined records are left out: they never
+ * bound, so nothing about them can END. A superseded record keeps its
+ * evidence here; `displayStateOf` decides what it is shown as.
+ */
+export function endingMapFor(
+  rulings: readonly Ruling[],
+  lifecycleById: ReadonlyMap<string, RulingLifecycle>,
+  opDate: string,
+): ReadonlyMap<string, EndingView> {
+  const map = new Map<string, EndingView>();
+  for (const r of rulings) {
+    const lc = lifecycleById.get(r.id) ?? classifyLifecycle(r).lifecycle;
+    if (!isEffectivelyAccepted(lc)) continue;
+    const ending = endingOf(r, opDate);
+    if (ending) map.set(r.id, ending);
+  }
+  return map;
+}
+
+/** T-567: ids of loaded rulings whose `extends` names `id`, sorted. Derived, never stored. */
+export function extendedByFor(rulings: readonly Ruling[], id: string): string[] {
+  return rulings.filter((r) => (r.extends ?? []).includes(id)).map((r) => r.id).sort();
+}
+
 export interface CitationResolutionContext {
   readonly rulingsById: ReadonlyMap<string, Ruling>;
   readonly unavailableIds: ReadonlySet<string>;
@@ -241,6 +270,12 @@ export interface CitationResolutionContext {
    * recurses.
    */
   readonly upward?: UpwardBoard;
+  /**
+   * T-567: the operation date every ending on this context is judged on,
+   * captured once when the context is built. Optional so a hand-built
+   * context from before T-567 still type-checks; absent means "today".
+   */
+  readonly opDate?: string;
 }
 
 export type UpwardBoard =
@@ -267,6 +302,7 @@ export function buildCitationResolutionContext(
   unavailableIds: ReadonlySet<string>,
   scanCompleteness: RulingScanCompleteness,
   hasUnrecoverableEntries = false,
+  opDate: string = todayUtc(),
 ): CitationResolutionContext {
   const index = buildSuccessorIndex(rulings);
   return {
@@ -276,6 +312,7 @@ export function buildCitationResolutionContext(
     index,
     hasUnrecoverableEntries,
     lifecycleById: lifecycleMapFor(rulings, index),
+    opDate,
   };
 }
 

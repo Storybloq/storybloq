@@ -1,4 +1,4 @@
-import { writeFile, readFile, readdir, rm, mkdir, mkdtemp, cp } from "node:fs/promises";
+import { writeFile, readFile, readdir, rm, mkdir, mkdtemp, cp, lstat } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,9 +16,31 @@ export async function throwawayDir(prefix: string): Promise<string> {
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+/** The first symlink at or under `path` (lstat, never followed), or null. */
+export async function firstSymlink(path: string): Promise<string | null> {
+  const st = await lstat(path);
+  if (st.isSymbolicLink()) return path;
+  if (!st.isDirectory()) return null;
+  for (const name of await readdir(path)) {
+    const hit = await firstSymlink(join(path, name));
+    if (hit) return hit;
+  }
+  return null;
+}
+/**
+ * A throwaway copy of a supplied board's .story. Refuses, copying and loading
+ * nothing, when the source .story is a symlink or holds one anywhere: cp keeps
+ * links, and a link back into the original would let loadProject lock it and
+ * recover a pending journal there. The copy is checked again before use.
+ */
 export async function copyBoard(supplied: string): Promise<string> {
+  const source = join(resolve(supplied), ".story");
+  const linked = await firstSymlink(source);
+  if (linked) throw new Error(`refusing to copy ${source}: ${linked} is a symlink; nothing copied or loaded`);
   const dir = await throwawayDir("b2copy-");
-  await cp(join(resolve(supplied), ".story"), join(dir, ".story"), { recursive: true });
+  await cp(source, join(dir, ".story"), { recursive: true });
+  const copied = await firstSymlink(join(dir, ".story"));
+  if (copied) throw new Error(`refusing to use the copy: ${copied} is a symlink`);
   return dir;
 }
 export function assertThrowaway(dir: string): void {

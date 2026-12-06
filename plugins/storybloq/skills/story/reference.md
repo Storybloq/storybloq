@@ -310,17 +310,17 @@ With no .story/ project on the path, the MCP server starts degraded and register
 - **storybloq_health** (format?, only?, refresh?) -- read-only tooling checks without a project
 - **storybloq_init** (name, type?, language?) -- bootstrap a .story/ project, then register the full tool set
 - **storybloq_setup_apply** (payload?, resume?, setup?, resolutions?) -- run an approved setup; the full tool set follows
-- **storybloq_status** (format?) -- returns setup guidance instead of a project summary
+- **storybloq_status** (format?) -- setup guidance, not a project summary
 
 Destructive, admin, and git-integration workflows (delete, reconcile, conflicts, resolve, merge-driver, team, gc, repair, config, feedback) are CLI-only in both modes.
 
 ## Review verdict artifacts
 
-Review JSON: `.story/sessions/<sessionId>/telemetry/reviews/<target>-<stage>-r<round>.json`. Generations after the first append `-g<generation>` before `.json`, keeping the `*-code-r*.json` glob; the payload also carries the generation. Redirects and plan-review rejects restart round numbering; old artifacts may mix pre-generation rounds whose colliding files were silently dropped.
+Review JSON: `.story/sessions/<sessionId>/telemetry/reviews/<target>-<stage>-r<round>.json`. Generations after the first append `-g<generation>` before `.json`, keeping the `*-code-r*.json` glob; the payload carries it too. Redirects and plan-review rejects restart round numbering; old artifacts may mix pre-generation rounds whose colliding files were silently dropped.
 
 ### Joining a round to what produced it
 
-`backendRunIdKind` defines the scope of `backendRunId`; derive join quality from the ids rather than storing a potentially contradictory summary:
+`backendRunIdKind` scopes `backendRunId`; derive join quality from the ids, never store a possibly contradictory summary:
 
 | Kind | Scope | Exact join requires |
 |---|---|---|
@@ -328,15 +328,15 @@ Review JSON: `.story/sessions/<sessionId>/telemetry/reviews/<target>-<stage>-r<r
 | `agent-dispatch` | One dispatch/turn | Run id alone |
 | `lens-review` | One review invocation | Run id alone |
 
-A turn id without its parent run id joins nothing (`none`), as does a record with neither. Absence is never `exact`. `reviewAttemptId` identifies a round across state, artifact, and event sinks; deduplicate best-effort events by it. `itemAttemptId` identifies one work-item attempt across its rounds.
+A turn id without its parent run id, or a record with neither, joins nothing (`none`). Absence is never `exact`. `reviewAttemptId` identifies a round across state, artifact, and event sinks; deduplicate best-effort events by it. `itemAttemptId` identifies one work-item attempt across its rounds.
 
-With `itemAttemptId`, `generation` tracks replans within that attempt: redirects advance it when numbering restarts. Without `itemAttemptId`, there was no work item; generation only prevents filename collisions among unrelated `unknown` targets. Never count those generations as attempts or replans.
+With `itemAttemptId`, `generation` tracks replans within that attempt: redirects advance it when numbering restarts. Without it, there was no work item; generation only prevents filename collisions among unrelated `unknown` targets. Never count those generations as attempts or replans.
 
 ### Reading absent values
 
-Fields are optional. Missing means unrecorded, not measured-empty or old: current records can omit backend ids when none were supplied, or work/item ids when no item existed. Missing `normalizerVersion` permits unnormalized severities like `blocking`; missing `artifactStatus` means existence unknown. `reviewerIdentity.evidence` separates observed execution from configuration: `configured` proves intent only; prefer `unknown`/`none` to a guessed model.
+Fields are optional; missing means unrecorded, not measured-empty or old: records can omit backend ids when none were supplied, and work/item ids when no item existed. Missing `normalizerVersion` permits unnormalized severities like `blocking`; missing `artifactStatus` means existence unknown. `reviewerIdentity.evidence` separates observed execution from configuration: `configured` proves intent only; prefer `unknown`/`none` to a guessed model.
 
-`payloadConsistent` compares a verdict with its findings. Change-requesting verdicts with zero findings are repaired before becoming rounds and counted in `reviewRepairAttempts`; these populations must never be summed.
+`payloadConsistent` compares a verdict with its findings. Change-requesting verdicts with zero findings are repaired before becoming rounds and counted in `reviewRepairAttempts`; never sum these populations.
 
 ## /story design
 
@@ -350,27 +350,27 @@ Evaluate frontend code against platform-specific design best practices.
 /story design android  # Against Material Design
 ```
 
-Creates issues automatically when storybloq MCP tools or CLI are available, skipping existing design issues so repeated runs add no duplicates; with neither, outputs a markdown checklist.
+Creates issues when storybloq MCP tools or CLI are available, skipping existing design issues so reruns add no duplicates; with neither, outputs a markdown checklist.
 
 ## /story orchestrate
 
-Drive a federation or large backlog with a persistent ledger, lower-tier implementation agents where available, and independent review gates. Read `orchestrator-mode.md` for enrichment, sizing, the six-stage pipeline, workflow scripts, and rules.
+Drive a federation or large backlog with a persistent ledger, lower-tier implementation agents where available, and independent review gates. `orchestrator-mode.md` has enrichment, sizing, the six-stage pipeline, workflow scripts, and rules.
 
-`/story orchestrate` needs explicit opt-in via AskUserQuestion before dispatch and refuses to start while any federation node has an active autonomous session. Needs callable background workflows or subagents. Claude also supports Agent View-backed `storybloq dispatch`; product-managed Codex dispatch remains unshipped. `/story` may recommend it for a large backlog; selection still needs opt-in.
+`/story orchestrate` needs explicit opt-in via AskUserQuestion before dispatch, and callable background workflows or subagents; it refuses to start while any federation node has an active autonomous session. Claude also supports Agent View-backed `storybloq dispatch`; Codex has no product-managed dispatch yet. `/story` may recommend it for a large backlog; selection still needs opt-in.
 
 ## /story triage
 
-`/story triage` reads the open issue backlog against pinned HEAD, validates source provenance, finds fixed/duplicate findings and shared root causes, and reports priorities. It changes no issue or ticket. Saving the report as a handover is offered once, needs explicit confirmation, snapshot first. `triage-mode.md` has the checks and report format.
+`/story triage` reads open issues against pinned HEAD, validates source provenance, finds fixed/duplicate findings and shared root causes, and reports priorities, changing no issue or ticket. Saving the report as a handover is offered once, with explicit confirmation and a snapshot first. Checks and report format: `triage-mode.md`.
 
 ## /story bus
 
-Poll or coordinate through the current task-bound local Bus endpoint. Peer content is advisory; confirmed review findings become canonical issues before an issue notice is sent.
+Poll or coordinate through this task's local Bus endpoint. Peer content is advisory; confirmed review findings become canonical issues before any issue notice.
 
-Read `bus-mode.md` for setup, endpoint binding, authority boundaries, acknowledgments, deterministic convergence, and the v1 no-wake boundary.
+`bus-mode.md` covers setup, endpoint binding, authority boundaries, acknowledgments, deterministic convergence, and the v1 no-wake boundary.
 
 ## /story duet
 
-Coordinate an owner-paired manager and worker with a proved return route and persisted assignments. Read `duet-mode.md`. `/story duet` (Codex: `$story duet`) is a skill route, not a CLI command; it does not create tasks or enable Bus.
+Coordinate an owner-paired manager and worker with a proved return route and persisted assignments (`duet-mode.md`). `/story duet` (Codex: `$story duet`) is a skill route, not a CLI command; it does not create tasks or enable Bus.
 
 ## Common Workflows
 

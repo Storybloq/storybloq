@@ -8,6 +8,7 @@
  * itself is commit 2).
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTempDirs, git, isolateGit, tempDir } from "../mcp/board-git-fixtures.js";
@@ -30,7 +31,7 @@ import {
 } from "../../src/core/close-snapshot.js";
 
 let restoreGit: () => void;
-const seams = { ...closeSnapshotSeams };
+const seams = { ...closeSnapshotSeams, limits: { ...closeSnapshotSeams.limits } };
 let made: string[] = [];
 beforeEach(() => {
   restoreGit = isolateGit();
@@ -197,6 +198,54 @@ describe("head ledger snapshot (T-576 S rows)", () => {
       return walk(join(dir, ".story")).sort();
     });
     expect(seen).toEqual(files);
+  });
+
+  it("J1a: a ledger object over the per-object limit is refused by name, and the temp directory is removed", async () => {
+    const b = await makeBoard();
+    writeFileSync(join(b.board, ".story", "notes-big.txt"), "x".repeat(4096));
+    commitAll(b.repo, "big");
+    closeSnapshotSeams.limits = { ...closeSnapshotSeams.limits, maxObjectBytes: 1024 };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow("head's ledger object .story/notes-big.txt is 4096 bytes, over the 1024-byte limit");
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("J1b: a ledger over the total limit is refused by name, and the temp directory is removed", async () => {
+    const b = await makeBoard();
+    closeSnapshotSeams.limits = { ...closeSnapshotSeams.limits, maxTotalBytes: 64 };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow(/^head's ledger is over the 64-byte limit/);
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("J1c: a tree listing over its limit is refused by name, and the temp directory is removed", async () => {
+    const b = await makeBoard();
+    closeSnapshotSeams.limits = { ...closeSnapshotSeams.limits, maxListingBytes: 32 };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow("git ls-tree output is over the 32-byte limit reading the head ledger");
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("J2: a ledger path that is not valid UTF-8 is refused before anything is written, and the temp directory is removed", async () => {
+    const b = await makeBoard();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: b.repo, input: "{}\n" }).toString().trim();
+    const story = execFileSync("git", ["ls-tree", "-z", "HEAD:.story"], { cwd: b.repo });
+    const bad = Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), Buffer.from([0x62, 0xff, 0x2e, 0x6a, 0x73, 0x6f, 0x6e]), Buffer.from([0])]);
+    const storyTree = execFileSync("git", ["mktree", "-z"], { cwd: b.repo, input: Buffer.concat([story, bad]) }).toString().trim();
+    const root = execFileSync("git", ["ls-tree", "-z", "HEAD"], { cwd: b.repo }).toString().split("\0").filter(Boolean)
+      .map((e) => (e.endsWith("\t.story") ? `040000 tree ${storyTree}\t.story` : e)).join("\0") + "\0";
+    const rootTree = execFileSync("git", ["mktree", "-z"], { cwd: b.repo, input: root }).toString().trim();
+    const sha = execFileSync("git", ["commit-tree", rootTree, "-p", "HEAD", "-m", "bad name"], { cwd: b.repo }).toString().trim();
+    let wrote = 0;
+    closeSnapshotSeams.onTempDir = (dir) => { made.push(dir); };
+    await expect(withHeadLedger(source(b, sha), () => "loaded")).rejects.toThrow("head's ledger holds a filename that is not valid UTF-8 under .story; close needs UTF-8 names");
+    for (const d of made) if (existsSync(join(d, ".story"))) wrote++;
+    expect(wrote).toBe(0);
+    expect(allRemoved()).toBe(true);
+  });
+
+  it("J3: a throwing temp-directory callback still removes the directory", async () => {
+    const b = await makeBoard();
+    closeSnapshotSeams.onTempDir = (dir) => { made.push(dir); throw new Error("callback failed"); };
+    await expect(withHeadLedger(source(b), () => "loaded")).rejects.toThrow("callback failed");
+    expect(allRemoved()).toBe(true);
   });
 });
 

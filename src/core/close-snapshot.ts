@@ -18,7 +18,7 @@
  * Nothing here is exposed yet; the close itself is commit 2.
  */
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, rm, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { ProjectLoaderError, INTEGRITY_WARNING_TYPES } from "./errors.js";
@@ -44,13 +44,35 @@ export interface HeadLedgerSource {
   readonly timeoutMs: number;
 }
 
+/**
+ * Limits on what reading a head's ledger may cost. This repository's own
+ * ledger is about 35 MB in some 2,200 files, so the defaults leave room for
+ * several times that while refusing an attachment-sized object.
+ */
+export interface LedgerReadLimits {
+  /** The `ls-tree` listing, held in memory to be parsed. */
+  readonly maxListingBytes: number;
+  /** Any one blob, streamed to its file. */
+  readonly maxObjectBytes: number;
+  /** All blobs together. */
+  readonly maxTotalBytes: number;
+}
+
+export const DEFAULT_LEDGER_READ_LIMITS: LedgerReadLimits = {
+  maxListingBytes: 16 * 1024 * 1024,
+  maxObjectBytes: 16 * 1024 * 1024,
+  maxTotalBytes: 512 * 1024 * 1024,
+};
+
 /** Test seams: where the temp directory is made, and how a board is loaded. */
 export const closeSnapshotSeams: {
   onTempDir: (dir: string) => void;
   load: (root: string) => Promise<LoadResult>;
+  limits: LedgerReadLimits;
 } = {
   onTempDir: () => {},
   load: (root) => loadProjectNoRecover(root),
+  limits: DEFAULT_LEDGER_READ_LIMITS,
 };
 
 /** `<boardPath>/.story`, the ledger path inside the repository. */
@@ -66,69 +88,175 @@ interface TreeEntry {
   readonly path: string;
 }
 
-function gitOnce(src: HeadLedgerSource, args: readonly string[], stdin?: Buffer): Promise<Buffer> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("git", ["--literal-pathspecs", ...args], { cwd: src.repoTop, env: src.env, stdio: ["pipe", "pipe", "pipe"] });
-    const out: Buffer[] = [];
-    let err = "";
-    let done = false;
+interface Child {
+  readonly done: Promise<void>;
+  readonly stdout: NodeJS.ReadableStream;
+  kill(): void;
+}
+
+/**
+ * Starts git with a timeout. `done` resolves on exit 0 and rejects with a
+ * named refusal on any other end. Output is consumed by the caller.
+ */
+function startGit(src: HeadLedgerSource, args: readonly string[], stdin?: Buffer): Child {
+  const child = spawn("git", ["--literal-pathspecs", ...args], { cwd: src.repoTop, env: src.env, stdio: ["pipe", "pipe", "pipe"] });
+  let err = "";
+  child.stderr.on("data", (b: Buffer) => { if (err.length < 4096) err += b.toString("utf-8"); });
+  child.stdin.on("error", () => {});
+  child.stdin.end(stdin ?? Buffer.alloc(0));
+  const done = new Promise<void>((resolvePromise, reject) => {
+    let settled = false;
     const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
+      if (settled) return;
+      settled = true;
       child.kill("SIGKILL");
       reject(new CloseSnapshotRefusal(`git ${args[0]} timed out after ${src.timeoutMs} ms reading the head ledger`));
     }, src.timeoutMs);
-    child.stdout.on("data", (b: Buffer) => out.push(b));
-    child.stderr.on("data", (b: Buffer) => { if (err.length < 4096) err += b.toString("utf-8"); });
     child.on("error", (e) => {
-      if (done) return;
-      done = true;
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       reject(new CloseSnapshotRefusal(`git ${args[0]} could not run: ${e.message}`));
     });
     child.on("close", (code) => {
-      if (done) return;
-      done = true;
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      if (code === 0) resolvePromise(Buffer.concat(out));
+      if (code === 0) resolvePromise();
       else reject(new CloseSnapshotRefusal(`git ${args[0]} failed reading the head ledger: ${err.trim() || `exit ${code}`}`));
     });
-    child.stdin.on("error", () => {});
-    child.stdin.end(stdin ?? Buffer.alloc(0));
   });
+  done.catch(() => {});
+  return { done, stdout: child.stdout, kill: () => { child.kill("SIGKILL"); } };
 }
 
+/** Runs git and returns its whole output, refusing past `maxBytes`. */
+async function gitOnce(src: HeadLedgerSource, args: readonly string[], maxBytes: number): Promise<Buffer> {
+  const child = startGit(src, args);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > maxBytes) throw new CloseSnapshotRefusal(`git ${args[0]} output is over the ${maxBytes}-byte limit reading the head ledger`);
+      chunks.push(chunk);
+    }
+    await child.done;
+  } catch (e) {
+    child.kill();
+    throw e;
+  }
+  return Buffer.concat(chunks, size);
+}
+
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
 async function listLedger(src: HeadLedgerSource, ledgerPath: string): Promise<TreeEntry[]> {
-  const raw = await gitOnce(src, ["ls-tree", "-r", "-z", "--full-tree", src.head, "--", ledgerPath]);
+  const raw = await gitOnce(src, ["ls-tree", "-r", "-z", "--full-tree", src.head, "--", ledgerPath], closeSnapshotSeams.limits.maxListingBytes);
   const entries: TreeEntry[] = [];
-  for (const record of raw.toString("utf-8").split("\0")) {
-    if (record === "") continue;
-    const m = /^(\d{6}) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(record);
-    if (!m) throw new CloseSnapshotRefusal(`unreadable tree entry in the head ledger: ${JSON.stringify(record.slice(0, 80))}`);
-    entries.push({ mode: m[1]!, type: m[2]!, oid: m[3]!, path: m[4]! });
+  // Split at the byte level: a path is decoded strictly on its own, so an
+  // invalid name refuses instead of turning into a different one.
+  let at = 0;
+  while (at < raw.length) {
+    let end = raw.indexOf(0, at);
+    if (end < 0) end = raw.length;
+    const record = raw.subarray(at, end);
+    at = end + 1;
+    if (record.length === 0) continue;
+    const tab = record.indexOf(0x09);
+    const header = tab < 0 ? null : /^(\d{6}) (\w+) ([0-9a-f]+)$/.exec(record.subarray(0, tab).toString("latin1"));
+    if (!header) throw new CloseSnapshotRefusal(`unreadable tree entry in the head ledger: ${JSON.stringify(record.subarray(0, 80).toString("latin1"))}`);
+    let path: string;
+    try {
+      path = strictUtf8.decode(record.subarray(tab + 1));
+    } catch {
+      throw new CloseSnapshotRefusal(`head's ledger holds a filename that is not valid UTF-8 under ${ledgerPath}; close needs UTF-8 names`);
+    }
+    entries.push({ mode: header[1]!, type: header[2]!, oid: header[3]!, path });
   }
   return entries;
 }
 
-/** Reads every blob in one `cat-file --batch`, in request order. */
-async function readBlobs(src: HeadLedgerSource, oids: readonly string[]): Promise<Buffer[]> {
-  if (oids.length === 0) return [];
-  const out = await gitOnce(src, ["cat-file", "--batch"], Buffer.from(oids.map((o) => `${o}\n`).join(""), "utf-8"));
-  const blobs: Buffer[] = [];
-  let at = 0;
-  for (const oid of oids) {
-    const nl = out.indexOf(0x0a, at);
-    if (nl < 0) throw new CloseSnapshotRefusal(`truncated blob stream reading ${oid}`);
-    const header = out.subarray(at, nl).toString("utf-8");
-    const m = /^([0-9a-f]+) blob (\d+)$/.exec(header);
-    if (!m || m[1] !== oid) throw new CloseSnapshotRefusal(`unexpected object reading the head ledger: ${header}`);
-    const size = Number(m[2]);
-    const start = nl + 1;
-    if (start + size + 1 > out.length) throw new CloseSnapshotRefusal(`truncated blob stream reading ${oid}`);
-    blobs.push(out.subarray(start, start + size));
-    at = start + size + 1;
+/**
+ * Streams blobs from one `cat-file --batch` into their files, in request
+ * order. Only a header line is ever buffered; content goes to disk as it
+ * arrives, with stdout paused while each write completes. A blob over the
+ * per-object limit, or a running total over the aggregate limit, kills git
+ * and refuses by name.
+ */
+async function streamBlobs(src: HeadLedgerSource, items: readonly { oid: string; path: string; target: string; mode: number }[]): Promise<void> {
+  if (items.length === 0) return;
+  const { maxObjectBytes, maxTotalBytes } = closeSnapshotSeams.limits;
+  const child = startGit(src, ["cat-file", "--batch"], Buffer.from(items.map((i) => `${i.oid}\n`).join(""), "utf-8"));
+  let index = 0;
+  let header: Buffer = Buffer.alloc(0);
+  let remaining = -1; // content bytes left in the current object; -1 while reading a header
+  let trailer = false; // the newline after content
+  let total = 0;
+  let file: FileHandle | null = null;
+  const openNext = async (size: number) => {
+    const item = items[index]!;
+    if (size > maxObjectBytes) throw new CloseSnapshotRefusal(`head's ledger object ${item.path} is ${size} bytes, over the ${maxObjectBytes}-byte limit`);
+    total += size;
+    if (total > maxTotalBytes) throw new CloseSnapshotRefusal(`head's ledger is over the ${maxTotalBytes}-byte limit (at ${item.path})`);
+    await mkdir(dirname(item.target), { recursive: true });
+    file = await open(item.target, "wx", item.mode);
+  };
+  const closeCurrent = async () => {
+    const item = items[index]!;
+    await file!.close();
+    file = null;
+    await chmod(item.target, item.mode);
+    index++;
+  };
+  try {
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      let at = 0;
+      while (at < chunk.length) {
+        if (trailer) {
+          if (chunk[at] !== 0x0a) throw new CloseSnapshotRefusal("malformed blob stream reading the head ledger");
+          trailer = false;
+          at++;
+          continue;
+        }
+        if (remaining < 0) {
+          if (index >= items.length) throw new CloseSnapshotRefusal("unexpected extra output reading the head ledger");
+          const nl = chunk.indexOf(0x0a, at);
+          const part = chunk.subarray(at, nl < 0 ? chunk.length : nl);
+          if (header.length + part.length > 256) throw new CloseSnapshotRefusal("malformed blob header reading the head ledger");
+          header = Buffer.concat([header, part]);
+          if (nl < 0) { at = chunk.length; continue; }
+          at = nl + 1;
+          const text = header.toString("latin1");
+          header = Buffer.alloc(0);
+          const m = /^([0-9a-f]+) blob (\d+)$/.exec(text);
+          if (!m || m[1] !== items[index]!.oid) throw new CloseSnapshotRefusal(`unexpected object reading the head ledger: ${text.slice(0, 120)}`);
+          remaining = Number(m[2]);
+          await openNext(remaining);
+          if (remaining === 0) { remaining = -1; trailer = true; await closeCurrent(); }
+          continue;
+        }
+        const take = Math.min(remaining, chunk.length - at);
+        await file!.write(chunk, at, take);
+        at += take;
+        remaining -= take;
+        if (remaining === 0) { remaining = -1; trailer = true; await closeCurrent(); }
+      }
+    }
+    await child.done;
+    if (index !== items.length || remaining >= 0 || trailer) throw new CloseSnapshotRefusal("truncated blob stream reading the head ledger");
+  } catch (e) {
+    child.kill();
+    throw e;
+  } finally {
+    if (file !== null) await (file as FileHandle).close().catch(() => {});
   }
-  return blobs;
+}
+
+/** One blob, bounded by the per-object limit. */
+async function readBlob(src: HeadLedgerSource, oid: string): Promise<Buffer> {
+  const out = await gitOnce(src, ["cat-file", "blob", oid], closeSnapshotSeams.limits.maxObjectBytes);
+  return out;
 }
 
 /**
@@ -148,18 +276,15 @@ export async function materializeHeadLedger(src: HeadLedgerSource, dir: string):
     }
   }
   const storyDir = resolve(dir, ".story");
-  const blobs = await readBlobs(src, entries.map((e) => e.oid));
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i]!;
+  const items = entries.map((e) => {
     const below = e.path.slice(ledgerPath.length + 1);
     const target = resolve(storyDir, below);
     if (below === "" || !target.startsWith(storyDir + sep)) {
       throw new CloseSnapshotRefusal(`head's ledger entry ${e.path} leaves the ledger directory`);
     }
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, blobs[i]!, { flag: "wx" });
-    await chmod(target, e.mode === "100755" ? 0o755 : 0o644);
-  }
+    return { oid: e.oid, path: e.path, target, mode: e.mode === "100755" ? 0o755 : 0o644 };
+  });
+  await streamBlobs(src, items);
 }
 
 /**
@@ -182,8 +307,8 @@ export async function assertStrictLoad(result: LoadResult): Promise<void> {
  */
 export async function withHeadLedger<T>(src: HeadLedgerSource, use: (head: LoadResult) => Promise<T> | T): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), "storybloq-close-"));
-  closeSnapshotSeams.onTempDir(dir);
   try {
+    closeSnapshotSeams.onTempDir(dir);
     await materializeHeadLedger(src, dir);
     const loaded = await closeSnapshotSeams.load(dir);
     await assertStrictLoad(loaded);
@@ -271,11 +396,11 @@ export function describeLedgerDifference(diff: LedgerDifference, head: string): 
  * `repoTop`, posix separators.
  */
 export async function assertRecordCleanAtHead(src: HeadLedgerSource, recordPath: string, worktreeBytes: Buffer): Promise<void> {
-  const entries = (await gitOnce(src, ["ls-tree", "-z", "--full-tree", src.head, "--", recordPath])).toString("utf-8").split("\0").filter(Boolean);
+  const entries = (await gitOnce(src, ["ls-tree", "-z", "--full-tree", src.head, "--", recordPath], closeSnapshotSeams.limits.maxListingBytes)).toString("utf-8").split("\0").filter(Boolean);
   const m = entries.length === 1 ? /^(\d{6}) blob ([0-9a-f]+)\t/.exec(entries[0]!) : null;
   if (!m) throw new CloseSnapshotRefusal(`${recordPath} is not a file in ${src.head.slice(0, 8)}`);
-  const [blob] = await readBlobs(src, [m[2]!]);
-  if (!blob!.equals(worktreeBytes)) throw new CloseSnapshotRefusal(`${recordPath} has uncommitted changes; commit or discard them, then retry`);
-  const staged = (await gitOnce(src, ["diff", "--cached", "--no-renames", "--name-only", "-z", src.head, "--", recordPath])).toString("utf-8");
+  const blob = await readBlob(src, m[2]!);
+  if (!blob.equals(worktreeBytes)) throw new CloseSnapshotRefusal(`${recordPath} has uncommitted changes; commit or discard them, then retry`);
+  const staged = (await gitOnce(src, ["diff", "--cached", "--no-renames", "--name-only", "-z", src.head, "--", recordPath], closeSnapshotSeams.limits.maxListingBytes)).toString("utf-8");
   if (staged !== "") throw new CloseSnapshotRefusal(`${recordPath} has a staged change; commit or unstage it, then retry`);
 }

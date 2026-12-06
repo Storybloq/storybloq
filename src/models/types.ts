@@ -236,6 +236,8 @@ export const ERROR_CODES = [
   "no_identity",
   "scan_incomplete",
   "not_a_tip",
+  // ISS-1430: a ticket or issue file exists but fails to read, parse or validate.
+  "invalid_record",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

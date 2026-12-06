@@ -1,6 +1,7 @@
 import { assertPreparedWritesCurrent } from "../../core/project-loader.js";
 import type { PreparedContentValidation } from "../../core/update-write-hooks.js";
 import { ledgerStateLine } from "../../core/ledger-state.js";
+import { missingRefResult } from "./missing-ref.js";
 import { displayIdOf } from "../../core/resolver.js";
 import { readyView, type ReadyView } from "../../core/landing-ready.js";
 import { receiptsGetView } from "../../core/receipts-page.js";
@@ -232,11 +233,7 @@ export function handleTicketGet(
     };
   }
   if (result.kind === "missing") {
-    return {
-      output: formatError("not_found", `Ticket ${id} not found`, ctx.format),
-      exitCode: ExitCode.USER_ERROR,
-      errorCode: "not_found",
-    };
+    return missingRefResult(ctx.state, "ticket", id, ctx.format);
   }
   const rulingCtx = loadCitationContext(ctx.root);
   const item = result.item;
@@ -284,11 +281,7 @@ export function handleTicketMetaGet(
     };
   }
   if (resolved.kind !== "found") {
-    return {
-      output: formatError("not_found", `Ticket ${id} not found`, ctx.format),
-      exitCode: ExitCode.USER_ERROR,
-      errorCode: "not_found",
-    };
+    return missingRefResult(ctx.state, "ticket", id, ctx.format);
   }
   const ticket = resolved.item;
   const result = getMetadata(ticket as Record<string, unknown>, path, TICKET_CORE_METADATA_KEYS);

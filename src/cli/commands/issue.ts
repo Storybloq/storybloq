@@ -1,4 +1,5 @@
 import { ledgerStateLine } from "../../core/ledger-state.js";
+import { missingRefResult } from "./missing-ref.js";
 import { oneLine } from "./issue-search.js";
 import { todayUtc } from "../../core/ruling-lifecycle.js";
 import { matchIssues, matchQueryUsable, type IssueMatch } from "../../core/issue-match.js";
@@ -258,11 +259,7 @@ export function handleIssueGet(
     };
   }
   if (result.kind === "missing") {
-    return {
-      output: formatError("not_found", `Issue ${id} not found`, ctx.format),
-      exitCode: ExitCode.USER_ERROR,
-      errorCode: "not_found",
-    };
+    return missingRefResult(ctx.state, "issue", id, ctx.format);
   }
   const rulingCtx = loadCitationContext(ctx.root);
   const item = result.item;
@@ -310,11 +307,7 @@ export function handleIssueMetaGet(
     };
   }
   if (result.kind === "missing") {
-    return {
-      output: formatError("not_found", `Issue ${id} not found`, ctx.format),
-      exitCode: ExitCode.USER_ERROR,
-      errorCode: "not_found",
-    };
+    return missingRefResult(ctx.state, "issue", id, ctx.format);
   }
   const issue = result.item;
   const metaResult = getMetadata(issue as Record<string, unknown>, path, ISSUE_CORE_METADATA_KEYS);

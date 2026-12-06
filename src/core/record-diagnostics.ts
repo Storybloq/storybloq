@@ -120,3 +120,59 @@ export function describeExcluded(r: ExcludedRecord): string {
   if (r.received) parts.push(`received ${r.received}`);
   return parts.join(", ");
 }
+
+/** The shape excludedRecordFor reads; ProjectState satisfies it. */
+export interface ExcludedSource {
+  readonly excludedTickets: readonly ExcludedRecord[];
+  readonly excludedIssues: readonly ExcludedRecord[];
+}
+
+interface ExcludedIndex {
+  readonly byKey: ReadonlyMap<string, readonly ExcludedRecord[]>;
+  readonly unidentified: readonly ExcludedRecord[];
+}
+
+const indexes = new WeakMap<ExcludedSource, Record<ExcludedKind, ExcludedIndex>>();
+
+function buildIndex(records: readonly ExcludedRecord[]): ExcludedIndex {
+  const byKey = new Map<string, ExcludedRecord[]>();
+  const unidentified: ExcludedRecord[] = [];
+  for (const r of records) {
+    const keys = [...new Set([r.displayId, r.id, r.fileIdentity].filter((k): k is string => k !== undefined))];
+    if (keys.length === 0) unidentified.push(r);
+    for (const k of keys) {
+      const list = byKey.get(k);
+      if (list) list.push(r);
+      else byKey.set(k, [r]);
+    }
+  }
+  return { byKey, unidentified };
+}
+
+/**
+ * ISS-1430: the excluded records a ref names, by displayId, id or filename
+ * identity, and the excluded records with no recoverable identity. The
+ * index is built once per state, on first use. Callers consult it only
+ * after the loaded records missed, so a loaded record always wins.
+ */
+export function excludedRecordFor(state: ExcludedSource, kind: ExcludedKind, ref: string): { matches: readonly ExcludedRecord[]; unidentified: readonly ExcludedRecord[] } {
+  let idx = indexes.get(state);
+  if (!idx) {
+    idx = { ticket: buildIndex(state.excludedTickets), issue: buildIndex(state.excludedIssues) };
+    indexes.set(state, idx);
+  }
+  const k = idx[kind];
+  return { matches: k.byKey.get(ref) ?? [], unidentified: k.unidentified };
+}
+
+/** The message for a ref that names excluded records. */
+export function invalidRecordMessage(kind: ExcludedKind, ref: string, matches: readonly ExcludedRecord[]): string {
+  const noun = kind === "ticket" ? "Ticket" : "Issue";
+  return `${noun} ${ref} exists but could not be loaded: ${matches.map(describeExcluded).join("; ")}; run storybloq validate`;
+}
+
+/** The suffix a not_found message gains when unidentifiable excluded files exist. */
+export function unidentifiedSuffix(unidentified: readonly ExcludedRecord[]): string {
+  if (unidentified.length === 0) return "";
+  return `. ${unidentified.length} record file(s) on this board could not be identified: ${unidentified.map((r) => r.file).join(", ")}; run storybloq validate`;
+}

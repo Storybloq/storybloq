@@ -293,6 +293,12 @@ export async function runMcpReadTool(
 
     const result = await handler(ctx);
 
+    // ISS-1430: an excluded record is a tool error (isError) but not an
+    // infrastructure failure; the handler's output is already the envelope.
+    if (result.errorCode === "invalid_record") {
+      return { content: [{ type: "text", text: result.output }], isError: true };
+    }
+
     // Classify: infrastructure errorCode → isError: true
     if (result.errorCode && INFRASTRUCTURE_ERROR_CODES.includes(result.errorCode)) {
       return {

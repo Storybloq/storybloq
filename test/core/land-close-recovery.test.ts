@@ -173,9 +173,11 @@ describe("the unknown outcome, run verbatim (T-576 O1 rows)", () => {
     expect(retry.result.status).toBe("landed");
     const again = retry.result.closingCommit!;
     expect(remoteTip(fx)).toBe(again);
-    const log = g(fx.origin, "rev-list", "refs/heads/main");
-    expect(log).toContain(again);
-    expect(log).not.toContain(closing);
+    // The closing commit is deterministic (same parent, tree, message, identity and
+    // second-resolution time), so a retry within the same second rebuilds C byte for
+    // byte. What holds either way: the new C sits directly on the reviewed head.
+    expect(g(fx.origin, "rev-parse", "refs/heads/main^").trim()).toBe(c1);
+    expect(g(fx.origin, "rev-list", "--count", `${c1}..refs/heads/main`).trim()).toBe("1");
   });
 
   it("O1d: a checking clone that lacks C: merge-base exits 128, which the text leaves unknown", async () => {

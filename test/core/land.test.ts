@@ -1088,6 +1088,42 @@ describe("land: step 5 push (ISS-1432)", () => {
     });
     expectHeld(fx, run, 5, `outcome unknown, check ${fx.origin} main by hand`, { item: true, unknown: true });
   });
+
+  it("U1: a push that exits 0 with no record for the ref is outcome unknown, and says so (ISS-1504)", async () => {
+    const fx = await fixture();
+    commit(fx, { "b.txt": "b\n" });
+    const run = await runLand(fx, {
+      item: fx.ticket.display,
+      intercept: (req) => (req.args.includes("push") ? exitResult(0, "") : undefined),
+    });
+    expectHeld(fx, run, 5, `unexpected push result; outcome unknown, check ${fx.origin} main by hand`, { item: true, unknown: true });
+    expect(formatLandText(run.result).split("\n").slice(-1)[0]).toBe(`The push may have landed: verify ${fx.origin} main before retrying.`);
+  });
+
+  it("U2: a push that exits 0 with a forced-update record is outcome unknown, and says so (ISS-1504)", async () => {
+    const fx = await fixture();
+    commit(fx, { "b.txt": "b\n" });
+    const run = await runLand(fx, {
+      item: fx.ticket.display,
+      intercept: (req) => {
+        if (!req.args.includes("push")) return undefined;
+        const spec = req.args[req.args.length - 1]!;
+        return exitResult(0, `To ${fx.origin}\n+\t${spec}\t${"a".repeat(7)}...${"b".repeat(7)} (forced update)\nDone\n`);
+      },
+    });
+    expectHeld(fx, run, 5, `unexpected push result; outcome unknown, check ${fx.origin} main by hand`, { item: true, unknown: true });
+    expect(formatLandText(run.result)).toContain(`The push may have landed: verify ${fx.origin} main before retrying.`);
+  });
+
+  it("U5: a known-outcome push hold carries no verify line", async () => {
+    const fx = await fixture();
+    commit(fx, { "b.txt": "b\n" });
+    const run = await runLand(fx, {
+      intercept: (req) => (req.args.includes("push") ? { kind: "failed", reason: "spawn", detail: "ENOENT" } : undefined),
+    });
+    expect(run.result.held?.outcomeUnknown).toBe(false);
+    expect(formatLandText(run.result)).not.toContain("The push may have landed");
+  });
 });
 
 describe("land: step 6 verify (ISS-1432)", () => {

@@ -1,0 +1,13 @@
+exit 1
+--- stdout
+land: repo <BASE>/repo board none remote origin <BASE>/origin.git branch main sha <SHA1>
+0 preflight passed
+1 fast-forward passed
+2 trailers passed
+3 hygiene passed
+4 secrets passed
+5 push held: unexpected push result; outcome unknown, check <BASE>/origin.git main by hand
+HELD 5 push: unexpected push result; outcome unknown, check <BASE>/origin.git main by hand
+The push may have landed: verify <BASE>/origin.git main before retrying.
+Readiness (advisory pending ISS-1081): not computed (no board)
+--- stderr

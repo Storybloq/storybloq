@@ -9,11 +9,11 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
-import { commit, fixture, landingsOf, remoteTip, type Fx } from "../core/land-fixtures.js";
+import { GIT_BIN_DIR, commit, fixture, landingsOf, remoteTip, type Fx } from "../core/land-fixtures.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, "..", "..", "dist", "cli.js");
@@ -68,6 +68,22 @@ describe("land output at the CLI boundary (ISS-1488 F1-golden)", () => {
       const fx = await fixture();
       const out = cli(fx, [fx.T, "--format", format]);
       await expect(normalise(fx, out)).toMatchFileSnapshot(join(GOLDEN, `held-fast-forward.${format}.txt`));
+    }, 60_000);
+
+    it(`held at push, outcome unknown (${format}) (ISS-1504)`, async () => {
+      const fx = await fixture();
+      // The real push runs; its porcelain output is lost, so land cannot tell what happened.
+      const shim = join(fx.fake, "git");
+      writeFileSync(shim, [
+        "#!/bin/sh",
+        'for a in "$@"; do [ "$a" = push ] && { "' + GIT_BIN_DIR + '/git" "$@" > /dev/null; exit $?; }; done',
+        `exec "${GIT_BIN_DIR}/git" "$@"`,
+        "",
+      ].join("\n"));
+      chmodSync(shim, 0o755);
+      commit(fx, { "b.txt": "b\n" });
+      const out = cli(fx, ["HEAD", "--format", format]);
+      await expect(normalise(fx, out)).toMatchFileSnapshot(join(GOLDEN, `held-push-unknown.${format}.txt`));
     }, 60_000);
 
     it(`landed with an item (${format})`, async () => {

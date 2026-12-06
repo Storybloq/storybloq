@@ -828,12 +828,12 @@ export async function land(opts: LandOptions): Promise<LandResult> {
         .filter((m): m is RegExpExecArray => m !== null && m[3] === remoteRef);
       const record = records.length === 1 ? records[0]! : null;
       if (pushed.code === 0) {
-        if (!record) throw new Held("push", "unexpected push result", true);
+        if (!record) throw new Held("push", `unexpected push result; ${unknown}`, true);
         if (record[1] === "=") {
           pushFoundPresent = true;
           throw new Held("push", `already on ${destination} ${opts.branch} when pushed`, false);
         }
-        if (record[1] !== " ") throw new Held("push", "unexpected push result", true);
+        if (record[1] !== " ") throw new Held("push", `unexpected push result; ${unknown}`, true);
       } else {
         if (record && record[1] === "!") {
           const summary = record[4] ?? "";
@@ -1072,6 +1072,11 @@ export function formatLandText(result: LandResult): string {
   for (const s of result.steps) lines.push(`${s.number} ${s.step} ${s.outcome}${s.detail ? `: ${s.detail}` : ""}`);
   if (result.status === "held" && result.held) {
     lines.push(`HELD ${result.held.number} ${result.held.step}: ${result.held.reason}`);
+    // ISS-1504: every unknown outcome tells the reader, whatever its reason says; a
+    // close prints its own recovery text instead.
+    if (result.held.outcomeUnknown && !result.recovery) {
+      lines.push(`The push may have landed: verify ${result.remoteUrl ?? result.remote} ${result.branch} before retrying.`);
+    }
   } else if (result.receipt.status === "failed") {
     lines.push(`LANDED ${result.sha} (receipt not written: ${result.receipt.error})`);
   } else {

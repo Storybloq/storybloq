@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
-import { defaultRunner, shellWord } from "../../src/core/land.js";
+import { defaultRunner, formatLandText, shellWord } from "../../src/core/land.js";
 import { commit, fixture, g, network, pushes, remoteTip, runLand, type Fx, type LandRun } from "./land-fixtures.js";
 
 let restoreGit: () => void;
@@ -139,6 +139,14 @@ describe("the unknown outcome, run verbatim (T-576 O1 rows)", () => {
     const retry = await runLand(fx, { sha: `${fx.T}..${c1}`, item: fx.ticket.display, close: {} });
     expect(retry.result.held?.step).toBe("fast-forward");
     expect(pushes(retry.calls)).toHaveLength(0);
+  });
+
+  it("U4: a close's unknown outcome prints its own recovery text, not the plain land's verify line (ISS-1504)", async () => {
+    const fx = await fixture();
+    const { run, text } = await lostResponse(fx);
+    const out = formatLandText(run.result);
+    expect(out.endsWith(text)).toBe(true);
+    expect(out).not.toContain("The push may have landed");
   });
 
   it("O1b: a competitor's descendant of C: the check still says 0", async () => {

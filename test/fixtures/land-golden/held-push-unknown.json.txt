@@ -1,0 +1,62 @@
+exit 1
+--- stdout
+{
+  "version": 1,
+  "data": {
+    "status": "held",
+    "sha": "<SHA1>",
+    "repo": "<BASE>/repo",
+    "boardRoot": null,
+    "remote": "origin",
+    "remoteUrl": "<BASE>/origin.git",
+    "branch": "main",
+    "priorTip": "<SHA2>",
+    "steps": [
+      {
+        "step": "preflight",
+        "number": 0,
+        "outcome": "passed"
+      },
+      {
+        "step": "fast-forward",
+        "number": 1,
+        "outcome": "passed"
+      },
+      {
+        "step": "trailers",
+        "number": 2,
+        "outcome": "passed"
+      },
+      {
+        "step": "hygiene",
+        "number": 3,
+        "outcome": "passed"
+      },
+      {
+        "step": "secrets",
+        "number": 4,
+        "outcome": "passed"
+      },
+      {
+        "step": "push",
+        "number": 5,
+        "outcome": "held",
+        "detail": "unexpected push result; outcome unknown, check <BASE>/origin.git main by hand"
+      }
+    ],
+    "receipt": {
+      "status": "not-requested"
+    },
+    "held": {
+      "step": "push",
+      "number": 5,
+      "reason": "unexpected push result; outcome unknown, check <BASE>/origin.git main by hand",
+      "outcomeUnknown": true
+    },
+    "readiness": {
+      "line": "Readiness (advisory pending ISS-1081): not computed (no board)",
+      "items": []
+    }
+  }
+}
+--- stderr

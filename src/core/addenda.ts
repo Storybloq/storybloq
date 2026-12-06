@@ -6,6 +6,7 @@
  * by readers and kept by every writer.
  */
 import { z } from "zod";
+import { canonicalJson } from "./canonical-json.js";
 
 /** The newest entries the matcher reads per issue. */
 export const ADDENDA_WINDOW = 10;
@@ -60,11 +61,16 @@ export function readAddenda(issue: unknown, parsed?: { addendaParsed?: number })
 
 /**
  * The newest ADDENDA_WINDOW parsable entries: date descending, then id
- * descending by code unit. Array position never decides, so a merge that
- * reorders the array leaves the window unchanged.
+ * descending by code unit, then canonical content descending, so two
+ * entries that share a date and an id are still ordered by what they hold.
+ * Array position never decides, so a merge that reorders the array leaves
+ * the window unchanged.
  */
 export function addendaWindow(entries: readonly Addendum[]): Addendum[] {
-  return [...entries]
-    .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.id === b.id ? 0 : a.id < b.id ? 1 : -1))
-    .slice(0, ADDENDA_WINDOW);
+  const desc = (a: string, b: string) => (a === b ? 0 : a < b ? 1 : -1);
+  return entries
+    .map((e) => ({ e, c: canonicalJson(e) }))
+    .sort((a, b) => desc(a.e.date, b.e.date) || desc(a.e.id, b.e.id) || desc(a.c, b.c))
+    .slice(0, ADDENDA_WINDOW)
+    .map((x) => x.e);
 }

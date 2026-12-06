@@ -94,6 +94,18 @@ describe("ISS-1509: matching addenda", () => {
     expect(matchIssues([reordered], { title: FINDING, locations: ["src/core/cache.ts"] }, OP)).toEqual([]);
   });
 
+  it("same date and id but different bodies at the window boundary: a reorder gives identical matches", () => {
+    // Nine newer entries fill the window to nine; two "dup" entries on the same older day compete for the tenth slot.
+    const newer = Array.from({ length: 9 }, (_, i) => entry(`n${i}`, "2026-12-0" + (i + 1), "nothing relevant at all"));
+    const hit = entry("dup", "2026-11-01", FINDING);
+    const miss = entry("dup", "2026-11-01", "other words only");
+    const q = { title: FINDING, locations: ["src/core/cache.ts"] };
+    const a = matchIssues([issue(9, { location: ["src/core/cache.ts"], addenda: [...newer, hit, miss] })], q, OP);
+    const b = matchIssues([issue(9, { location: ["src/core/cache.ts"], addenda: [miss, hit, ...newer] })], q, OP);
+    expect(b).toEqual(a);
+    expect(addendaWindow([...newer, hit, miss]).map((e) => e.text)).toEqual(addendaWindow([miss, hit, ...newer]).map((e) => e.text));
+  });
+
   it("an exact tie between the issue's own score and an addendum's keeps the issue", () => {
     // Own: 3 + 0 + 4 x 0.5 + 4 x 0.5 = 7; addendum: 3 + 0 + 4 x 1 = 7.
     const target = issue(8, { title: "alpha beta", location: ["src/x.ts"], addenda: [entry("t", "2026-12-01", "alpha beta gamma delta")] });

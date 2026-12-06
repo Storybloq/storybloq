@@ -73,7 +73,21 @@ const LEGACY_SPLIT_LIST = {
 const LITERAL_DROP_BLANK = { comma: "literal", empty: "drop", trim: "never" } as const;
 /** Payload value where a comma is legal and a blank must still reach validation. */
 const LITERAL_KEEP_BLANK = { comma: "literal", empty: "preserve", trim: "never" } as const;
+
+/** ISS-1436: the answer inputs of `ruling create`, refused by name when incomplete. */
+function answerArgs(argv: Record<string, unknown>): { answers?: CheckpointAnswer; citesAnswers?: CheckpointAnswer[] } {
+  const answers = answersFromFlags({
+    answers: argv.answers as string | undefined,
+    generation: argv["answers-generation"] as number | undefined,
+    revision: argv["answers-revision"] as number | undefined,
+    digest: argv["answers-digest"] as string | undefined,
+    artifact: argv["answers-artifact"] as string | undefined,
+  });
+  const typed = ((argv["cites-answer"] as string[] | undefined) ?? []).map(parseCitesAnswer);
+  return { ...(answers ? { answers } : {}), ...(typed.length > 0 ? { citesAnswers: typed } : {}) };
+}
 import { parseMetadataValue } from "./commands/metadata.js";
+import type { CheckpointAnswer } from "../core/checkpoint-lifecycle.js";
 import { formatError, formatLedgerIntegrity, noProjectFoundOutput, ExitCode, successEnvelope } from "../core/output-formatter.js";
 import { discoverIntegrityRoot, scanLedgerIntegrity } from "../core/ledger-integrity.js";
 import type { IssueSourceRefInput } from "../models/issue.js";
@@ -152,6 +166,8 @@ import {
   handleRulingExpire,
   RULING_LIST_FILTERS,
   type NarrativeArgs,
+  parseCitesAnswer,
+  answersFromFlags,
 } from "./commands/ruling.js";
 import { RULING_ATTRIBUTIONS } from "../models/ruling.js";
 import type { OutputFormat as RulingOutputFormat } from "../models/types.js";
@@ -4368,11 +4384,20 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   .option("date", { type: "string", demandOption: true, describe: "Ruling date (YYYY-MM-DD)" })
                   .option("client-task-id", { type: "string", describe: "Explicit caller identity, if not resolvable from the session" })
                   .option("supersedes", { type: "string", describe: "Local ruling this replaces" })
+                  .option("answers", { type: "string", describe: "Checkpoint this ruling answers, resolved with it in one transaction (ISS-1436)" })
+                  .option("answers-generation", { type: "number", describe: "With --answers: the checkpoint's generation" })
+                  .option("answers-revision", { type: "number", describe: "With --answers: the checkpoint's revision" })
+                  .option("answers-digest", { type: "string", describe: "With --answers: the checkpoint's digest" })
+                  .option("answers-artifact", { type: "string", describe: "With --answers: the reviewed artifact (acceptance)" })
                   .options(RULING_NARRATIVE_OPTIONS)
                   .options(RULING_RELATION_OPTIONS),
                 {
                   extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" },
                   "scope-tag": { ...SPLIT_LIST, describe: "Scope tag (repeatable)" },
+                  "cites-answer": {
+                    ...LITERAL_KEEP_BLANK,
+                    describe: "Cite and answer a checkpoint: <id>:<generation>:<revision>:<digest>[:<artifactRef>] (repeatable)",
+                  },
                   cites: {
                     ...SPLIT_LIST,
                     describe:
@@ -4402,6 +4427,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   supersedes: argv.supersedes as string | undefined,
                   ...narrativeArgs(argv),
                   ...relationArgs(argv),
+                  ...answerArgs(argv),
                 },
                 format,
                 root,
@@ -4513,6 +4539,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   extends: { ...SPLIT_LIST, describe: "Local ruling this adds to (repeatable)" },
                   "scope-tag": { ...SPLIT_LIST, describe: "Scope tag (repeatable)" },
                   for: { ...SPLIT_LIST, describe: "Ticket or issue the proposal is for (repeatable). Written on the proposal only; the item gains the citation at accept, never before" },
+                  "cites-answer": { ...LITERAL_KEEP_BLANK, describe: "Checkpoint answered at accept: <id>:<generation>:<revision>:<digest>[:<artifactRef>] (repeatable)" },
                 },
               ),
             ))(y)),
@@ -4527,6 +4554,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   scopeTags: (argv["scope-tag"] as string[] | undefined) ?? [],
                   proposesToSupersede: argv["proposes-to-supersede"] as string | undefined,
                   proposedFor: argv.for as string[] | undefined,
+                  ...answerArgs({ "cites-answer": argv["cites-answer"] }),
                   clientTaskId: argv["client-task-id"] as string | undefined,
                   ...narrativeArgs(argv),
                   ...relationArgs(argv),

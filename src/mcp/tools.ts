@@ -6,6 +6,7 @@
  */
 import { ISSUE_FILING_SHAPE } from "../cli/commands/issue-template.js";
 import { handleIssueSearch, refuseMatchWithFilters } from "../cli/commands/issue-search.js";
+import type { CheckpointAnswer } from "../core/checkpoint-lifecycle.js";
 import { handleReceiptAdd } from "../cli/commands/receipt.js";
 import { BRIEF_BUDGET_MAX, BRIEF_BUDGET_MIN, handleBrief } from "../cli/commands/brief.js";
 import { z } from "zod";
@@ -577,6 +578,24 @@ function resolveEffectiveRootForWrite(pinnedRoot: string, nodeName?: string): { 
     return { content: [{ type: "text" as const, text: resolved.error }], isError: true };
   }
   return { root: resolved.root };
+}
+
+/** ISS-1436: a proposal's plain entries stay proposedFor; checkpoint-answer entries are answered at accept. */
+function rulingProposedForArgs(entries: Parameters<typeof rulingCitesArgs>[0]): { proposedFor?: string[]; citesAnswers?: CheckpointAnswer[] } {
+  const { cites, citesAnswers } = rulingCitesArgs(entries);
+  return { ...(cites !== undefined ? { proposedFor: cites } : {}), ...(citesAnswers ? { citesAnswers } : {}) };
+}
+
+/** ISS-1436: plain cites stay citations; checkpoint-answer entries also answer their checkpoint. */
+function rulingCitesArgs(
+  cites: ReadonlyArray<string | { ref: string; generation: number; revision: number; digest: string; artifactRef?: string }> | undefined,
+): { cites?: string[]; citesAnswers?: CheckpointAnswer[] } {
+  if (cites === undefined) return {};
+  const plain = cites.filter((c): c is string => typeof c === "string");
+  const typed = cites
+    .filter((c): c is Exclude<typeof c, string> => typeof c !== "string")
+    .map((c) => ({ id: c.ref, generation: c.generation, revision: c.revision, digest: c.digest, ...(c.artifactRef !== undefined ? { artifactRef: c.artifactRef } : {}) }));
+  return { cites: plain, ...(typed.length > 0 ? { citesAnswers: typed } : {}) };
 }
 
 export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?: RegistrationContext): void {
@@ -1517,6 +1536,13 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
   const rulingUnrelated = z.boolean().optional().describe("true: the overlapping rulings are unrelated");
   const rulingSupersedes = RulingIdSchema.optional().describe("Local ruling this replaces");
 
+  // ISS-1436: the checkpoint state a ruling answers, as checkpoint list shows it.
+  const rulingAnswerState = {
+    generation: z.number().int(),
+    revision: z.number().int(),
+    digest: z.string().min(1).max(128),
+    artifactRef: z.string().min(1).max(4096).optional(),
+  };
   registerWriteTool(server, "storybloq_ruling_create", {
     description:
       "Record a new owner ruling: a verbatim, attributed decision quote. Attribution is a CLAIM asserted by the " +
@@ -1526,11 +1552,12 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       attribution: z.enum(RULING_ATTRIBUTIONS),
       date: z.string().min(1).describe("Date the ruling was made (YYYY-MM-DD)"),
       scopeTags: z.array(z.string()).optional().describe("Free-form tags for filtering, e.g. duet-mode, N-108"),
-      cites: z.array(z.string()).optional().describe(
+      cites: z.array(z.union([z.string(), z.object({ ref: TicketRefSchema, kind: z.literal("checkpoint-answer"), ...rulingAnswerState })])).optional().describe(
         "Ticket or issue refs this ruling binds. Adds the new ruling id to each item's citesRulings, which is how " +
         "the ruling reaches an agent working the item. Unions with existing citations; never replaces them. An " +
-        "unresolvable ref refuses the whole create.",
+        "unresolvable ref refuses the whole create. A checkpoint-answer entry also answers that checkpoint.",
       ),
+      answers: z.object({ id: TicketRefSchema, ...rulingAnswerState }).optional().describe("Checkpoint this ruling answers, resolved in the same write"),
       clientTaskId: z.string().max(128).optional().describe("Caller identity, if not inferable from the environment"),
       context: z.string().optional().describe("Narrative: the situation the decision answers; recorded beside the verbatim text, never inside it"),
       alternatives: z.string().optional().describe("Narrative: what else was considered"),
@@ -1548,7 +1575,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         attribution: args.attribution,
         date: args.date,
         scopeTags: args.scopeTags ?? [],
-        cites: args.cites,
+        ...rulingCitesArgs(args.cites),
+        ...(args.answers ? { answers: args.answers } : {}),
         clientTaskId: args.clientTaskId,
         context: args.context,
         alternatives: args.alternatives,
@@ -1624,7 +1652,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       date: z.string().min(1).describe("Proposal date (YYYY-MM-DD)"),
       scopeTags: z.array(z.string()).optional(),
       proposesToSupersede: RulingIdSchema.optional().describe("Accepted ruling this would replace once accepted"),
-      proposedFor: z.array(z.string()).optional().describe("Tickets or issues the proposal is for; they gain the citation at accept, never before"),
+      proposedFor: z.array(z.union([z.string(), z.object({ ref: TicketRefSchema, kind: z.literal("checkpoint-answer"), ...rulingAnswerState })])).optional().describe("Tickets or issues the proposal is for; they gain the citation at accept, never before. A checkpoint-answer entry is answered at accept"),
       clientTaskId: z.string().max(128).optional().describe("Caller identity, if not inferable from the environment"),
       context: z.string().optional().describe("Narrative: the situation the decision answers; recorded beside the verbatim text, never inside it"),
       alternatives: z.string().optional().describe("Narrative: what else was considered"),
@@ -1642,7 +1670,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         date: args.date,
         scopeTags: args.scopeTags ?? [],
         proposesToSupersede: args.proposesToSupersede,
-        proposedFor: args.proposedFor,
+        ...rulingProposedForArgs(args.proposedFor),
         clientTaskId: args.clientTaskId,
         context: args.context,
         alternatives: args.alternatives,

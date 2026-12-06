@@ -495,8 +495,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "ruling create",
     description: "Record a ruling verbatim; --cites adds it to the named items",
-    usage: "storybloq ruling create --text <value> --attribution <owner-direct|owner-via-manager-with-owner-veto|manager-delegated> --date <value> [--scope-tag <value>] [--cites <value>] [--client-task-id <value>] [--context <value>] [--alternatives <value>] [--consequences <value>] [--reconsider-when <value>] [--as-question] [--supersedes <id>] [--extends <id>] [--unrelated] [--commit] [--format <json|md>]",
-    flags: ["--text", "--attribution", "--date", "--scope-tag", "--cites", "--client-task-id", "--context", "--alternatives", "--consequences", "--reconsider-when", "--as-question", "--supersedes", "--extends", "--unrelated", "--format", "--commit"],
+    usage: "storybloq ruling create --text <value> --attribution <owner-direct|owner-via-manager-with-owner-veto|manager-delegated> --date <value> [--scope-tag <value>] [--cites <value>] [--cites-answer <value>] [--answers <id>] [--answers-generation <number>] [--answers-revision <number>] [--answers-digest <value>] [--answers-artifact <value>] [--client-task-id <value>] [--context <value>] [--alternatives <value>] [--consequences <value>] [--reconsider-when <value>] [--as-question] [--supersedes <id>] [--extends <id>] [--unrelated] [--commit] [--format <json|md>]",
+    flags: ["--text", "--attribution", "--date", "--scope-tag", "--cites", "--cites-answer", "--answers", "--answers-generation", "--answers-revision", "--answers-digest", "--answers-artifact", "--client-task-id", "--context", "--alternatives", "--consequences", "--reconsider-when", "--as-question", "--supersedes", "--extends", "--unrelated", "--format", "--commit"],
   },
   {
     name: "ruling supersede",
@@ -1244,7 +1244,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_ruling_list", description: "List rulings by scope tag or status", params: ["scopeTag?","superseded?","status?"] },
   { name: "storybloq_ruling_get", description: "Get a ruling by ID", params: ["id"] },
   { name: "storybloq_ruling_current", description: "What binds now, by tag", params: ["scope?"] },
-  { name: "storybloq_ruling_write", description: "Rulings, write side: action create|supersede|propose|accept|withdraw|complete|expire. As CLI ruling <action>", params: ["action","text?","attribution?","date?","scopeTags?","cites?","clientTaskId?","context?","alternatives?","consequences?","reconsiderWhen?","commit?","id?","with?","branch?","proposesToSupersede?","proposedFor?","revision?","reason?","asQuestion?","supersedes?","extends?","unrelated?"] },
+  { name: "storybloq_ruling_write", description: "Rulings, write side: action create|supersede|propose|accept|withdraw|complete|expire. As CLI ruling <action>", params: ["action","text?","attribution?","date?","scopeTags?","cites?","answers?","clientTaskId?","context?","alternatives?","consequences?","reconsiderWhen?","commit?","id?","with?","branch?","proposesToSupersede?","proposedFor?","revision?","reason?","asQuestion?","supersedes?","extends?","unrelated?"] },
   { name: "storybloq_selftest", description: "Integration smoke test: create/update/delete cycle", params: [] },
   { name: "storybloq_health", description: "Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session message delivery. Works without .story/, read-only", params: ["format?","only?","refresh?"] },
   { name: "storybloq_setup_apply", description: "Payload, resume or resolutions; no .story/. First line [exit N]", params: ["payload?","resume?","setup?","resolutions?"] },

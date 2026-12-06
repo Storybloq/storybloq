@@ -487,6 +487,134 @@ function rulingWithQuestion<R extends RulingCreateInput>(ruling: R, cp: OwnerChe
 }
 
 /**
+ * ISS-1436: every check a resolution makes, and the resolved ticket it would
+ * write, under the caller's held lock; nothing is written. `checkpoint
+ * resolve` and a ruling that answers a checkpoint both go through it.
+ */
+export async function prepareCheckpointResolutionUnlocked(
+  state: ProjectState,
+  root: string,
+  id: string,
+  expected: ExpectedCheckpoint,
+  args: { readonly response?: string; readonly byDefault?: boolean; readonly artifactRef?: string },
+  by: string,
+  rulingId?: string,
+  answering = false,
+): Promise<{ ticket: Ticket; next: Ticket; label: string }> {
+  const byDefault = args.byDefault === true;
+  assertCheckpointsEnabled(state);
+  const ticket = findTicket(state, id);
+  const cp = currentCheckpoint(ticket, expected);
+  const label = displayIdOf(ticket);
+  // ISS-1436: a ruling that answers a checkpoint names its refusal not_pending when the checkpoint is already answered or retired.
+  if (answering && (cp.lifecycle !== "active" || checkpointApproved(ticket))) {
+    throw new CliValidationError("conflict", `not_pending: ${label} is ${cp.lifecycle !== "active" ? "retired" : "already answered at this revision"}; a ruling can answer only a pending checkpoint`);
+  }
+  assertActive(ticket, cp, "resolve");
+  const mode = assertEvidenceModeSupported(ticket, "resolve");
+  if (checkpointApproved(ticket)) throw new CliValidationError("conflict", `${label} is already approved at this revision; reopen or change it first`);
+  if (guidanceStripped(cp)) throw new CliValidationError("conflict", `${label}: ${GUIDANCE_STRIPPED}, then resolve.`);
+  if (checkpointDigest(cp) !== cp.digest) {
+    throw new CliValidationError("conflict", `${label}: the stored digest does not match the checkpoint's content, so what would be approved is ambiguous. Change it to restate the content, then resolve.`);
+  }
+  if (guidanceStampMismatch(ticket)) throw new CliValidationError("conflict", `${label}: ${GUIDANCE_STAMP_MISMATCH}, then resolve.`);
+  // ISS-1436: the default applies only when the checkpoint names one and a due date, and the tool clock has reached it.
+  const now = new Date();
+  if (byDefault) {
+    if (cp.defaultOnSilence === undefined) throw new CliValidationError("invalid_input", `no_default: ${label} has no defaultOnSilence to apply; set one with checkpoint change, or answer it.`);
+    if (cp.dueAt === undefined) throw new CliValidationError("invalid_input", `no_due_date: ${label} has no dueAt, so its default never applies; set one with checkpoint change, or answer it.`);
+    if (now.getTime() < Date.parse(cp.dueAt)) {
+      throw new CliValidationError("invalid_input", `not_due: ${label} is due at ${cp.dueAt}; its default cannot be applied before then (tool clock ${now.toISOString()}).`);
+    }
+  }
+  if (cp.kind === "acceptance" && (args.artifactRef === undefined || args.artifactRef.length === 0)) {
+    throw new CliValidationError("invalid_input", `${label} is an acceptance checkpoint: name the reviewed artifact (artifactRef)`);
+  }
+  // T-538: on immutable evidence, the reviewed artifact is one of the
+  // content-addressed revisions the record names, never free text.
+  if (mode === "immutable" && args.artifactRef !== undefined && args.artifactRef.length > 0) {
+    if (!cp.evidenceRefs.includes(args.artifactRef)) {
+      throw new CliValidationError(
+        "invalid_input",
+        `${label} uses immutable evidence: artifactRef must be one of its evidence revisions (${cp.evidenceRefs.length > 0 ? cp.evidenceRefs.join(", ") : "none yet; add one with checkpoint evidence"}).`,
+      );
+    }
+    // The owner approves bytes, so the file must still be the bytes its name records.
+    await verifyStoredRevision(root, ticket.id, args.artifactRef, label);
+  }
+
+  const generation = nextCounter(cp.generation, "generation");
+  const at = now.toISOString();
+  const resolution: CheckpointResolution = {
+    response: byDefault ? cp.defaultOnSilence! : args.response!,
+    ...(byDefault && { appliedByDefault: true as const }),
+    respondedBy: by,
+    respondedAt: at,
+    ...(args.artifactRef !== undefined && args.artifactRef.length > 0 && { artifactRef: args.artifactRef }),
+    ...(rulingId !== undefined && { rulingId }),
+    revision: cp.revision,
+    digest: cp.digest,
+    generation,
+  };
+  const resolved = { ...cp, generation, resolution };
+  const record = validated({ ...resolved, history: [...cp.history, historyEntry(resolved, "resolved", by, at)] });
+  exemptCompletion("checkpoint-resolve");
+  const fields: Partial<Ticket> = { status: "complete", completedDate: todayISO() };
+  const next = { ...ticket, ...fields, ownerCheckpoint: record } as Ticket;
+  validatePostWriteState(next, state, false);
+  return { ticket, next, label };
+}
+
+/** ISS-1436: a checkpoint a ruling answers, at the state the ruling was written against. */
+export interface CheckpointAnswer {
+  readonly id: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly digest: string;
+  readonly artifactRef?: string;
+}
+
+/**
+ * ISS-1436: the ticket writes that resolve each checkpoint a ruling answers,
+ * prepared under the caller's held lock and refused as a whole before
+ * anything is written. The ruling's text is the response and its id the
+ * rulingId. Two answers naming one checkpoint are refused, whatever their
+ * triples. `citesFor` folds a citation of the same ruling into the same
+ * ticket write, so each file is written once.
+ */
+export async function prepareRulingAnswersUnlocked(
+  state: ProjectState,
+  root: string,
+  answers: readonly CheckpointAnswer[],
+  text: string,
+  rulingId: string,
+  by: string,
+  citesFor: (ticketId: string) => readonly string[] | undefined,
+): Promise<{ readonly ticketIds: ReadonlySet<string>; readonly ops: { op: "write"; target: string; content: string }[] }> {
+  assertCheckpointsEnabled(state);
+  const ticketIds = new Set<string>();
+  for (const a of answers) {
+    const t = findTicket(state, a.id);
+    if (ticketIds.has(t.id)) {
+      throw new CliValidationError("invalid_input", `answers_duplicate: ${displayIdOf(t)} is answered twice by one ruling; name each checkpoint once`);
+    }
+    ticketIds.add(t.id);
+  }
+  const ops: { op: "write"; target: string; content: string }[] = [];
+  for (const a of answers) {
+    const expected = { generation: a.generation, revision: a.revision, digest: a.digest };
+    const { next } = await prepareCheckpointResolutionUnlocked(
+      state, root, a.id, expected, { response: text, ...(a.artifactRef !== undefined ? { artifactRef: a.artifactRef } : {}) }, by, rulingId, true,
+    );
+    const cites = citesFor(next.id);
+    const written = cites !== undefined ? ({ ...next, citesRulings: [...cites] } as Ticket) : next;
+    const op = await prepareTicketWrite(written, root, { authority: LIFECYCLE_AUTHORITY });
+    ops.push({ op: "write", ...op });
+  }
+  return { ticketIds, ops };
+}
+
+/**
  * Approves the checkpoint at its current revision. A decision needs a
  * response; an acceptance also needs the reviewed artifact. The ticket
  * completes, and a `resolved` event records the content and the answer.
@@ -505,73 +633,23 @@ export async function resolveCheckpoint(root: string, id: string, expected: Expe
   let out: { ticket: Ticket; rulingId?: string } | undefined;
   await withProjectLock(root, { strict: true }, async ({ state }) => {
     assertCheckpointsEnabled(state);
-    const ticket = findTicket(state, id);
-    const cp = currentCheckpoint(ticket, expected);
-    const label = displayIdOf(ticket);
-    assertActive(ticket, cp, "resolve");
-    const mode = assertEvidenceModeSupported(ticket, "resolve");
-    if (checkpointApproved(ticket)) throw new CliValidationError("conflict", `${label} is already approved at this revision; reopen or change it first`);
-    if (guidanceStripped(cp)) throw new CliValidationError("conflict", `${label}: ${GUIDANCE_STRIPPED}, then resolve.`);
-    if (checkpointDigest(cp) !== cp.digest) {
-      throw new CliValidationError("conflict", `${label}: the stored digest does not match the checkpoint's content, so what would be approved is ambiguous. Change it to restate the content, then resolve.`);
-    }
-    if (guidanceStampMismatch(ticket)) throw new CliValidationError("conflict", `${label}: ${GUIDANCE_STAMP_MISMATCH}, then resolve.`);
-    // ISS-1436: the default applies only when the checkpoint names one and a due date, and the tool clock has reached it.
-    const now = new Date();
-    if (byDefault) {
-      if (cp.defaultOnSilence === undefined) throw new CliValidationError("invalid_input", `no_default: ${label} has no defaultOnSilence to apply; set one with checkpoint change, or answer it.`);
-      if (cp.dueAt === undefined) throw new CliValidationError("invalid_input", `no_due_date: ${label} has no dueAt, so its default never applies; set one with checkpoint change, or answer it.`);
-      if (now.getTime() < Date.parse(cp.dueAt)) {
-        throw new CliValidationError("invalid_input", `not_due: ${label} is due at ${cp.dueAt}; its default cannot be applied before then (tool clock ${now.toISOString()}).`);
-      }
-    }
-    if (cp.kind === "acceptance" && (args.artifactRef === undefined || args.artifactRef.length === 0)) {
-      throw new CliValidationError("invalid_input", `${label} is an acceptance checkpoint: name the reviewed artifact (artifactRef)`);
-    }
-    // T-538: on immutable evidence, the reviewed artifact is one of the
-    // content-addressed revisions the record names, never free text.
-    if (mode === "immutable" && args.artifactRef !== undefined && args.artifactRef.length > 0) {
-      if (!cp.evidenceRefs.includes(args.artifactRef)) {
-        throw new CliValidationError(
-          "invalid_input",
-          `${label} uses immutable evidence: artifactRef must be one of its evidence revisions (${cp.evidenceRefs.length > 0 ? cp.evidenceRefs.join(", ") : "none yet; add one with checkpoint evidence"}).`,
-        );
-      }
-      // The owner approves bytes, so the file must still be the bytes its name records.
-      await verifyStoredRevision(root, ticket.id, args.artifactRef, label);
-    }
-
-    const generation = nextCounter(cp.generation, "generation");
-    // T-567: read from the checkpoint this lock just loaded and checked at the
-    // reviewed revision, so the question is the one the owner answered.
-    const ruling = args.ruling ? rulingWithQuestion(args.ruling, cp) : undefined;
-    const prepared = ruling && recordedBy ? await prepareRulingUnlocked(ruling, recordedBy, state.config, root, [ticket]) : undefined;
-    const at = now.toISOString();
-    const resolution: CheckpointResolution = {
-      response: byDefault ? cp.defaultOnSilence! : args.response!,
-      ...(byDefault && { appliedByDefault: true as const }),
-      respondedBy: by,
-      respondedAt: at,
-      ...(args.artifactRef !== undefined && args.artifactRef.length > 0 && { artifactRef: args.artifactRef }),
-      ...(prepared && { rulingId: prepared.ruling.id }),
-      revision: cp.revision,
-      digest: cp.digest,
-      generation,
-    };
-    const resolved = { ...cp, generation, resolution };
-    const record = validated({ ...resolved, history: [...cp.history, historyEntry(resolved, "resolved", by, at)] });
-    exemptCompletion("checkpoint-resolve");
-    const fields: Partial<Ticket> = { status: "complete", completedDate: todayISO() };
+    // T-567: the question of the checkpoint at the reviewed state is the ruling's
+    // context; the triple is checked here and again by the resolution's own checks.
+    const reviewed = findTicket(state, id);
+    const ruling = args.ruling ? rulingWithQuestion(args.ruling, currentCheckpoint(reviewed, expected)) : undefined;
+    const prepared = ruling && recordedBy ? await prepareRulingUnlocked(ruling, recordedBy, state.config, root, [reviewed]) : undefined;
+    const { ticket, next, label } = await prepareCheckpointResolutionUnlocked(state, root, id, expected, args, by, prepared?.ruling.id);
 
     if (!prepared) {
-      out = { ticket: await writeCheckpoint(ticket, record, fields, state, root) };
+      // ISS-1436: the same checks and record as before, written by the lifecycle authority.
+      await writeTicketUnlocked(next, root, { authority: LIFECYCLE_AUTHORITY });
+      out = { ticket: next };
       return;
     }
+
     // ONE transaction under the one lock: the ruling first, the checkpoint
     // last, so an approval never names a ruling that is not on disk. The
     // journal is the only recovery authority (project-loader.ts).
-    const next = { ...ticket, ...fields, ownerCheckpoint: record } as Ticket;
-    validatePostWriteState(next, state, false);
     const ticketOp = await prepareTicketWrite(next, root, { authority: LIFECYCLE_AUTHORITY });
     try {
       await runTransactionUnlocked(root, [prepared.op, { op: "write", ...ticketOp }]);

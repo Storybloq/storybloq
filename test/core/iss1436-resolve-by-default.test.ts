@@ -258,6 +258,9 @@ describe("G2: the default within the existing lifecycle", () => {
     expect(settled._conflicts ?? []).toEqual([]);
     const cp = checkpointOf(settled);
     expect(cp.resolution).toBeUndefined();
+    // K1: the settled generation passes both sides', so neither side's triple can act on it again.
+    const gens = [checkpointOf(JSON.parse(ours)).generation, checkpointOf(JSON.parse(theirs)).generation];
+    expect(cp.generation).toBeGreaterThan(Math.max(...gens));
     expect(checkpointState(await loaded(dir, t.id))).toBe("pending");
     const last = cp.history.at(-1) as unknown as Record<string, unknown>;
     expect(last.event).toBe("conflict-resolved");

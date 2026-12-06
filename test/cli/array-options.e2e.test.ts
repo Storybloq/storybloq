@@ -1456,6 +1456,31 @@ const MATRIX: Coverage[] = [
     },
   },
   {
+    // ISS-1436: literal; a comma is never a separator, so the whole value reaches the parser and is refused as one entry.
+    key: "ruling create --cites-answer",
+    check: (dir) => {
+      seedTickets(dir, 1);
+      const value = `T-001:1:1:${"a".repeat(64)},T-001:1:1:${"b".repeat(64)}`;
+      const res = run(dir, "ruling", "create",
+        "--text", "verbatim text", "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--client-task-id", "e2e-test-session", "--cites-answer", value, "--format", "json");
+      expect(res.code, res.out).not.toBe(0);
+      expect(res.out).toContain(`--cites-answer \\"${value}\\"`);
+    },
+  },
+  {
+    key: "ruling propose --cites-answer",
+    check: (dir) => {
+      seedTickets(dir, 1);
+      const value = `T-001:1:1:${"a".repeat(64)},T-001:1:1:${"b".repeat(64)}`;
+      const res = run(dir, "ruling", "propose",
+        "--text", "verbatim text", "--attribution", "owner-direct", "--date", "2026-08-28",
+        "--client-task-id", "e2e-test-session", "--cites-answer", value, "--format", "json");
+      expect(res.code, res.out).not.toBe(0);
+      expect(res.out).toContain(`--cites-answer \\"${value}\\"`);
+    },
+  },
+  {
     key: "ruling propose --for",
     check: (dir) => {
       seedTickets(dir, 1);

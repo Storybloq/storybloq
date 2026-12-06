@@ -5,7 +5,8 @@
  * board but not committed holds; committed into the range, the close
  * publishes C with the dependent complete, its checkpoint evidence and the
  * landing entry, and the local board is not written. A default refused as
- * not_due leaves the close holding.
+ * not_due leaves the close holding. I4 (commit 3): the same shape for a
+ * ruling that answers the checkpoint through a typed checkpoint-answer cite.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -15,6 +16,7 @@ import { handleTicketUpdate } from "../../src/cli/commands/ticket.js";
 import { handleCheckpointEnable } from "../../src/cli/commands/checkpoint.js";
 import { createCheckpoint, resolveCheckpoint, type CheckpointContentInput } from "../../src/core/checkpoint-lifecycle.js";
 import { parseOwnerCheckpoint } from "../../src/core/owner-checkpoint.js";
+import { handleRulingCreate } from "../../src/cli/commands/ruling.js";
 import { commit, fixture, g, pushes, remoteTip, runLand, storySnapshot, type Fx } from "./land-fixtures.js";
 
 let restoreGit: () => void;
@@ -88,6 +90,37 @@ describe("close after a default (I2, I5)", () => {
     expect(run.result.held?.reason).toContain(cp);
     expect(pushes(run.calls)).toHaveLength(0);
     expect(remoteTip(fx)).toBe(fx.T);
+    expect(storySnapshot(fx)).toEqual(before);
+  }, 60_000);
+});
+
+describe("close after an answering ruling (I4)", () => {
+  it("I4: an uncommitted typed-cite answer holds the close naming the checkpoint; committed into the range, C completes the dependent", async () => {
+    const { fx, cp, expected } = await blocked({ kind: "decision", question: "Ship it?", evidenceRefs: [] });
+    const c1 = commit(fx, { "c1.txt": "1\n" }, "c1");
+    await handleRulingCreate(
+      { text: "Ship it", attribution: "owner-direct", date: "2026-12-06", scopeTags: [], clientTaskId: "pen-i4", actor: EMAIL, citesAnswers: [{ id: cp, ...expected }] },
+      "json",
+      fx.board,
+    );
+    const live = storySnapshot(fx);
+    const held = await runLand(fx, { sha: `${fx.T}..${c1}`, item: fx.ticket.display, close: {} });
+    expect(held.result.status).toBe("held");
+    expect(held.result.held?.reason).toContain(cp);
+    expect(pushes(held.calls)).toHaveLength(0);
+    expect(storySnapshot(fx)).toEqual(live);
+
+    const c2 = commitAll(fx, "checkpoint answered by a ruling");
+    const before = storySnapshot(fx);
+    const run = await runLand(fx, { sha: `${fx.T}..${c2}`, item: fx.ticket.display, close: {} });
+    expect(run.result.held?.reason ?? "landed").toBe("landed");
+    expect(run.result.status).toBe("landed");
+    expect(pushes(run.calls)).toHaveLength(1);
+    const closing = run.result.closingCommit!;
+    expect(remoteTip(fx)).toBe(closing);
+    const inC = JSON.parse(g(fx.repo, "show", `${closing}:${rel(fx, fx.ticket.path)}`)) as Record<string, unknown>;
+    expect(inC.status).toBe("complete");
+    expect(JSON.stringify(inC.checkpointEvidence)).toContain(cp);
     expect(storySnapshot(fx)).toEqual(before);
   }, 60_000);
 });

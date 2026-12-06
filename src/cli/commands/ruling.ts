@@ -6,6 +6,7 @@ import {
   runTransactionUnlocked,
   prepareTicketWrite,
   prepareIssueWrite,
+  resolveActor,
   TransactionCommittedUnconfirmedError,
   TransactionRecoveryPendingError,
 } from "../../core/project-loader.js";
@@ -17,6 +18,7 @@ import {
 } from "../../core/ruling-loader.js";
 import { isIssueShapedRef, isTicketShapedRef } from "../../core/review-coverage.js";
 import { formatRulingCurrentMd, rulingCurrent } from "../../core/ruling-current.js";
+import { prepareRulingAnswersUnlocked, type CheckpointAnswer } from "../../core/checkpoint-lifecycle.js";
 import type { ProjectState } from "../../core/project-state.js";
 import {
   buildCitationResolutionContext,
@@ -535,16 +537,52 @@ export async function prepareRulingUnlocked(
   return { ruling, op: { op: "write", target: prepared.target, content: prepared.content } };
 }
 
+/**
+ * ISS-1436: `--cites-answer <id>:<generation>:<revision>:<digest>[:<artifactRef>]`.
+ * The artifact is everything after the fourth colon, so a path may contain one.
+ */
+export function parseCitesAnswer(value: string): CheckpointAnswer {
+  const parts = value.split(":");
+  const [id, g, r, digest] = parts;
+  const artifactRef = parts.length > 4 ? parts.slice(4).join(":") : undefined;
+  const count = (v: string | undefined) => (v !== undefined && /^[1-9][0-9]{0,8}$/.test(v) ? Number(v) : NaN);
+  if (!id || Number.isNaN(count(g)) || Number.isNaN(count(r)) || !digest || !/^[0-9a-f]{64}$/.test(digest) || artifactRef === "") {
+    throw new CliValidationError("invalid_input", `--cites-answer "${value}": expected <id>:<generation>:<revision>:<digest>[:<artifactRef>] with positive counters and a 64-hex digest`);
+  }
+  return { id, generation: count(g), revision: count(r), digest, ...(artifactRef !== undefined ? { artifactRef } : {}) };
+}
+
+/** ISS-1436: `--answers <id>` needs all three of its state flags; any of them alone is refused. */
+export function answersFromFlags(f: { answers?: string; generation?: number; revision?: number; digest?: string; artifact?: string }): CheckpointAnswer | undefined {
+  const given = [f.generation, f.revision, f.digest, f.artifact].some((v) => v !== undefined);
+  if (f.answers === undefined) {
+    if (given) throw new CliValidationError("invalid_input", "--answers-generation, --answers-revision, --answers-digest and --answers-artifact go with --answers <checkpoint id>");
+    return undefined;
+  }
+  if (f.generation === undefined || f.revision === undefined || f.digest === undefined) {
+    throw new CliValidationError("invalid_input", "--answers needs --answers-generation, --answers-revision and --answers-digest (the state shown by checkpoint list)");
+  }
+  return { id: f.answers, generation: f.generation, revision: f.revision, digest: f.digest, ...(f.artifact !== undefined ? { artifactRef: f.artifact } : {}) };
+}
+
 export async function handleRulingCreate(
   args: RulingCreateInput & {
     cites?: string[];
     clientTaskId?: string;
+    /** ISS-1436: the checkpoint this ruling answers, resolved in the same transaction. */
+    answers?: CheckpointAnswer;
+    /** ISS-1436: typed checkpoint-answer citations: each answers its checkpoint and also cites it. */
+    citesAnswers?: readonly CheckpointAnswer[];
+    actor?: string;
   },
   format: OutputFormat,
   root: string,
 ): Promise<CommandResult> {
   const recordedBy = rulingCreatePreflight(args.attribution, args.clientTaskId);
-  const cites = args.cites ?? [];
+  const answerList: CheckpointAnswer[] = [...(args.answers ? [args.answers] : []), ...(args.citesAnswers ?? [])];
+  // A typed answer citation is also an ordinary citation of its checkpoint.
+  const cites = [...(args.cites ?? []), ...(args.citesAnswers ?? []).map((a) => a.id)];
+  const by = answerList.length > 0 ? await resolveActor(root, args.actor) : "";
 
   let created: Ruling | undefined;
   // ONE LOCK. This handler already holds `.story/.lock`, which is NOT
@@ -561,11 +599,14 @@ export async function handleRulingCreate(
       return targets.map((t) => t.item);
     });
 
-    if (cites.length === 0) {
+    if (cites.length === 0 && answerList.length === 0) {
       await writeRulingUnlocked(ruling, root, { createOnly: true });
       created = ruling;
       return;
     }
+
+    // ISS-1436: the citation a checkpoint ticket gains is folded into its resolution write.
+    const answeredCites = new Map<string, string[]>();
 
     // SET-UNION, never replacement. `resolveCitesRulingsInput`'s
     // full-replacement convention is right for an explicit `--cites-ruling`
@@ -576,6 +617,7 @@ export async function handleRulingCreate(
       const existing = target.item.citesRulings ?? [];
       if (existing.includes(ruling.id)) continue;
       const next = [...existing, ruling.id];
+      if (target.kind === "ticket" && answerList.length > 0) answeredCites.set(target.item.id, next);
       // T-481: a citesRulings rewrite is a reference, not an edit; it never stamps.
       const prepared =
         target.kind === "issue"
@@ -583,6 +625,12 @@ export async function handleRulingCreate(
           : await prepareTicketWrite({ ...target.item, citesRulings: next }, root, { touch: false });
       itemOps.push({ op: "write", target: prepared.target, content: prepared.content });
     }
+
+    const answered = answerList.length > 0
+      ? await prepareRulingAnswersUnlocked(loadResult.state, root, answerList, args.text, ruling.id, by, (id) => answeredCites.get(id))
+      : { ticketIds: new Set<string>(), ops: [] as { op: "write"; target: string; content: string }[] };
+    const answeredPaths = new Set(answered.ops.map((o) => o.target));
+    const citeOps = itemOps.filter((o) => !answeredPaths.has(o.target));
 
     // Carries every invariant the transaction does not: schema parse, id check,
     // the serialized-byte cap the READER also applies, the `.story/rulings`
@@ -610,9 +658,12 @@ export async function handleRulingCreate(
     // cites, which is silent and is precisely the failure this ticket exists to
     // prevent. Fail loud, not dark.
     try {
+      // ISS-1436: a checkpoint this ruling answers is written LAST, after the
+      // ruling, so an approval never names a ruling that is not on disk.
       await runTransactionUnlocked(root, [
-        ...itemOps,
+        ...citeOps,
         { op: "write", target: rulingPrepared.target, content: rulingPrepared.content },
+        ...answered.ops,
       ]);
     } catch (err) {
       // The plan's recovery-pending outcome, reported by NAME rather than
@@ -858,6 +909,8 @@ export async function handleRulingPropose(
     scopeTags: string[];
     proposesToSupersede?: string;
     proposedFor?: string[];
+    /** ISS-1436: checkpoints this proposal answers when accepted; each is also proposed for. */
+    citesAnswers?: readonly CheckpointAnswer[];
     clientTaskId?: string;
     extends?: string[];
     unrelated?: boolean;
@@ -952,6 +1005,7 @@ export async function handleRulingAccept(
     date: string;
     branch?: boolean;
     clientTaskId?: string;
+    actor?: string;
   },
   format: OutputFormat,
   root: string,
@@ -1067,11 +1121,23 @@ export async function handleRulingAccept(
           : await prepareTicketWrite({ ...target.item, citesRulings: next }, root, { touch: false });
       itemOps.push({ op: "write", target: prepared.target, content: prepared.content });
     }
+    // ISS-1436: a proposal's answers resolve now, each re-checked against
+    // today's state; a stale one refuses the accept and nothing is written.
+    const answersAt = existing.proposedAnswers ?? [];
+    const answered = answersAt.length > 0
+      ? await prepareRulingAnswersUnlocked(state, root, answersAt, existing.text, accepted.id, await resolveActor(root, args.actor), (tid) => {
+          const t = state.tickets.find((x) => x.id === tid);
+          const cur = t?.citesRulings ?? [];
+          return cur.includes(accepted.id) ? undefined : [...cur, accepted.id];
+        })
+      : { ticketIds: new Set<string>(), ops: [] as { op: "write"; target: string; content: string }[] };
+    const answeredPaths = new Set(answered.ops.map((o) => o.target));
     const rulingPrepared = await prepareRulingWrite(accepted, root);
     try {
       await runTransactionUnlocked(root, [
-        ...itemOps,
+        ...itemOps.filter((o) => !answeredPaths.has(o.target)),
         { op: "write", target: rulingPrepared.target, content: rulingPrepared.content },
+        ...answered.ops,
       ]);
     } catch (err) {
       // ISS-1399: the marker may not have reached disk, so recovery can roll

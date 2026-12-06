@@ -1,0 +1,6 @@
+stress board: 1500 issues, 50 with 1,001 locations, 50 addenda each
+one match, operation counts: {"tokenised":1500,"queryTokenCalls":2,"normalizations":51500,"locationComparisons":103000,"addendaParsed":75000,"tokenCalls":18000} matches 5
+match alone (the lock-held increment): p50 719 ms, p90 751 ms, max 1142 ms (n=15)
+load alone (already under the lock today): p50 1881 ms, p90 3246 ms, max 3246 ms (n=7)
+whole create at c4316715 (lock + post-lock advisory match): p50 2534 ms, p90 2778 ms, max 2778 ms (n=7)
+two concurrent creates, wall: 6378 ms

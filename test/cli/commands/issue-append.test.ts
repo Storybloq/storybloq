@@ -184,3 +184,25 @@ describe("ISS-1509: conflicts show --addenda-union outside a project", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe("ISS-1509 B2 commit 1: replay sits between the pre-replay and new-entry checks", () => {
+  it("an identical replay at capacity succeeds with no write, even with over-limit input", async () => {
+    const { dir, file } = await board();
+    const many = Array.from({ length: 21 }, (_, i) => `src/f${i}.ts`);
+    await patch(file, (r) => { r.addenda = fill(49); });
+    await append(dir, "x".repeat(4000), { appendKey: "cap" });
+    const before = await readFile(file, "utf-8");
+    expect(JSON.parse((await append(dir, "x".repeat(4000), { appendKey: "cap" })).output).data.appended).toEqual({ id: "cap", replayed: true });
+    expect(await readFile(file, "utf-8")).toBe(before);
+    await expect(append(dir, "y", { location: many })).rejects.toThrow(/21 locations/);
+  });
+
+  it("a resolved target with over-limit input refuses by status, not by limit, and writes nothing", async () => {
+    const { dir, file } = await board();
+    await handleIssueUpdate("ISS-001", { status: "resolved", resolution: "done" }, "json", dir);
+    await patch(file, (r) => { r.addenda = fill(50); });
+    const before = await readFile(file, "utf-8");
+    await expect(append(dir, "x".repeat(4001), { location: Array.from({ length: 21 }, (_, i) => `src/f${i}.ts`) })).rejects.toThrow(/is resolved/);
+    expect(await readFile(file, "utf-8")).toBe(before);
+  });
+});

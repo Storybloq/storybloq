@@ -1,0 +1,3 @@
+stripped-title >= 0.4: 7 of 95 historical open-candidate matches refused: 293>288 302>301 384>380 387>381 968>955 535>530 810>783
+stripped-title >= 0.45: 5 of 95 historical open-candidate matches refused: 293>288 384>380 387>381 968>955 810>783
+stripped-title >= 0.5: 4 of 95 historical open-candidate matches refused: 293>288 384>380 387>381 968>955

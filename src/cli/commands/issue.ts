@@ -86,7 +86,10 @@ import {
   unsetMetadata,
 } from "./metadata.js";
 import { LANDING_APPEND_AUTHORITY } from "../../core/receipts-guard.js";
-import { ADDENDA_LIMIT, AddendumSchema, readAddenda } from "../../core/addenda.js";
+import { readAddenda } from "../../core/addenda.js";
+import {
+  appendContainerRefusal, appendFindingRefusal, appendLocations, appendNewEntryRefusal, type AppendRefusal,
+} from "../../core/append-eligibility.js";
 import { normalizeLocation } from "../../core/issue-match.js";
 import { createHash } from "node:crypto";
 
@@ -867,8 +870,7 @@ export interface IssueAppendInput {
   readonly createdBy?: string;
 }
 
-export const APPEND_FINDING_CHARS = 4000;
-export const APPEND_LOCATIONS = 20;
+export { APPEND_FINDING_CHARS, APPEND_LOCATIONS } from "../../core/append-eligibility.js";
 
 /**
  * ISS-1509: append a dated finding to an existing issue. Order inside the
@@ -879,8 +881,9 @@ export const APPEND_LOCATIONS = 20;
  */
 export async function handleIssueAppend(id: string, input: IssueAppendInput, format: string, root: string): Promise<CommandResult> {
   const finding = input.finding;
-  if (finding.trim().length === 0) throw new CliValidationError("invalid_input", "The finding is empty.");
-  const locations = [...new Set((input.location ?? []).map(normalizeLocation).filter((l) => l.length > 0))].sort();
+  const refuse = (r: AppendRefusal | null) => { if (r) throw new CliValidationError(r.code, r.message); };
+  refuse(appendFindingRefusal(finding));
+  const locations = appendLocations(input.location);
   let result: { issue: Issue; key: string; replayed: boolean } | undefined;
   await withProjectLock(root, { strict: true }, async ({ state }) => {
     let resolvedId: string;
@@ -894,9 +897,7 @@ export async function handleIssueAppend(id: string, input: IssueAppendInput, for
     const shown = displayIdOf(existing);
     // A record with unresolved conflicts never reaches here: the strict lock refuses the board.
     const view = readAddenda(existing);
-    if (view.container === "malformed") {
-      throw new CliValidationError("invalid_input", `Issue ${shown}: addenda is not an array; repair it with "storybloq issue meta unset ${shown} addenda" first`);
-    }
+    refuse(appendContainerRefusal(view, shown));
     const fingerprint = createHash("sha256").update(JSON.stringify([existing.id, finding, locations, input.createdBy ?? null])).digest("hex");
     const key = input.appendKey ?? fingerprint.slice(0, 16);
     const prior = view.entries.find((e) => e.id === key);
@@ -907,27 +908,12 @@ export async function handleIssueAppend(id: string, input: IssueAppendInput, for
       result = { issue: existing, key, replayed: true };
       return;
     }
-    if (existing.status === "resolved") {
-      throw new CliValidationError("conflict",
-        `Issue ${shown} is resolved; nothing written. Reopen it ("storybloq issue update ${shown} --status open") or file a new issue ("storybloq issue create --title <title> --severity <severity> --impact <finding>"; append has no title or severity).`);
-    }
-    if (finding.length > APPEND_FINDING_CHARS) throw new CliValidationError("invalid_input", `The finding is ${finding.length} characters; the limit is ${APPEND_FINDING_CHARS}.`);
-    if (locations.length > APPEND_LOCATIONS) throw new CliValidationError("invalid_input", `${locations.length} locations; the limit is ${APPEND_LOCATIONS}.`);
-    if (view.total >= ADDENDA_LIMIT) {
-      throw new CliValidationError("invalid_input", `Issue ${shown} holds ${view.total} addenda, the limit is ${ADDENDA_LIMIT}; file a new issue instead.`);
-    }
     const entry = {
       id: key, fingerprint, date: todayISO(), text: finding,
       ...(locations.length > 0 ? { location: locations } : {}),
       ...(input.createdBy !== undefined ? { createdBy: input.createdBy } : {}),
     };
-    // The entry must be one readers accept, or it would vanish from get and
-    // matching and its retry would append again instead of replaying.
-    const checked = AddendumSchema.safeParse(entry);
-    if (!checked.success) {
-      const member = checked.error.issues[0]?.path.join(".") || "entry";
-      throw new CliValidationError("invalid_input", `The append makes an invalid entry (${member}); keys are 1 to 128 of A-Z a-z 0-9 . _ : -. Nothing written.`);
-    }
+    refuse(appendNewEntryRefusal(existing, view, shown, finding, locations, entry));
     const held = new Set(existing.location.map(normalizeLocation));
     const added = locations.filter((l) => !held.has(l));
     const stored = (existing as { addenda?: unknown }).addenda;

@@ -1,0 +1,43 @@
+-- advise: 5 creates + 1 unrelated update, simultaneous. written 4
+    {"role":"advise","n":"0","wait":3657,"held":0,"total":3658,"out":"ok","refused":0}
+    {"role":"advise","n":"1","wait":null,"held":null,"total":5130,"out":"Timed out acquiring project lock at <tmp>","refused":0}
+    {"role":"advise","n":"2","wait":5183,"held":1,"total":5184,"out":"ok","refused":0}
+    {"role":"advise","n":"3","wait":4679,"held":1,"total":4680,"out":"ok","refused":0}
+    {"role":"advise","n":"4","wait":4146,"held":0,"total":4147,"out":"ok","refused":0}
+    {"role":"update","n":"99","wait":null,"held":null,"total":5079,"out":"Timed out acquiring project lock at <tmp>","refused":0}
+-- refuse: 3 creates + 1 unrelated update, simultaneous. written 0
+    {"role":"refuse","n":"0","wait":496,"held":8,"total":505,"out":"ok","refused":1}
+    {"role":"refuse","n":"1","wait":1532,"held":8,"total":1540,"out":"ok","refused":1}
+    {"role":"refuse","n":"2","wait":1003,"held":7,"total":1010,"out":"ok","refused":1}
+    {"role":"update","n":"99","wait":null,"held":null,"total":2277,"out":"ok","refused":0}
+-- refuse: 5 creates + 1 unrelated update, simultaneous. written 0
+    {"role":"refuse","n":"0","wait":2053,"held":8,"total":2061,"out":"ok","refused":1}
+    {"role":"refuse","n":"1","wait":1546,"held":7,"total":1554,"out":"ok","refused":1}
+    {"role":"refuse","n":"2","wait":3364,"held":6,"total":3371,"out":"ok","refused":1}
+    {"role":"refuse","n":"3","wait":1007,"held":8,"total":1016,"out":"ok","refused":1}
+    {"role":"refuse","n":"4","wait":491,"held":8,"total":499,"out":"ok","refused":1}
+    {"role":"update","n":"99","wait":null,"held":null,"total":2797,"out":"ok","refused":0}
+
+== board titles ALL AGREE (worst case): precheck p50 634.9 ms, p90 661.1 ms; title tokenise 1500, fully scored 1500, refusal hits 5
+-- advise: 5 creates + 1 unrelated update, simultaneous. written 5
+    {"role":"advise","n":"0","wait":2314,"held":1,"total":2315,"out":"ok","refused":0}
+    {"role":"advise","n":"1","wait":3360,"held":0,"total":3361,"out":"ok","refused":0}
+    {"role":"advise","n":"2","wait":504,"held":1,"total":505,"out":"ok","refused":0}
+    {"role":"advise","n":"3","wait":1791,"held":0,"total":1792,"out":"ok","refused":0}
+    {"role":"advise","n":"4","wait":2846,"held":1,"total":2847,"out":"ok","refused":0}
+    {"role":"update","n":"99","wait":null,"held":null,"total":1240,"out":"ok","refused":0}
+-- refuse: 3 creates + 1 unrelated update, simultaneous. written 0
+    {"role":"refuse","n":"0","wait":530,"held":616,"total":1147,"out":"ok","refused":5}
+    {"role":"refuse","n":"1","wait":1679,"held":620,"total":2300,"out":"ok","refused":5}
+    {"role":"refuse","n":"2","wait":2817,"held":635,"total":3453,"out":"ok","refused":5}
+    {"role":"update","n":"99","wait":null,"held":null,"total":4197,"out":"ok","refused":0}
+-- refuse: 5 creates + 1 unrelated update, simultaneous. written 0
+    {"role":"refuse","n":"0","wait":555,"held":623,"total":1179,"out":"ok","refused":5}
+    {"role":"refuse","n":"1","wait":2622,"held":639,"total":3262,"out":"ok","refused":5}
+    {"role":"refuse","n":"2","wait":5185,"held":649,"total":5835,"out":"ok","refused":5}
+    {"role":"refuse","n":"3","wait":3851,"held":667,"total":4519,"out":"ok","refused":5}
+    {"role":"refuse","n":"4","wait":null,"held":null,"total":5024,"out":"Timed out acquiring project lock at <tmp>","refused":0}
+    {"role":"update","n":"99","wait":null,"held":null,"total":1995,"out":"ok","refused":0}
+query = ISS-5 title: p50 4.0 ms p90 4.8 ms; title tokenise 1500, fully scored 1, hits 1
+query unrelated title: p50 2.5 ms p90 3.2 ms; title tokenise 1500, fully scored 0, hits 0
+load p50 870 ms max 5227 ms

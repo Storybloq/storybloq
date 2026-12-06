@@ -1,0 +1,10 @@
+import { mkdtemp, rm } from "node:fs/promises"; import { tmpdir } from "node:os"; import { join } from "node:path";
+import { makeAdversarialBoard, loadProject, precheckCapped, matchIssues, text } from "./stress-lib.mts";
+const dir = await mkdtemp(join(tmpdir(), "b2cap-")); await makeAdversarialBoard(dir); const { state } = await loadProject(dir);
+const q = { title: "[pre-existing] Ledger cache drops records after partial write", finding: Array.from({ length: 300 }, (_, k) => `qq${k}`).join(" "), locations: ["src/a.ts:9"], components: ["core"] };
+const c = { titleTok: 0, scored: 0 }; const r = precheckCapped(state.issues as any[], q, "2026-12-06", c);
+const adv = matchIssues(state.activeIssues, q, "2026-12-06");
+console.log(`adversarial board: refusal set ${r.length} (create proceeds: ${r.length === 0}); title tokenise ${c.titleTok}; full scorings ${c.scored}; the unchanged advisory reports ${adv.length}, first ${adv[0]?.displayId} score ${adv[0]?.score}`);
+const xs: number[] = []; for (let i = 0; i < 15; i++) { const t = performance.now(); precheckCapped(state.issues as any[], q); xs.push(performance.now() - t); } xs.sort((a, b) => a - b);
+console.log(`capped pre-check, expensive candidates first: p50 ${xs[7]!.toFixed(1)} ms, p90 ${xs[13]!.toFixed(1)} ms, max ${xs[14]!.toFixed(1)} ms (n=15)`);
+console.log("BOARD", dir);

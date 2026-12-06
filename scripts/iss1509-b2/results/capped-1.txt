@@ -1,0 +1,2 @@
+adversarial board: refusal set 0 (create proceeds: true); title tokenise 1500; full scorings 25; the unchanged advisory reports 5, first ISS-705 score 9.06
+capped pre-check, expensive candidates first: p50 145.5 ms, p90 156.1 ms, max 160.2 ms (n=15)

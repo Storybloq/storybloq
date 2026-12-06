@@ -90,4 +90,17 @@ describe("ruling lifecycle registrations (T-522 commit 2b)", () => {
     expect(s4.code, s4.out).toBe(0);
     expect((rulings(dir).find((r) => r.id === JSON.parse(s4.out).data.id) as { narrative?: unknown }).narrative).toEqual({ context: "ctx4" });
   });
+  it("T-567: supersede with --unrelated reaches the relation gate and is refused, writing nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ruling-e2e-"));
+    expect(run(dir, "init", "--name", "e2e").code).toBe(0);
+    const r1 = run(dir, "ruling", "create", "--text", txt("U1"), ...WHO, ...ID, "--format", "json");
+    expect(r1.code, r1.out).toBe(0);
+    const r1Id = JSON.parse(r1.out).data.id as string;
+    const before = readFileSync(join(dir, ".story", "rulings", `${r1Id}.json`), "utf-8");
+    const s = run(dir, "ruling", "supersede", r1Id, "--text", txt("U2"), ...WHO, ...ID, "--unrelated", "--format", "json");
+    expect(s.code).not.toBe(0);
+    expect(s.out).toContain("ruling_relation_ambiguous");
+    expect(rulings(dir).map((r) => r.id)).toEqual([r1Id]);
+    expect(readFileSync(join(dir, ".story", "rulings", `${r1Id}.json`), "utf-8")).toBe(before);
+  });
 });

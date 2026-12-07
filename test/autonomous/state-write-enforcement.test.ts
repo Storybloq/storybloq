@@ -134,6 +134,7 @@ function scan(): ScanResult {
       reviewedSites: REVIEWED_SITES,
     },
     lockContext: { file: "src/autonomous/stages/types.ts", className: "StageContext", stageInterface: "WorkflowStage" },
+    checkRefIndex: true,
   });
   return cached;
 }
@@ -141,6 +142,16 @@ function scan(): ScanResult {
 const fnOf = (key: string) => key.split("#").slice(0, 2).join("#");
 
 describe("ISS-958 state-write enforcement over src", () => {
+  it("the refsTo index is exact for every binding the scan resolved, and bounds the checker lookups by the references", () => {
+    const { refIndex } = scan();
+    expect(refIndex.bindings).toBeGreaterThan(0);
+    // Every binding the real scan asked about, against an independent symbol-first grouping of every reference.
+    expect(refIndex.mismatches).toEqual([]);
+    // Each reference is looked up at most once per same-name binding in its file; before the index, every
+    // binding's first lookup asked about every identifier in its file.
+    expect(refIndex.lookups).toBeLessThanOrEqual(refIndex.refs);
+  }, 120_000);
+
   it("every reachable catch, handler, value escape and unresolved call is registered, and no key is stale", () => {
     expect(scan().errors).toEqual([]);
     expect(scan().writers.length).toBeGreaterThan(1);

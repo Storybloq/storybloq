@@ -113,10 +113,22 @@ export interface ScanOptions {
   readonly lockContext?: { readonly file: string; readonly className: string; readonly stageInterface: string };
   /** R5-1: the most types one reachability query may visit before it answers as reaching (default 5000). */
   readonly reachBudget?: number;
+  /**
+   * Check the refsTo index exhaustively: for every binding the scan asked about, compare the indexed result with
+   * an independent symbol-first grouping of every reference (one pass over `refs`). Off by default; the
+   * enforcement test turns it on.
+   */
+  readonly checkRefIndex?: boolean;
 }
 
 export interface ScanResult {
   readonly errors: string[];
+  /**
+   * The refsTo index (suite reliability): `refs` identifiers, bindings resolved, checker symbol lookups refsTo made
+   * (bounded by `refs` per name-text group, where before every binding scanned its whole file), and, with
+   * checkRefIndex, every binding whose indexed references differ from the symbol-first grouping.
+   */
+  readonly refIndex: { readonly refs: number; readonly bindings: number; readonly lookups: number; readonly mismatches: string[] | null };
   /** Generic-result findings a `reviewedSites` entry covers, by key. */
   readonly reviewedSites: string[];
   /** Every key the scan required, with what it found there. */
@@ -1470,11 +1482,50 @@ export function scanStateWrites(program: ts.Program, opts: ScanOptions): ScanRes
     }
   }
   const bindingRefs = new Map<ts.Node, ts.Identifier[]>();
+  /**
+   * `refs` grouped by (source file, name text), in their original order, built once. A reference to an identifier
+   * binding is spelled with its name in its own file, so only those candidates need the symbol lookup; before this,
+   * every binding's first lookup asked the checker about every identifier in its file (O(bindings x identifiers)).
+   */
+  let refsByFileText: Map<string, ts.Identifier[]> | null = null;
+  let refLookups = 0;
+  /** checkRefIndex: every resolved binding whose indexed references differ from a symbol-first grouping of all refs. */
+  function refIndexMismatches(): string[] {
+    const bySymbol = new Map<ts.Symbol | undefined, ts.Identifier[]>();
+    for (const id of refs) {
+      const sym = checker.getSymbolAtLocation(id);
+      const list = bySymbol.get(sym);
+      if (list) list.push(id); else bySymbol.set(sym, [id]);
+    }
+    const out: string[] = [];
+    for (const [v, got] of bindingRefs) {
+      const decl = v as ts.VariableDeclaration;
+      const want = (bySymbol.get(checker.getSymbolAtLocation(decl.name)) ?? []).filter((id) => id !== decl.name && id.getSourceFile() === decl.getSourceFile());
+      if (want.length !== got.length || want.some((id, i) => id !== got[i])) {
+        const sf = decl.getSourceFile();
+        out.push(`${sf.fileName}:${sf.getLineAndCharacterOfPosition(decl.getStart()).line + 1} ${decl.name.getText()}: indexed ${got.length}, symbol-first ${want.length}`);
+      }
+    }
+    return out;
+  }
+  const refIndexKey = (sf: ts.SourceFile, text: string): string => `${sf.fileName}\u0000${text}`;
+  function candidatesFor(v: ts.VariableDeclaration): readonly ts.Identifier[] {
+    if (!ts.isIdentifier(v.name)) return refs;
+    if (refsByFileText === null) {
+      refsByFileText = new Map();
+      for (const id of refs) {
+        const k = refIndexKey(id.getSourceFile(), id.text);
+        const list = refsByFileText.get(k);
+        if (list) list.push(id); else refsByFileText.set(k, [id]);
+      }
+    }
+    return refsByFileText.get(refIndexKey(v.getSourceFile(), v.name.text)) ?? [];
+  }
   function refsTo(v: ts.VariableDeclaration): ts.Identifier[] {
     let r = bindingRefs.get(v);
     if (!r) {
       const sym = checker.getSymbolAtLocation(v.name);
-      r = refs.filter((id) => id !== v.name && id.getSourceFile() === v.getSourceFile() && checker.getSymbolAtLocation(id) === sym);
+      r = candidatesFor(v).filter((id) => id !== v.name && id.getSourceFile() === v.getSourceFile() && (refLookups++, checker.getSymbolAtLocation(id) === sym));
       bindingRefs.set(v, r);
     }
     return r;
@@ -3081,6 +3132,7 @@ export function scanStateWrites(program: ts.Program, opts: ScanOptions): ScanRes
     holderHints: [...new Set(holderHints)].sort(),
     memberProviders,
     reach,
+    refIndex: { refs: refs.length, bindings: bindingRefs.size, lookups: refLookups, mismatches: opts.checkRefIndex === true ? refIndexMismatches() : null },
   };
 }
 

@@ -1010,21 +1010,27 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "feedback list",
-    description: "List community feedback",
+    description: "List feedback issues",
     usage: "storybloq feedback list [--category <bug|feature|idea>] [--format <json|md>]",
     flags: ["--category", "--format"],
   },
   {
     name: "feedback create",
-    description: "Create new feedback (opens browser)",
+    description: "Open a new issue (browser)",
     usage: "storybloq feedback create --title <value> [--category <bug|feature|idea>] [--body <value>]",
     flags: ["--title", "--category", "--body"],
   },
   {
     name: "feedback vote",
-    description: "Vote on feedback (opens browser)",
+    description: "Vote (browser)",
     usage: "storybloq feedback vote <number>",
     flags: [],
+  },
+  {
+    name: "feedback export",
+    description: "Bundle storybloq-feedback notes locally; sends nothing",
+    usage: "storybloq feedback export [--skip-secrets-scan]",
+    flags: ["--skip-secrets-scan"],
   },
   {
     name: "gate-ack list",

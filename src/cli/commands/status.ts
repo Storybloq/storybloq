@@ -1,4 +1,6 @@
 import { formatStatus, formatFederatedStatus, type StatusArrangements } from "../../core/output-formatter.js";
+import { feedbackNudge } from "../../core/feedback-export.js";
+import type { Note } from "../../models/note.js";
 import { scanSessionSummaries } from "../../core/session-scan.js";
 import { resolveAllNodes } from "../../federation/resolver.js";
 import { scanAllSummaries } from "../../federation/scanner.js";
@@ -314,7 +316,7 @@ export async function handleStatus(
     roster,
   );
   // C-v4.1 commit 4: the git counts line goes before the board section, which stays last (ISS-1107 reads it as the tail).
-  return { output: await withBoardUncommitted(await withGitCounts(withGlossaryCounts(output, ctx.format, opts.compact === true, ctx.root), ctx.format, opts.compact === true, ctx), ctx.format, opts.compact === true, ctx.root) };
+  return { output: await withBoardUncommitted(await withGitCounts(withGlossaryCounts(withFeedbackNudge(output, ctx), ctx.format, opts.compact === true, ctx.root), ctx.format, opts.compact === true, ctx), ctx.format, opts.compact === true, ctx.root) };
 }
 
 /**
@@ -343,6 +345,13 @@ export async function withGitCounts(output: string, format: string, compact: boo
  * scoped to the orchestrator root, since this is a fact about that checkout.
  * Never throws.
  */
+/** T-569: one Markdown line when storybloq-feedback notes have not been exported; JSON unchanged. Never throws. */
+function withFeedbackNudge(output: string, ctx: { format: string; root: string; state: { notes: readonly Note[] } }): string {
+  if (ctx.format === "json") return output;
+  const line = feedbackNudge(ctx.root, ctx.state.notes);
+  return line ? `${output}\n\n${line}` : output;
+}
+
 export async function withBoardUncommitted(output: string, format: string, compact: boolean, root: string): Promise<string> {
   if (compact) return output;
   try {

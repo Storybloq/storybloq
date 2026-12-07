@@ -7313,6 +7313,30 @@ export function registerFeedbackCommand(yargs: Argv): Argv {
           },
         )
         .command(
+          "export",
+          "Export this board's storybloq-feedback notes to a local bundle (sends nothing)",
+          (sub) =>
+            sub.option("skip-secrets-scan", {
+              type: "boolean",
+              default: false,
+              describe: "Write without the gitleaks scan (stated in the bundle header)",
+            }),
+          async (argv) => {
+            const { handleFeedbackExport } = await import("./commands/feedback.js");
+            const { discoverProjectRoot } = await import("../core/project-root-discovery.js");
+            const { getRunningVersion } = await import("../autonomous/version-check.js");
+            const root = discoverProjectRoot(process.cwd());
+            if (!root) {
+              process.stdout.write("No .story/ project found.\n");
+              process.exitCode = 1;
+              return;
+            }
+            const result = await handleFeedbackExport(root, argv["skip-secrets-scan"] === true, getRunningVersion());
+            process.stdout.write(result.output + "\n");
+            if (result.exitCode) process.exitCode = result.exitCode;
+          },
+        )
+        .command(
           "vote <number>",
           "Vote on feedback (opens browser)",
           (sub) =>

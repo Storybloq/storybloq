@@ -174,9 +174,10 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **earmark reserve <ref>** (--role, --arrangement?, --format?, --node?, --commit?) - Reserve a ticket or issue for a duet role, pending pickup. Conflicts with another earmark; --arrangement is required only if several active ones cover the item
 - **earmark assign <ref>** (--to, --role, --arrangement?, --format?, --node?, --commit?) - Assign a ticket or issue's earmark to a live session matching the arrangement role (direct, or reserved -> assigned). Converting a reservation requires the reserver or the arrangement pen
 - **earmark release <ref>** (--arrangement?, --format?, --node?, --commit?) - Release (clear) a ticket or issue's earmark, as its reserver or the pen of its authorizing arrangement; no-op when absent
-- **feedback list** (--category?, --format?) - List community feedback
-- **feedback create** (--title, --category?, --body?) - Create new feedback (opens browser)
-- **feedback vote <number>** - Vote on feedback (opens browser)
+- **feedback list** (--category?, --format?) - List feedback issues
+- **feedback create** (--title, --category?, --body?) - Open a new issue (browser)
+- **feedback vote <number>** - Vote (browser)
+- **feedback export** (--skip-secrets-scan?) - Bundle storybloq-feedback notes locally; sends nothing
 - **gate-ack list** (--arrangement?, --ticket?, --format?) - List gate-acks
 - **gate-ack get <id>** (--format?) - Get a gate-ack
 - **gate-ack create** (--arrangement, --gate, --ticket, --plan-file?, --from-staged?, --codex-session-id?, --verdict?, --rounds?, --deltas?, --format?, --commit?) - Create a gate-ack

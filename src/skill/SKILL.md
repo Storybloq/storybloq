@@ -430,11 +430,9 @@ When team mode is enabled (`.story/config.json` contains `"team": { "enabled": t
 
 ## Notes
 
-**Notes** are unstructured brainstorming artifacts -- ideas, design thinking, "what if" explorations. Use notes when the content doesn't fit tickets (planned work) or issues (discovered problems).
+**Notes** hold ideas, design thinking, "what if" explorations: neither planned work (tickets) nor discovered problems (issues).
 
-Create notes via CLI: `storybloq note create --content "..." --tags idea`
-
-Create notes via MCP: `storybloq_note_create` with `content`, optional `title` and `tags`.
+Create notes via `storybloq_note_create` (`content`, optional `title`, `tags`) or `storybloq note create`. Tag product feedback for the maintainers `storybloq-feedback`; the owner bundles it locally with `storybloq feedback export`.
 
 List, get, and update notes via MCP: `storybloq_note_list`, `storybloq_note_get`, `storybloq_note_update`. Delete remains CLI-only: `storybloq note delete <id>`.
 

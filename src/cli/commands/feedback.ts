@@ -142,3 +142,25 @@ export async function handleFeedbackVote(issueNumber: number): Promise<CommandRe
   openBrowser(url);
   return { output: `Opening issue #${issueNumber} to vote...\n${url}`, exitCode: ExitCode.OK };
 }
+
+/** T-569: export this board's storybloq-feedback notes into a sanitized local bundle. Sends nothing. */
+export async function handleFeedbackExport(root: string, skipSecretsScan: boolean, cliVersion: string): Promise<CommandResult> {
+  const { loadProject } = await import("../../core/project-loader.js");
+  const { exportFeedback, resolveGitleaksOnPath } = await import("../../core/feedback-export.js");
+  const loaded = await loadProject(root);
+  const result = await exportFeedback(
+    { root, notes: loaded.state.notes, warnings: loaded.warnings, cliVersion, skipSecretsScan },
+    { gitleaksBin: skipSecretsScan ? null : resolveGitleaksOnPath() },
+  );
+  if (!result.ok) {
+    const lines = [`Refused: ${result.reason}. Nothing was written.`, ...result.findings.map((f) => `- line ${f.line}: ${f.rule}`)];
+    return { output: lines.join("\n"), exitCode: ExitCode.USER_ERROR };
+  }
+  const lines = [
+    `Exported ${result.count} storybloq-feedback note(s) to ${result.path}. Nothing was sent; hand the file to the maintainers yourself.`,
+    result.secretsSkipped ? "Secrets scan: SKIPPED (--skip-secrets-scan)." : "Scans: hygiene and gitleaks passed.",
+    `Not included: ${result.legacy} legacy Markdown feedback file(s) under .story/notes (pending the owner).`,
+    ...(result.markerWarning ? [`Warning: ${result.markerWarning}`] : []),
+  ];
+  return { output: lines.join("\n"), exitCode: ExitCode.OK };
+}

@@ -369,6 +369,7 @@ Unattended callers (review-lens filing and deferred-finding drains) are never re
 | `storybloq note list` · `note get` · `note create` · `note update` | Brainstorming and idea capture |
 | `storybloq lesson list` · `lesson get` · `lesson create` · `lesson update` · `lesson reinforce` | Reusable patterns and anti-patterns |
 | `storybloq lesson digest` | Compact summary of all active lessons for skill injection |
+| `storybloq feedback export` | Bundle this board's notes tagged `storybloq-feedback` (product feedback for the maintainers) into a sanitized, scanned local file; sends nothing |
 
 `--format json` is the round-trip-safe format for editing a ticket description, issue impact, or note/lesson content: piping a `get`'s md rendering into `update --stdin` carries the render fence itself into storage (ISS-1192), since md wraps that field's content in code-fence backticks one longer than any run already inside it. `update` strips a whole-value 4+ backtick outer fence with no info string and warns when it does; `get --format json` never has this problem, since the field is a plain JSON string.
 

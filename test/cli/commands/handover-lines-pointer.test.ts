@@ -66,6 +66,10 @@ const TAIL = "To reload full project state, run: storybloq recap\n";
 const named = (file: string, id: string, extra = ""): string =>
   `${HEAD}Latest handover file: ${file} (${file.slice(0, 10)}) -- Handover ${id}\n${extra}${TAIL}`;
 const scans = () => vi.mocked(scanModule.scanHandoverFile);
+// ISS-1483: what follows a pointer that is not the caller's own continuation, or beside one.
+const BOARD_CAVEAT = "This is the board's latest handover, not necessarily yours.\n";
+const DEFAULT_CAVEAT = "This is the default-line handover, not necessarily yours.\n";
+const boardLatest = (file: string, id: string): string => `Board latest: ${file} (${file.slice(0, 10)}) -- Handover ${id}\n`;
 
 const U = "2026-11-10-01-u.md";
 const L1 = "2026-11-11-01-l1.md";
@@ -76,7 +80,7 @@ describe("B10: the compact pointer", () => {
   it("an active memo names its tip, older than the newest file, with no notice", async () => {
     const p = await project({ [U]: body("T-1"), [L1]: linked("T-2", { continues: U, role: "worker" }), [D]: body("T-3"), [O]: linked("T-4", {}) });
     seedMemo(p, TASK, L1);
-    expect(await pointer(p.root, TASK)).toBe(named(L1, "T-2"));
+    expect(await pointer(p.root, TASK)).toBe(named(L1, "T-2", boardLatest(O, "T-4")));
   });
 
   it("the heading comes from the stripped body of a tip that has no heading of its own", async () => {
@@ -84,20 +88,20 @@ describe("B10: the compact pointer", () => {
     expect(splitLineage(tipBody).lineage).not.toBeNull();
     const p = await project({ [U]: body("T-1"), [L1]: tipBody, [D]: body("T-3") });
     seedMemo(p, TASK, L1);
-    expect(await pointer(p.root, TASK)).toBe(`${HEAD}Latest handover file: ${L1} (2026-11-11)\n${TAIL}`);
+    expect(await pointer(p.root, TASK)).toBe(`${HEAD}Latest handover file: ${L1} (2026-11-11)\n${boardLatest(D, "T-3")}${TAIL}`);
   });
 
   it("a stale memo with another line sorting newest names the default line's handover, with N1", async () => {
     const p = await project({ [U]: body("T-1"), [D]: body("T-3"), [O]: linked("T-4", { role: "pen" }) });
     seedMemo(p, TASK, "2026-11-01-01-gone.md");
-    expect(await pointer(p.root, TASK)).toBe(named(D, "T-3",
+    expect(await pointer(p.root, TASK)).toBe(named(D, "T-3", DEFAULT_CAVEAT +
       "This session's handover line could not be found (2026-11-01-01-gone.md: missing). Showing the default line. To pick a line: `storybloq handover lines`, then `storybloq handover continue <file>`.\n"));
   });
 
   it("no memo with linked files newest names the newest default handover, with no notice", async () => {
     const p = await project({ [U]: body("T-1"), [D]: body("T-3"), "2026-11-13-01-o1.md": linked("T-5", {}), [O]: linked("T-4", { continues: "2026-11-13-01-o1.md" }) });
-    expect(await pointer(p.root)).toBe(named(D, "T-3"));
-    expect(await pointer(p.root, TASK)).toBe(named(D, "T-3"));
+    expect(await pointer(p.root)).toBe(named(D, "T-3", DEFAULT_CAVEAT));
+    expect(await pointer(p.root, TASK)).toBe(named(D, "T-3", DEFAULT_CAVEAT));
   });
 
   it("none of the newest 20 selectable: no file is named, the notice says so, and exactly 20 tails are read", async () => {
@@ -126,7 +130,7 @@ describe("B10: the compact pointer", () => {
   it("with no lineage, main's choice after exactly one tail read", async () => {
     const p = await project({ [U]: body("T-1"), [D]: body("T-3") });
     scans().mockClear();
-    expect(await pointer(p.root, TASK)).toBe(named(D, "T-3"));
+    expect(await pointer(p.root, TASK)).toBe(named(D, "T-3", BOARD_CAVEAT));
     expect(scans()).toHaveBeenCalledTimes(1);
   });
 
@@ -136,14 +140,14 @@ describe("B10: the compact pointer", () => {
     const p = await project({ [U]: body("T-1"), [L1]: linked("T-2", { continues: U }) });
     symlinkSync(join(p.hdir, L1), join(p.hdir, LINK));
     scans().mockClear();
-    expect(await pointer(p.root)).toBe(named(LINK, "T-2"));
+    expect(await pointer(p.root)).toBe(named(LINK, "T-2", BOARD_CAVEAT));
     expect(scans()).toHaveBeenCalledTimes(1);
     expect(scans().mock.results[0]!.value).toMatchObject({ name: LINK, state: "unknown" });
     // Lineage observed: the newer linked file is skipped and the link, read
     // as unknown and never followed for its lineage, takes the position.
     const q = await project({ [U]: body("T-1"), [L1]: linked("T-2", { continues: U }), "2026-12-01-01-o.md": linked("T-4", {}) });
     symlinkSync(join(q.hdir, L1), join(q.hdir, LINK));
-    expect(await pointer(q.root)).toBe(named(LINK, "T-2"));
+    expect(await pointer(q.root)).toBe(named(LINK, "T-2", DEFAULT_CAVEAT));
   });
 
   it("a FIFO sorting newest, with and without lineage: selected as unknown with a null heading, inside the deadline", async () => {
@@ -158,7 +162,7 @@ describe("B10: the compact pointer", () => {
       });
       expect(r.error, String(withLineage)).toBeUndefined();
       expect(r.signal, String(withLineage)).toBeNull();
-      expect(r.stdout).toBe(`${HEAD}Latest handover file: 2026-11-30-01-pipe.md (2026-11-30)\n${TAIL}`);
+      expect(r.stdout).toBe(`${HEAD}Latest handover file: 2026-11-30-01-pipe.md (2026-11-30)\n${BOARD_CAVEAT}${TAIL}`);
     }
   }, 120_000);
 });
@@ -190,7 +194,11 @@ describe("B11: two identities on one checkout, three creates each", () => {
       expect(splitLineage(template.stdout.trimEnd()).lineage?.lineage.continues).toEqual({ state: "valid", file: mine.at(-1) });
       const ptr = await pointer(p.root, me);
       expect(ptr).toContain(`Latest handover file: ${mine.at(-1)} `);
-      for (const f of theirs) expect(ptr).not.toContain(f);
+      // ISS-1483: the other's newest may appear, but only as the labelled
+      // Board latest line; the caller's own pointer never names it.
+      const own = ptr.split("\n").filter((l) => !l.startsWith("Board latest: "));
+      for (const f of theirs) expect(own.join("\n")).not.toContain(f);
+      if (me === A) expect(ptr).toContain(`Board latest: ${theirs.at(-1)} `);
     }
     expect(readFileSync(join(p.hdir, made[A]![2]!), "utf8")).toContain("T-pen-2");
   });

@@ -113,7 +113,7 @@
     "isError": false
   },
   "dir/pointer": {
-    "out": "Storybloq project context was compacted.\nLatest handover file: 2026-11-16-01-special.md (2026-11-16)\nTo reload full project state, run: storybloq recap\n",
+    "out": "Storybloq project context was compacted.\nLatest handover file: 2026-11-16-01-special.md (2026-11-16)\nThis is the board's latest handover, not necessarily yours.\nTo reload full project state, run: storybloq recap\n",
     "exitCode": null,
     "isError": false
   },
@@ -226,7 +226,7 @@
     "isError": false
   },
   "many/pointer": {
-    "out": "Storybloq project context was compacted.\nLatest handover file: 2100-06-04-01-s519.md (2100-06-04) -- S519\nTo reload full project state, run: storybloq recap\n",
+    "out": "Storybloq project context was compacted.\nLatest handover file: 2100-06-04-01-s519.md (2100-06-04) -- S519\nThis is the board's latest handover, not necessarily yours.\nTo reload full project state, run: storybloq recap\n",
     "exitCode": null,
     "isError": false
   },
@@ -549,7 +549,7 @@
     "isError": false
   },
   "mixed/pointer": {
-    "out": "Storybloq project context was compacted.\nLatest handover file: zz-undated.md -- Undated two\nTo reload full project state, run: storybloq recap\n",
+    "out": "Storybloq project context was compacted.\nLatest handover file: zz-undated.md -- Undated two\nThis is the board's latest handover, not necessarily yours.\nTo reload full project state, run: storybloq recap\n",
     "exitCode": null,
     "isError": false
   },
@@ -639,7 +639,7 @@
     "isError": false
   },
   "socket/pointer": {
-    "out": "Storybloq project context was compacted.\nLatest handover file: 2026-11-16-01-special.md (2026-11-16)\nTo reload full project state, run: storybloq recap\n",
+    "out": "Storybloq project context was compacted.\nLatest handover file: 2026-11-16-01-special.md (2026-11-16)\nThis is the board's latest handover, not necessarily yours.\nTo reload full project state, run: storybloq recap\n",
     "exitCode": null,
     "isError": false
   },
@@ -699,7 +699,7 @@
     "isError": false
   },
   "symlink/pointer": {
-    "out": "Storybloq project context was compacted.\nLatest handover file: 2026-11-16-01-special.md (2026-11-16) -- Alpha\nTo reload full project state, run: storybloq recap\n",
+    "out": "Storybloq project context was compacted.\nLatest handover file: 2026-11-16-01-special.md (2026-11-16) -- Alpha\nThis is the board's latest handover, not necessarily yours.\nTo reload full project state, run: storybloq recap\n",
     "exitCode": null,
     "isError": false
   },

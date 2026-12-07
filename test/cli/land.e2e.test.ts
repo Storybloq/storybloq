@@ -3,13 +3,14 @@
  * child process with a scratch HOME and a minimal environment. gitleaks is
  * the fixture's fake script, first on PATH.
  */
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanupTempDirs, git, isolateGit } from "../mcp/board-git-fixtures.js";
-import { commit, fixture, landingsOf, listFiles, refsAndCount, remoteTip, type Fx } from "../core/land-fixtures.js";
+import { cleanupTempDirs, git, isolateGit, tempDir } from "../mcp/board-git-fixtures.js";
+import { commit, fixture as buildFixture, landingsOf, listFiles, refsAndCount, remoteTip, type Fx } from "../core/land-fixtures.js";
 import { data, expectTyped, type Run } from "./land-e2e-shape.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
@@ -21,6 +22,84 @@ beforeAll(() => {
 beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
 
+/**
+ * Fixture templates (suite reliability). A land fixture is about ten git spawns plus a board init (0.4 s alone, far
+ * more under load) and a copy is about 18 ms. Each board kind is built once, copied out of the tracked temp dirs
+ * (afterEach removes those) into an untracked template, and every row gets a copy. The copy's one embedded path, the
+ * origin remote URL in .git/config, is set to the copy's own origin with `git remote set-url`; every other path is
+ * the Fx's, rebased. Each copy is checked against its template before a row sees it.
+ */
+type Kind = "repo" | "separate";
+const templates = new Map<Kind, { readonly root: string; readonly fx: Fx }>();
+let fixtureBuilds = 0;
+afterAll(() => {
+  for (const { root } of templates.values()) rmSync(root, { recursive: true, force: true });
+  templates.clear();
+});
+
+/** Every path field of the Fx, with the `from` root replaced by `to`. */
+function rebase(fx: Fx, from: string, to: string): Fx {
+  const r = (s: string): string => (s.startsWith(from) ? to + s.slice(from.length) : s);
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(fx.env)) env[k] = v === undefined ? v : v.split(from).join(to);
+  return {
+    ...fx,
+    base: r(fx.base), origin: r(fx.origin), repo: r(fx.repo), board: r(fx.board), home: r(fx.home),
+    fake: r(fx.fake), gitleaks: r(fx.gitleaks), env,
+    ticket: { ...fx.ticket, path: r(fx.ticket.path) }, issue: { ...fx.issue, path: r(fx.issue.path) },
+  };
+}
+
+/** Files under dir whose bytes name `needle`. */
+function filesNaming(dir: string, needle: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name)).filter((f) => readFileSync(f, "latin1").includes(needle));
+}
+
+/** What a copy must share with its template: refs, hooks, and the config other than the origin URL. */
+function shape(repo: string): { refs: string; hooks: string[]; config: string } {
+  return {
+    refs: git(repo, "for-each-ref", "--format=%(refname) %(objectname)"),
+    hooks: readdirSync(join(repo, ".git", "hooks")).sort(),
+    config: git(repo, "config", "--local", "--list").split("\n").filter((l) => !l.startsWith("remote.origin.url=")).join("\n"),
+  };
+}
+
+async function buildTemplate(kind: Kind): Promise<void> {
+  fixtureBuilds++;
+  const built = await buildFixture({ board: kind });
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `land-e2e-template-${kind}-`)));
+  cpSync(built.base, root, { recursive: true });
+  const fx = rebase(built, built.base, root);
+  git(fx.repo, "remote", "set-url", "origin", fx.origin);
+  templates.set(kind, { root, fx });
+}
+// Setup belongs in beforeAll, with its own budget, not inside the first row's.
+beforeAll(async () => {
+  await buildTemplate("repo");
+  await buildTemplate("separate");
+}, 60_000);
+
+/** A fresh copy of the template: two git spawns (the remote URL and a status check) plus a file scan. */
+function copyOf(kind: Kind): { readonly fx: Fx; readonly tpl: { readonly root: string; readonly fx: Fx } } {
+  const tpl = templates.get(kind);
+  if (tpl === undefined) throw new Error(`no ${kind} template: its beforeAll failed`);
+  const base = tempDir("land");
+  cpSync(tpl.root, base, { recursive: true });
+  const fx = rebase(tpl.fx, tpl.root, base);
+  git(fx.repo, "remote", "set-url", "origin", fx.origin);
+  expect(filesNaming(base, tpl.root), "a copied fixture names its template").toEqual([]);
+  expect(git(fx.repo, "status", "--porcelain"), "a copied fixture shows changes").toBe("");
+  return { fx, tpl };
+}
+async function fixture(opts: { board?: Kind } = {}): Promise<Fx> {
+  return copyOf(opts.board ?? "repo").fx;
+}
+
+afterAll(() => {
+  // The regression guard for the templates: one build per board kind, however many rows ran.
+  expect(fixtureBuilds).toBeLessThanOrEqual(2);
+});
 
 function cli(fx: Fx, cwd: string, args: string[], extraEnv: Record<string, string> = {}): Run {
   const env: Record<string, string> = {
@@ -48,6 +127,16 @@ async function both(setup: (fx: Fx) => string[] | Promise<string[]>): Promise<{ 
 }
 
 describe("storybloq land on the CLI (ISS-1432)", () => {
+  it("a copied fixture is its template: refs, hooks, config (but its own origin URL), HEAD and origin main, for each board kind", () => {
+    for (const kind of ["repo", "separate"] as const) {
+      const { fx, tpl } = copyOf(kind);
+      expect(shape(fx.repo)).toEqual(shape(tpl.fx.repo));
+      expect(git(fx.repo, "rev-parse", "HEAD").trim()).toBe(tpl.fx.T);
+      expect(git(fx.origin, "rev-parse", "refs/heads/main").trim()).toBe(tpl.fx.T);
+      expect(git(fx.repo, "remote", "get-url", "origin").trim()).toBe(fx.origin);
+    }
+  });
+
   it("X1: landed, exit 0", async () => {
     const { text, json, fxJson } = await both((fx) => [commit(fx, { "b.txt": "b\n" })]);
     expect(text.status).toBe(0);

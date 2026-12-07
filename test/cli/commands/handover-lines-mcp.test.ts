@@ -15,6 +15,7 @@ import { appendLineage, serializeLineage, splitLineage, type LineageInput } from
 import { OTHER_LINES_POINTER } from "../../../src/core/output-formatter.js";
 import { currentClientTaskId } from "../../../src/autonomous/client-profile.js";
 import { registerAllTools } from "../../../src/mcp/tools.js";
+import { MCP_TOOLS } from "../../../src/cli/commands/reference.js";
 import { handleSessionResumePrompt } from "../../../src/cli/commands/session-compact.js";
 import { handleSessionIntelPrompt } from "../../../src/cli/commands/session-intel.js";
 import { ensureCapture } from "../../../src/core/session-intel/capture.js";
@@ -249,7 +250,10 @@ describe("C7: budgets and the shipped variant", () => {
     expect(duet).toContain("`handover continue <tip>`");
     const reference = readFileSync(join(SKILL_DIR, "reference.md"), "utf8");
     expect(reference).toContain("- **handover continue [<file>]** (--default?, --fork?, --as?, --format?)");
-    expect(reference).toContain("- **storybloq_handover_latest** (count?, brief?, priming?, format?, clientTaskId?)");
-    expect(reference).toContain("- **storybloq_handover_create** (content, slug?, commit?, clientTaskId?)");
+    // Reference budget option D: the page prints no MCP parameter list; the data (checked by reference-parity) and the JSON reference carry it.
+    expect(reference).toContain("- **storybloq_handover_latest** - ");
+    expect(reference).toContain("- **storybloq_handover_create** - ");
+    expect(MCP_TOOLS.find((t) => t.name === "storybloq_handover_latest")?.params).toEqual(["count?", "brief?", "priming?", "format?", "clientTaskId?"]);
+    expect(MCP_TOOLS.find((t) => t.name === "storybloq_handover_create")?.params).toEqual(["content", "slug?", "commit?", "clientTaskId?"]);
   });
 });

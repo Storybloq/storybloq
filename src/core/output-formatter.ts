@@ -4102,11 +4102,11 @@ export function formatReference(
   lines.push("");
   lines.push("Base tools below register in full mode (a .story/ project); storybloq_bus_* always register there and with the Bus off or uninitialized return setup guidance (`storybloq bus setup`, no MCP restart). Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.");
   lines.push("");
-  lines.push("? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.");
+  // Option D (reference budget): full-mode tools print no parameter list; the client's tool schema and the JSON reference carry them.
+  lines.push("Arguments, types and constraints: the client's tool schema, or `storybloq reference --format json`. Handlers may require combinations per action.");
   lines.push("");
   for (const tool of mcpTools) {
-    const params = tool.params?.length ? ` (${tool.params.join(", ")})` : "";
-    lines.push(`- **${tool.name}**${params} - ${tool.description}`);
+    lines.push(`- **${tool.name}** - ${tool.description}`);
   }
 
   lines.push("");

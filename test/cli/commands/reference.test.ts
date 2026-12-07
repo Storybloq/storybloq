@@ -140,6 +140,26 @@ describe("reference command", () => {
     }
   });
 
+  it("option D: full-mode MCP lines print no parameter list, the legend says where parameters live, the degraded section keeps its lists", () => {
+    const md = handleReference("md");
+    const full = md.split("## MCP Tools")[1]!.split("### MCP Tools (degraded mode)")[0]!;
+    const lines = full.split("\n").filter((l) => l.startsWith("- **storybloq_"));
+    expect(lines.length).toBe(MCP_TOOLS.length);
+    for (const l of lines) expect(l, l.slice(0, 60)).toMatch(/^- \*\*storybloq_[a-z_]+\*\* - /);
+    expect(full).toContain("the client's tool schema, or `storybloq reference --format json`");
+    const degraded = md.split("### MCP Tools (degraded mode)")[1]!.split("## Review verdict artifacts")[0]!;
+    expect(degraded).toMatch(/- \*\*storybloq_[a-z_]+\*\* \([^)]+\)/);
+  });
+
+  it("option D: the JSON reference carries every parameter of all registry tools, exactly as the checked data", () => {
+    const json = JSON.parse(handleReference("json")).data as { mcpTools: { name: string; params?: string[] }[] };
+    expect(json.mcpTools.length).toBe(MCP_TOOLS.length);
+    expect(MCP_TOOLS.length).toBe(99);
+    const byName = new Map(json.mcpTools.map((t) => [t.name, t.params ?? []]));
+    for (const tool of MCP_TOOLS) expect(byName.get(tool.name), tool.name).toEqual([...(tool.params ?? [])]);
+    expect(json.mcpTools.reduce((n, t) => n + (t.params?.length ?? 0), 0)).toBe(MCP_TOOLS.reduce((n, t) => n + (t.params?.length ?? 0), 0));
+  });
+
   it("every MCP tool has a description", () => {
     for (const tool of MCP_TOOLS) {
       expect(tool.description).toBeTruthy();

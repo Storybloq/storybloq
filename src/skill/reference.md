@@ -213,107 +213,107 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 
 Base tools below register in full mode (a .story/ project); storybloq_bus_* always register there and with the Bus off or uninitialized return setup guidance (`storybloq bus setup`, no MCP restart). Former names still work: storybloq_capability_<action>, storybloq_term_<action>, storybloq_ruling_<action>, storybloq_checkpoint_<action>, storybloq_earmark_<action>.
 
-? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.
+Arguments, types and constraints: the client's tool schema, or `storybloq reference --format json`. Handlers may require combinations per action.
 
-- **storybloq_status** (format?, clientTaskId?, compact?) - Project summary; JSON adds session ownership/leases. clientTaskId enriches this session's presence (default: environment identity). compact returns reduced JSON (fields: CLI status).
-- **storybloq_device** (action, id?, kind?, label?, check?, clientTaskId?) - Device custody
-- **storybloq_roster_get** (format?, all?) - Seat roster: live sessions and subagents (Bus endpoints merged) with live/stale/terminal counts; terminal seats hidden unless all. Read-only; writes are CLI-only.
+- **storybloq_status** - Project summary; JSON adds session ownership/leases. clientTaskId enriches this session's presence (default: environment identity). compact returns reduced JSON (fields: CLI status).
+- **storybloq_device** - Device custody
+- **storybloq_roster_get** - Seat roster: live sessions and subagents (Bus endpoints merged) with live/stale/terminal counts; terminal seats hidden unless all. Read-only; writes are CLI-only.
 - **storybloq_phase_list** - All phases with derived status
 - **storybloq_phase_current** - First non-complete phase
-- **storybloq_phase_tickets** (phaseId, node?) - Leaf tickets for a specific phase
-- **storybloq_ticket_list** (status?, phase?, type?, priority?, waitingOn?, node?) - List leaf tickets with optional filters
-- **storybloq_ticket_get** (id, format?, withActionability?, receiptsPage?, proofPage?, candidate?, node?) - Get a ticket by ID
-- **storybloq_ticket_meta_get** (id, path?) - Get custom passthrough metadata from a ticket
-- **storybloq_ticket_next** (count?, node?) - Highest-priority unblocked ticket(s)
-- **storybloq_ticket_blocked** (node?) - All blocked tickets with dependencies
-- **storybloq_issue_list** (status?, severity?, component?, phase?, disposition?, actionable?, resolutionKind?, priority?, waitingOn?, possibleDuplicates?, match?, format?, node?) - List issues with optional filters
-- **storybloq_issue_get** (id, format?, withActionability?, receiptsPage?, proofPage?, candidate?, node?) - Get an issue by ID
-- **storybloq_issue_meta_get** (id, path?) - Get custom passthrough metadata from an issue
+- **storybloq_phase_tickets** - Leaf tickets for a specific phase
+- **storybloq_ticket_list** - List leaf tickets with optional filters
+- **storybloq_ticket_get** - Get a ticket by ID
+- **storybloq_ticket_meta_get** - Get custom passthrough metadata from a ticket
+- **storybloq_ticket_next** - Highest-priority unblocked ticket(s)
+- **storybloq_ticket_blocked** - All blocked tickets with dependencies
+- **storybloq_issue_list** - List issues with optional filters
+- **storybloq_issue_get** - Get an issue by ID
+- **storybloq_issue_meta_get** - Get custom passthrough metadata from an issue
 - **storybloq_handover_list** - List handover filenames (newest first)
-- **storybloq_handover_latest** (count?, brief?, priming?, format?, clientTaskId?) - Newest handovers
-- **storybloq_handover_get** (filename, format?) - One handover
-- **storybloq_handover_create** (content, slug?, commit?, clientTaskId?) - Create a handover
+- **storybloq_handover_latest** - Newest handovers
+- **storybloq_handover_get** - One handover
+- **storybloq_handover_create** - Create a handover
 - **storybloq_blocker_list** - All roadmap blockers with status
-- **storybloq_validate** (format?, integrityOnly?) - Reference, schema, source-provenance, and loader-independent JSON checks
+- **storybloq_validate** - Reference, schema, source-provenance, and loader-independent JSON checks
 - **storybloq_recap** - Session diff: changes since last snapshot
-- **storybloq_watch** (since, until?, node?, format?) - What changed in a window: records, landings, silent seats, owner-owed
-- **storybloq_recommend** (count?, node?) - Context-aware ranked work suggestions
-- **storybloq_snapshot** (commit?) - Save current project state snapshot
-- **storybloq_export** (phase?, all?) - Self-contained project document
-- **storybloq_note_list** (status?, tag?) - List notes
-- **storybloq_note_get** (id) - Get note by ID
-- **storybloq_note_create** (content, title?, tags?, commit?) - Create note
-- **storybloq_note_update** (id, content?, mode?, confirmReplace?, title?, tags?, status?, commit?) - Update note
-- **storybloq_ticket_create** (title, type, phase?, description?, blockedBy?, parentTicket?, citesRuling?, priority?, waitingOn?, node?, commit?) - Create ticket
-- **storybloq_ticket_update** (id, status?, title?, type?, order?, description?, phase?, parentTicket?, blockedBy?, addBlockedBy?, crossNodeBlockedBy?, force?, citesRuling?, clearCitesRulings?, addCitesRuling?, resolutionKind?, reason?, priority?, waitingOn?, noGitCheck?, node?, commit?) - Update ticket
-- **storybloq_ticket_meta_set** (id, path, value?, commit?) - Set custom passthrough metadata on a ticket
-- **storybloq_ticket_meta_unset** (id, path, commit?) - Unset custom passthrough metadata from a ticket
-- **storybloq_issue_create** (title, severity, impact, components?, relatedTickets?, location?, sourceRefs?, dedupeKey?, createdBy?, phase?, citesRuling?, priority?, waitingOn?, forceNew?, node?, commit?) - Create issue; optional review provenance and retry dedupe
-- **storybloq_issue_update** (id, status?, title?, severity?, impact?, resolution?, components?, relatedTickets?, location?, sourceRefs?, order?, phase?, citesRuling?, clearCitesRulings?, addCitesRuling?, resolutionKind?, duplicateOf?, disposition?, dispositionReason?, dispositionRef?, priority?, waitingOn?, node?, commit?) - Update issue
-- **storybloq_issue_meta_set** (id, path, value?, commit?) - Set custom passthrough metadata on an issue
-- **storybloq_issue_append** (id, finding, location?, appendKey?, createdBy?, commit?) - Add a finding to an open issue
-- **storybloq_issue_meta_unset** (id, path, commit?) - Unset custom passthrough metadata from an issue
-- **storybloq_land** (sha, remote?, branch?, repo?, item?, close?, trailerPatterns?, hygienePatterns?, noSecretsScan?) - As CLI land
-- **storybloq_receipt_add** (target, kind, sha, result, base?, unitRef?, covers?, attestation?, supersedes?, data?, command?, evidence?, repo?, commit?) - Append a proof receipt
-- **storybloq_phase_create** (id, name, label, description, summary?, after?, atStart?, commit?) - Create phase in roadmap
-- **storybloq_lesson_list** (status?, tag?, source?) - List lessons
-- **storybloq_lesson_get** (id) - Get lesson by ID
-- **storybloq_lesson_digest** (limit?, select?) - Ranked digest of active lessons. limit/select; see CLI lesson digest.
-- **storybloq_lesson_create** (title, content, context, source, tags?, supersedes?, commit?) - Create lesson
-- **storybloq_lesson_update** (id, title?, content?, context?, tags?, status?, commit?) - Update lesson
-- **storybloq_lesson_reinforce** (id, commit?) - Reinforce lesson: increment count and update lastValidated
-- **storybloq_capability_match** (paths?, title?, phaseId?) - Find capabilities a task may already be covered by. Bounded to the inventory: no match never means no implementation exists
-- **storybloq_capability_list** (status?, skipCheck?, digest?, full?) - List the inventory with each entry's effective status (stored flag folded with a freshness check against HEAD)
-- **storybloq_capability_get** (id, skipCheck?) - Get one capability: contract, entry points, surfaces, rulings, items and findings
-- **storybloq_capability_write** (action, id?, name?, summary?, entryPoints?, contract?, example?, cli?, mcp?, app?, files?, rulings?, items?, terms?, status?, skipCheck?, commit?, clear?) - Capabilities, write side: action add|update. As CLI capability <action>
-- **storybloq_capability_check** (stamp?, stampAll?) - Check every capability against HEAD; stamp re-records the checkpoint, refused for a structural or incomplete finding
-- **storybloq_projection_write** (commit?) - Regenerate the decisions projection the Mac app reads, with a full freshness check. The status tool never writes it
-- **storybloq_context_brief** (id, budget?) - Context brief for a ticket or issue: binding and suggested rulings with reasons, capabilities, terms, lessons, and discovery gaps. Suggestions bind nothing
-- **storybloq_term_match** (text) - Which glossary terms appear in a piece of text. Whole-word, case-insensitive and advisory: a match suggests a term and changes nothing
-- **storybloq_term_list** (core?, thin?, digest?) - List the glossary, or its bounded names-only digest (core-first over the cap)
-- **storybloq_term_get** (id) - Get one term: definition, distinction, and the capabilities and rulings behind it
-- **storybloq_term_write** (action, id?, term?, definition?, distinction?, aliases?, capabilities?, rulings?, core?, addedBy?, commit?, clear?) - Glossary terms, write side: action add|update. As CLI term <action>
-- **storybloq_ruling_list** (scopeTag?, superseded?, status?) - List rulings by scope tag or status
-- **storybloq_ruling_get** (id) - Get a ruling by ID
-- **storybloq_ruling_current** (scope?) - What binds now, by tag
-- **storybloq_ruling_write** (action, text?, attribution?, date?, scopeTags?, cites?, answers?, clientTaskId?, context?, alternatives?, consequences?, reconsiderWhen?, commit?, id?, with?, branch?, proposesToSupersede?, proposedFor?, revision?, reason?, asQuestion?, supersedes?, extends?, unrelated?, node?) - Rulings, write side: action create|supersede|propose|accept|withdraw|complete|expire. As CLI ruling <action>
+- **storybloq_watch** - What changed in a window: records, landings, silent seats, owner-owed
+- **storybloq_recommend** - Context-aware ranked work suggestions
+- **storybloq_snapshot** - Save current project state snapshot
+- **storybloq_export** - Self-contained project document
+- **storybloq_note_list** - List notes
+- **storybloq_note_get** - Get note by ID
+- **storybloq_note_create** - Create note
+- **storybloq_note_update** - Update note
+- **storybloq_ticket_create** - Create ticket
+- **storybloq_ticket_update** - Update ticket
+- **storybloq_ticket_meta_set** - Set custom passthrough metadata on a ticket
+- **storybloq_ticket_meta_unset** - Unset custom passthrough metadata from a ticket
+- **storybloq_issue_create** - Create issue; optional review provenance and retry dedupe
+- **storybloq_issue_update** - Update issue
+- **storybloq_issue_meta_set** - Set custom passthrough metadata on an issue
+- **storybloq_issue_append** - Add a finding to an open issue
+- **storybloq_issue_meta_unset** - Unset custom passthrough metadata from an issue
+- **storybloq_land** - As CLI land
+- **storybloq_receipt_add** - Append a proof receipt
+- **storybloq_phase_create** - Create phase in roadmap
+- **storybloq_lesson_list** - List lessons
+- **storybloq_lesson_get** - Get lesson by ID
+- **storybloq_lesson_digest** - Ranked digest of active lessons. limit/select; see CLI lesson digest.
+- **storybloq_lesson_create** - Create lesson
+- **storybloq_lesson_update** - Update lesson
+- **storybloq_lesson_reinforce** - Reinforce lesson: increment count and update lastValidated
+- **storybloq_capability_match** - Find capabilities a task may already be covered by. Bounded to the inventory: no match never means no implementation exists
+- **storybloq_capability_list** - List the inventory with each entry's effective status (stored flag folded with a freshness check against HEAD)
+- **storybloq_capability_get** - Get one capability: contract, entry points, surfaces, rulings, items and findings
+- **storybloq_capability_write** - Capabilities, write side: action add|update. As CLI capability <action>
+- **storybloq_capability_check** - Check every capability against HEAD; stamp re-records the checkpoint, refused for a structural or incomplete finding
+- **storybloq_projection_write** - Regenerate the decisions projection the Mac app reads, with a full freshness check. The status tool never writes it
+- **storybloq_context_brief** - Context brief for a ticket or issue: binding and suggested rulings with reasons, capabilities, terms, lessons, and discovery gaps. Suggestions bind nothing
+- **storybloq_term_match** - Which glossary terms appear in a piece of text. Whole-word, case-insensitive and advisory: a match suggests a term and changes nothing
+- **storybloq_term_list** - List the glossary, or its bounded names-only digest (core-first over the cap)
+- **storybloq_term_get** - Get one term: definition, distinction, and the capabilities and rulings behind it
+- **storybloq_term_write** - Glossary terms, write side: action add|update. As CLI term <action>
+- **storybloq_ruling_list** - List rulings by scope tag or status
+- **storybloq_ruling_get** - Get a ruling by ID
+- **storybloq_ruling_current** - What binds now, by tag
+- **storybloq_ruling_write** - Rulings, write side: action create|supersede|propose|accept|withdraw|complete|expire. As CLI ruling <action>
 - **storybloq_selftest** - Integration smoke test: create/update/delete cycle
-- **storybloq_health** (format?, only?, refresh?) - Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session message delivery. Works without .story/, read-only
-- **storybloq_setup_apply** (payload?, resume?, setup?, resolutions?) - Payload, resume or resolutions; no .story/. First line [exit N]
-- **storybloq_setup_report** (setup, historical?) - Live or frozen setup report
-- **storybloq_setup_verify** (ticket, resolve?, argv?, drop?, ownerWords?, run?, reopen?) - Verify. First line [exit N]
-- **storybloq_review_lenses_prepare** (stage, diff, changedFiles, ticketDescription?, reviewRound?, priorDeferrals?, sessionId?, target?) - Prepare multi-lens review on @storybloq/lenses: activation, secrets gate, context packaging, cited-ruling delivery, complete lens prompts
-- **storybloq_review_lenses_synthesize** (stage?, lensResults, activeLenses, skippedLenses, reviewRound?, reviewId?, diff?, changedFiles?, sessionId?, citedRulingsUndelivered?) - Merge raw lens outputs into the ReviewVerdict envelope. Echo prepare's citedRulingsUndelivered: without a sessionId it is a delivery hold's only route
-- **storybloq_review_lenses_judge** (reviewVerdict?, convergenceHistory?) - Three-value verdict over the ReviewVerdict and convergence history. Returns capReasons, coverageOnlyCap and uncoveredCoreLenses; report capReasons with the round, or a coverage cap routes like a findings cap
-- **storybloq_autonomous_guide** (sessionId, action, clientTaskId?, takeover?, ownerGoneCandidateTakeover?, ownerGoneCandidateCancel?, mode?, reviewEffort?, ticketId?, targetWork?, report?) - Autonomous session orchestrator -- call at every decision point to drive PICK_TICKET through COMPLETE
-- **storybloq_session_guard** (clientTaskId?) - Session ownership verdict: is anything running, and may I write? Reads only .story/sessions/, no ledger load
-- **storybloq_session_milestone** (kind, gateName?, note?, clientTaskId?) - Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock or write failures are retryable.
-- **storybloq_session_report** (sessionId) - Structured analysis of an autonomous session (works even if project state is corrupted)
-- **storybloq_session_intel** (format?, sessionId?, transcript?, callerModel?, full?, clientTaskId?) - Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed; sessionId or transcript reads another session read-only
-- **storybloq_register_subprocess** (pid, cmd, category, sessionId) - Register a running subprocess so monitors can tell slow builds from hung agents
-- **storybloq_unregister_subprocess** (pid, sessionId) - Unregister a subprocess after it completes (idempotent)
-- **storybloq_bus_send** (endpointId, clientTaskId, threadId?, threadKind?, predecessorThreadId?, toRole?, messageKind, severity, body, refs?, inReplyTo?, idempotencyKey) - Send a task-bound advisory peer message; routes to the sole peer (toRole is deprecated and ignored)
-- **storybloq_bus_redeliver** (endpointId, clientTaskId, predecessorThreadId, refusedEntryHash) - Redeliver a hop-cap-parked, never-dropped message onto a fresh successor thread; content is always the resolved refused artifact, never caller-supplied
-- **storybloq_bus_poll** (endpointId, clientTaskId, limit?) - Poll a task-bound endpoint mailbox with peer-authority envelopes
-- **storybloq_bus_ack** (endpointId, clientTaskId, messageId, disposition, reason?) - Record delivery disposition without resolving canonical work
-- **storybloq_bus_thread_get** (endpointId, clientTaskId, threadId) - Read a participant thread's verified prefix and folded state
-- **storybloq_bus_thread_update** (endpointId, clientTaskId, threadId, action, reason?, resolution?, evidence?) - Park, resolve, or evidence-reopen a participant thread
+- **storybloq_health** - Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session message delivery. Works without .story/, read-only
+- **storybloq_setup_apply** - Payload, resume or resolutions; no .story/. First line [exit N]
+- **storybloq_setup_report** - Live or frozen setup report
+- **storybloq_setup_verify** - Verify. First line [exit N]
+- **storybloq_review_lenses_prepare** - Prepare multi-lens review on @storybloq/lenses: activation, secrets gate, context packaging, cited-ruling delivery, complete lens prompts
+- **storybloq_review_lenses_synthesize** - Merge raw lens outputs into the ReviewVerdict envelope. Echo prepare's citedRulingsUndelivered: without a sessionId it is a delivery hold's only route
+- **storybloq_review_lenses_judge** - Three-value verdict over the ReviewVerdict and convergence history. Returns capReasons, coverageOnlyCap and uncoveredCoreLenses; report capReasons with the round, or a coverage cap routes like a findings cap
+- **storybloq_autonomous_guide** - Autonomous session orchestrator -- call at every decision point to drive PICK_TICKET through COMPLETE
+- **storybloq_session_guard** - Session ownership verdict: is anything running, and may I write? Reads only .story/sessions/, no ledger load
+- **storybloq_session_milestone** - Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock or write failures are retryable.
+- **storybloq_session_report** - Structured analysis of an autonomous session (works even if project state is corrupted)
+- **storybloq_session_intel** - Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed; sessionId or transcript reads another session read-only
+- **storybloq_register_subprocess** - Register a running subprocess so monitors can tell slow builds from hung agents
+- **storybloq_unregister_subprocess** - Unregister a subprocess after it completes (idempotent)
+- **storybloq_bus_send** - Send a task-bound advisory peer message; routes to the sole peer (toRole is deprecated and ignored)
+- **storybloq_bus_redeliver** - Redeliver a hop-cap-parked, never-dropped message onto a fresh successor thread; content is always the resolved refused artifact, never caller-supplied
+- **storybloq_bus_poll** - Poll a task-bound endpoint mailbox with peer-authority envelopes
+- **storybloq_bus_ack** - Record delivery disposition without resolving canonical work
+- **storybloq_bus_thread_get** - Read a participant thread's verified prefix and folded state
+- **storybloq_bus_thread_update** - Park, resolve, or evidence-reopen a participant thread
 - **storybloq_node_list** - List configured federation nodes in an orchestrator project
-- **storybloq_node_init** (node, type?, language?, force?, commit?) - Initialize .story/ in a federation child node from the orchestrator
-- **storybloq_node_add** (name, path, stack?, role?, kind?, summary?, dependsOn?, links?, commit?) - Add a federation node to an orchestrator project's config
-- **storybloq_node_update** (name, path?, stack?, role?, kind?, summary?, dependsOn?, clearDependsOn?, links?, clearLinks?, commit?) - Update a federation node's metadata (shallow-merge)
-- **storybloq_arrangement_coordinate** (operation, commit?) - Record pen-observed duet coordination state; requires the current session and revision. Receipts are attributed evidence, not authentication.
-- **storybloq_arrangement_get** (id, format?) - Get a duet/wave arrangement by ID
-- **storybloq_arrangement_create** (bounds, parties, onIrreversibleWork, onReversibleWork?, commit?) - Create a duet/wave charter. identityAnchor must match a client task id (CLAUDE_CODE_SESSION_ID/CODEX_THREAD_ID), never a display name; it is not authentication.
-- **storybloq_arrangement_update** (id, lifecycle, commit?) - Update an arrangement's lifecycle (active/suspended/closed)
-- **storybloq_arrangement_rebind** (id, role, to, client?, evidence, clientTaskId?, commit?) - Owner-authorized succession into a successor with one party replaced; an attributed claim, not authentication; liveness is machine-local
-- **storybloq_gate_ack_get** (id) - Get a duet-mode gate-ack record by ID
-- **storybloq_gate_ack_create** (arrangement, gate, ticket, planFile?, fromStaged?, codexSessionId?, verdict?, rounds?, deltas?, commit?) - Pin acceptance of a declared plan-ack or pre-commit-ack gate; exactly one of planFile/fromStaged; ackRole comes from the gate.
-- **storybloq_gate_ack_contest** (id, reason, commit?) - Record a contested acknowledgment and its reason; does not reopen the workflow.
-- **storybloq_checkpoint_write** (action, id?, owner?, kind?, question?, criteria?, evidenceRefs?, recommendation?, defaultOnSilence?, dueAt?, byDefault?, actor?, evidenceMode?, commit?, generation?, revision?, digest?, title?, phase?, description?, blockedBy?, parentTicket?, reason?, response?, artifactRef?, rulingAttribution?, rulingScopeTags?, clientTaskId?, context?, asQuestion?, supersedes?, extends?, unrelated?) - Owner checkpoints, write side: action attach|change|create|reopen|resolve|retire. As CLI checkpoint <action>
-- **storybloq_checkpoint_evidence** (id, generation, revision, digest, actor?, file, commit?) - Add an evidence revision to an immutable checkpoint; voids its answer
-- **storybloq_earmark_get** (ref, node?) - Get the pick-exclusion earmark (if any) on a ticket or issue
-- **storybloq_earmark_write** (action, ref?, role?, arrangement?, clientTaskId?, node?, commit?, to?) - Earmarks, write side: action reserve|assign|release. As CLI earmark <action>
+- **storybloq_node_init** - Initialize .story/ in a federation child node from the orchestrator
+- **storybloq_node_add** - Add a federation node to an orchestrator project's config
+- **storybloq_node_update** - Update a federation node's metadata (shallow-merge)
+- **storybloq_arrangement_coordinate** - Record pen-observed duet coordination state; requires the current session and revision. Receipts are attributed evidence, not authentication.
+- **storybloq_arrangement_get** - Get a duet/wave arrangement by ID
+- **storybloq_arrangement_create** - Create a duet/wave charter. identityAnchor must match a client task id (CLAUDE_CODE_SESSION_ID/CODEX_THREAD_ID), never a display name; it is not authentication.
+- **storybloq_arrangement_update** - Update an arrangement's lifecycle (active/suspended/closed)
+- **storybloq_arrangement_rebind** - Owner-authorized succession into a successor with one party replaced; an attributed claim, not authentication; liveness is machine-local
+- **storybloq_gate_ack_get** - Get a duet-mode gate-ack record by ID
+- **storybloq_gate_ack_create** - Pin acceptance of a declared plan-ack or pre-commit-ack gate; exactly one of planFile/fromStaged; ackRole comes from the gate.
+- **storybloq_gate_ack_contest** - Record a contested acknowledgment and its reason; does not reopen the workflow.
+- **storybloq_checkpoint_write** - Owner checkpoints, write side: action attach|change|create|reopen|resolve|retire. As CLI checkpoint <action>
+- **storybloq_checkpoint_evidence** - Add an evidence revision to an immutable checkpoint; voids its answer
+- **storybloq_earmark_get** - Get the pick-exclusion earmark (if any) on a ticket or issue
+- **storybloq_earmark_write** - Earmarks, write side: action reserve|assign|release. As CLI earmark <action>
 
 ### MCP Tools (degraded mode)
 

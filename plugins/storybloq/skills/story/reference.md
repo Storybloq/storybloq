@@ -16,7 +16,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ticket next** (--format?, --count?) - Suggest next ticket(s) to work on
 - **ticket blocked** (--format?) - List blocked tickets with their blocking dependencies
 - **ticket create** (--title, --type, --phase?, --description?, --stdin?, --parent-ticket?, --blocked-by?, --cites-ruling?, --priority?, --waiting-on?, --format?, --node?, --commit?) - Create a new ticket
-- **ticket update <id>** (--status?, --title?, --type?, --phase?, --order?, --description?, --stdin?, --parent-ticket?, --keep-absent?, --node?, --force?, --clear-cites-rulings?, --add-cites-ruling?, --resolution-kind?, --reason?, --blocked-by?, --add-blocked-by?, --cross-node-blocked-by?, --cites-ruling?, --priority?, --waiting-on?, --git-check?, --format?, --commit?) - Update a ticket
+- **ticket update <id>** (--status?, --title?, --type?, --phase?, --order?, --description?, --stdin?, --parent-ticket?, --keep-absent?, --node?, --force?, --clear-cites-rulings?, --add-cites-ruling?, --owner-line?, --resolution-kind?, --reason?, --blocked-by?, --add-blocked-by?, --cross-node-blocked-by?, --cites-ruling?, --priority?, --waiting-on?, --git-check?, --format?, --commit?) - Update a ticket
 - **ticket meta <operation> <id> [path] [value]** (--format?, --commit?) - Get, set, or unset custom passthrough metadata on a ticket
 - **ticket delete <id>** (--force?, --hard?, --format?, --commit?) - Delete a ticket
 - **checkpoint enable** (--immutable-evidence?, --format?, --commit?) - Turn owner checkpoints on (schemaVersion 4; 5 with --immutable-evidence; a team ledger must merge them first)
@@ -41,7 +41,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **phase current** (--format?) - Show current (first non-complete) phase
 - **phase tickets** (--phase, --format?) - List tickets in a specific phase
 - **phase create** (--id, --name, --label, --description, --summary?, --after?, --at-start?, --node?, --format?, --commit?) - Create a new phase
-- **phase rename <id>** (--name?, --label?, --description?, --summary?, --format?, --commit?) - Rename/update phase metadata
+- **phase rename <id>** (--name?, --label?, --description?, --summary?, --goal-date?, --format?, --commit?) - Rename/update phase metadata
 - **phase move <id>** (--after?, --at-start?, --format?, --commit?) - Move a phase to a new position
 - **phase delete <id>** (--reassign?, --format?, --commit?) - Delete a phase
 - **handover list** (--format?) - Handover filenames, newest first
@@ -96,7 +96,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ruling withdraw <id>** (--reason?, --client-task-id?, --format?, --commit?) - Withdraw a proposal; an accepted ruling is superseded instead
 - **ruling complete <id>** (--reason, --client-task-id?, --format?, --commit?) - End an accepted ruling as spent; it no longer binds
 - **ruling expire <id>** (--reason, --date?, --client-task-id?, --format?, --commit?) - End an accepted ruling as expired (today or --date)
-- **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). A --dir without .story uses the pen's board. Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns
+- **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus. Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns
 - **arrangement compact <id>** (--client-task-id?, --format?, --commit?) - Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow moves to an archive list. Pen only
 - **arrangement rotate <id>** (--client-task-id?, --format?, --commit?) - Close an arrangement at capacity and carry its open assignments, verified session and earmarks into a successor. Pen only
 - **arrangement rebind <id>** (--role, --to, --client?, --evidence, --client-task-id?, --format?, --commit?) - Owner-authorized succession: a successor with one party replaced keeps the checkpoint and earmarks, not the nonce, receipts or session; the original closes. An attributed claim; liveness is machine-local
@@ -141,7 +141,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **migrate** (--dry-run?, --format?) - Migrate config schema to the latest version
 - **dispatch [ids..]** (--format?, --recommend?, --all?, --count?, --yes?, --dry-run?) - Dispatch work to Agent View background sessions
 - **bus init** (--format?) - Low-level Bus v2 init (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.
-- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive overrides unread noncritical v1 delivery, v1->v2 upgrade only.
+- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.
 - **bus auto-attach <state>** (--client?, --task-id?, --surface?, --force-archive?, --format?) - Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session then attaches at SessionStart, taking a proven-dead peer's slot and mail. `off` clears it, keeping runtime and endpoints.
 - **bus join [legacy-role]** (--client?, --task-id?, --surface?, --replace?, --format?) - Deprecated: roles are now per-message, so the legacy role argument is ignored. Use `storybloq bus setup`.
 - **bus leave** (--endpoint?, --client?, --task-id?, --format?) - Retire the Bus endpoint owned by this task
@@ -178,6 +178,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **feedback create** (--title, --category?, --body?) - Open a new issue (browser)
 - **feedback vote <number>** - Vote (browser)
 - **feedback export** (--skip-secrets-scan?) - Bundle storybloq-feedback notes locally; sends nothing
+- **state render** (--role, --format?) - Print and cache the owner view
 - **gate-ack list** (--arrangement?, --ticket?, --format?) - List gate-acks
 - **gate-ack get <id>** (--format?) - Get a gate-ack
 - **gate-ack create** (--arrangement, --gate, --ticket, --plan-file?, --from-staged?, --codex-session-id?, --verdict?, --rounds?, --deltas?, --format?, --commit?) - Create a gate-ack

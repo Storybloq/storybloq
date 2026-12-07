@@ -62,8 +62,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "ticket update",
     description: "Update a ticket",
-    usage: "storybloq ticket update <id> [--status <value>] [--title <value>] [--type <value>] [--phase <value>] [--order <number>] [--description <value>] [--stdin] [--parent-ticket <value>] [--keep-absent <value>] [--node <value>] [--force] [--clear-cites-rulings] [--add-cites-ruling <value>] [--resolution-kind <kind>] [--reason <text>] [--blocked-by <value>] [--add-blocked-by <value>] [--cross-node-blocked-by <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--git-check] [--commit] [--format <json|md>]",
-    flags: ["--status", "--title", "--type", "--phase", "--order", "--description", "--stdin", "--parent-ticket", "--keep-absent", "--node", "--force", "--clear-cites-rulings", "--add-cites-ruling", "--resolution-kind", "--reason", "--blocked-by", "--add-blocked-by", "--cross-node-blocked-by", "--cites-ruling", "--priority", "--waiting-on", "--git-check", "--format", "--commit"],
+    usage: "storybloq ticket update <id> [--status <value>] [--title <value>] [--type <value>] [--phase <value>] [--order <number>] [--description <value>] [--stdin] [--parent-ticket <value>] [--keep-absent <value>] [--node <value>] [--force] [--clear-cites-rulings] [--add-cites-ruling <value>] [--owner-line <value>] [--resolution-kind <kind>] [--reason <text>] [--blocked-by <value>] [--add-blocked-by <value>] [--cross-node-blocked-by <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--git-check] [--commit] [--format <json|md>]",
+    flags: ["--status", "--title", "--type", "--phase", "--order", "--description", "--stdin", "--parent-ticket", "--keep-absent", "--node", "--force", "--clear-cites-rulings", "--add-cites-ruling", "--owner-line", "--resolution-kind", "--reason", "--blocked-by", "--add-blocked-by", "--cross-node-blocked-by", "--cites-ruling", "--priority", "--waiting-on", "--git-check", "--format", "--commit"],
   },
   {
     name: "ticket meta",
@@ -212,8 +212,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "phase rename",
     description: "Rename/update phase metadata",
-    usage: "storybloq phase rename <id> [--name <value>] [--label <value>] [--description <value>] [--summary <value>] [--commit] [--format <json|md>]",
-    flags: ["--name", "--label", "--description", "--summary", "--format", "--commit"],
+    usage: "storybloq phase rename <id> [--name <value>] [--label <value>] [--description <value>] [--summary <value>] [--goal-date <value>] [--commit] [--format <json|md>]",
+    flags: ["--name", "--label", "--description", "--summary", "--goal-date", "--format", "--commit"],
   },
   {
     name: "phase move",
@@ -542,7 +542,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "duet spawn",
-    description: "Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). A --dir without .story uses the pen's board. Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns",
+    description: "Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus. Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns",
     usage: "storybloq duet spawn [--name <value>] [--pen <value>] [--bounds <refs>] [--arrangement auto|none] [--model <value>] [--dir <value>] [--role <value>] [--permission-mode <mode>] [--terminal <app>] [--auto-load=false] [--pen-task-id <id>] [--continue <file>] [--print] [--recover [--open-line <id>]] [--format <json|md>]",
     flags: ["--name", "--pen", "--bounds", "--arrangement", "--model", "--dir", "--role", "--permission-mode", "--terminal", "--auto-load", "--pen-task-id", "--continue", "--print", "--recover", "--open-line", "--format"],
   },
@@ -812,7 +812,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "bus setup",
-    description: "Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive overrides unread noncritical v1 delivery, v1->v2 upgrade only.",
+    description: "Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.",
     usage: "storybloq bus setup [--client <claude|codex>] [--task-id <value>] [--surface <claude_cli|codex_cli|codex_desktop>] [--delivery <live|poll>] [--wake <never|idle>] [--session-name <value>] [--transport-address <value>] [--replace <value>] [--force-archive] [--format <md|json>]",
     flags: ["--client", "--task-id", "--surface", "--delivery", "--wake", "--session-name", "--transport-address", "--replace", "--force-archive", "--format"],
   },
@@ -1031,6 +1031,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     description: "Bundle storybloq-feedback notes locally; sends nothing",
     usage: "storybloq feedback export [--skip-secrets-scan]",
     flags: ["--skip-secrets-scan"],
+  },
+  {
+    name: "state render",
+    description: "Print and cache the owner view",
+    usage: "storybloq state render --role <value> [--format <json|md>]",
+    flags: ["--role", "--format"],
   },
   {
     name: "gate-ack list",

@@ -2591,6 +2591,10 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   type: "boolean",
                   describe: "Clear all cited rulings",
                 })
+                .option("node", {
+                  type: "string",
+                  describe: "Node name (orchestrator only)",
+                })
                 .option("resolution-kind", {
                   type: "string",
                   describe: "Why the issue was closed (fixed, wontfix, duplicate, superseded, not_reproducible)",
@@ -2660,6 +2664,13 @@ export function registerIssueCommand(yargs: Argv): Argv {
               process.exitCode = ExitCode.USER_ERROR;
               return;
             }
+            // ISS-1429 T5: the same node targeting ticket update has.
+            const eff = resolveRootWithNode(root, argv.node as string | undefined, true, format);
+            if (!eff.ok) {
+              writeOutput(eff.output, format);
+              process.exitCode = ExitCode.USER_ERROR;
+              return;
+            }
             try {
               const aliased = applyFieldAliases("issue", { impact: argv.impact as string | undefined, description: argv.description as string | undefined });
               let impact = aliased.args.impact as string | undefined;
@@ -2696,7 +2707,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   waitingOn: argv["waiting-on"] as string | undefined,
                 },
                 format,
-                root,
+                eff.root,
                 { keepAbsent: argv["keep-absent"] as KeepAbsentField[] | undefined },
               ));
               writeOutput(applyHandlerWarnings(result.output, format, result.warnings ?? []), format);
@@ -4431,7 +4442,8 @@ export function registerRulingCommand(yargs: Argv): Argv {
                     ...SPLIT_LIST,
                     describe:
                       "Ticket or issue this ruling binds (repeatable). Adds the new ruling id to that item's citesRulings, " +
-                      "which is how the ruling reaches an agent working the item. Never replaces existing citations.",
+                      "which is how the ruling reaches an agent working the item. Never replaces existing citations. " +
+                      "On an orchestrator, node:ref is checked and the reply prints the command that cites it on the node; .:ref is the root's own item.",
                   },
                 },
               ),

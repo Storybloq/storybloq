@@ -1553,7 +1553,9 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       cites: z.array(z.union([z.string(), z.object({ ref: TicketRefSchema, kind: z.literal("checkpoint-answer"), ...rulingAnswerState })])).optional().describe(
         "Ticket or issue refs this ruling binds. Adds the new ruling id to each item's citesRulings, which is how " +
         "the ruling reaches an agent working the item. Unions with existing citations; never replaces them. An " +
-        "unresolvable ref refuses the whole create. A checkpoint-answer entry also answers that checkpoint.",
+        "unresolvable ref refuses the whole create. A checkpoint-answer entry also answers that checkpoint. " +
+        "On an orchestrator, node:ref is checked and the reply gives the command that cites it on the node " +
+        "(never written here); .:ref is the root's own item.",
       ),
       answers: z.object({ id: TicketRefSchema, ...rulingAnswerState }).optional().describe("Checkpoint this ruling answers, resolved in the same write"),
       clientTaskId: z.string().max(128).optional().describe("Caller identity, if not inferable from the environment"),

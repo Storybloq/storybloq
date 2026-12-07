@@ -19,6 +19,7 @@ import {
 } from "../../core/ruling-loader.js";
 import { isIssueShapedRef, isTicketShapedRef } from "../../core/review-coverage.js";
 import { resolveOrchestratorRoot } from "../../federation/resolver.js";
+import { preflightCrossBoardCites, nodeCiteCommands, type NodeCiteTarget } from "../../core/cross-board-cites.js";
 import { formatRulingCurrentMd, rulingCurrent } from "../../core/ruling-current.js";
 import { prepareRulingAnswersUnlocked, rulingInputForAnswers, type CheckpointAnswer } from "../../core/checkpoint-lifecycle.js";
 import type { ProjectState } from "../../core/project-state.js";
@@ -681,7 +682,11 @@ export async function handleRulingCreate(
   const recordedBy = rulingCreatePreflight(args.attribution, args.clientTaskId);
   const answerList: CheckpointAnswer[] = [...(args.answers ? [args.answers] : []), ...(args.citesAnswers ?? [])];
   // A typed answer citation is also an ordinary citation of its checkpoint.
-  const cites = [...(args.cites ?? []), ...(args.citesAnswers ?? []).map((a) => a.id)];
+  // ISS-1429: a checkpoint answered here is always this board's own item, so
+  // it is cited as `.:<id>` and never meets the cross-board bare-ref rule.
+  let cites = [...(args.cites ?? []), ...(args.citesAnswers ?? []).map((a) => `.:${a.id}`)];
+  // ISS-1429 T1: node items are validated read-only and never written here.
+  let nodeTargets: NodeCiteTarget[] = [];
   const by = answerList.length > 0 ? await resolveActor(root, args.actor) : "";
 
   let created: Ruling | undefined;
@@ -693,6 +698,11 @@ export async function handleRulingCreate(
   // every cited create would fail five seconds in. Same verdict either way,
   // different symptom, and the symptom is what a future debugger will see.
   await withProjectLock(root, { strict: true }, async (loadResult) => {
+    if (cites.length > 0) {
+      const split = await preflightCrossBoardCites(root, loadResult.state, cites);
+      cites = split.local;
+      nodeTargets = split.nodes;
+    }
     let targets: CitedTarget[] = [];
     const ruling = buildAcceptedRuling(rulingInputForAnswers(loadResult.state, args, answerList), recordedBy, loadResult.state.config, root, () => {
       targets = resolveCitedTargets(loadResult.state, cites);
@@ -815,7 +825,30 @@ export async function handleRulingCreate(
   });
 
   if (!created) throw new Error("Ruling not created");
-  return { output: formatRulingCreateResult(created, format) };
+  if (nodeTargets.length === 0) return { output: formatRulingCreateResult(created, format) };
+  return { output: formatCrossBoardCreate(created, nodeTargets, format) };
+}
+
+const CREATE_NOT_IDEMPOTENT =
+  "Do not repeat this create: it is not idempotent, and a second run records a second ruling. "
+  + "If this reply is lost, find the ruling with `storybloq ruling list` on this board (by its text and date), then run only the commands below.";
+
+/** ISS-1429 T1/T2/T4: the root ruling plus, per node item, the exact command that cites it there. */
+function formatCrossBoardCreate(ruling: Ruling, targets: readonly NodeCiteTarget[], format: OutputFormat): string {
+  const toCite = targets.map((t) => ({ node: t.node, kind: t.kind, id: t.id, displayId: t.displayId, linked: t.linked, ...nodeCiteCommands(t, ruling.id) }));
+  if (format === "json") {
+    const base = JSON.parse(formatRulingCreateResult(ruling, format)) as { data: Record<string, unknown> };
+    base.data.toCite = toCite;
+    base.data.note = CREATE_NOT_IDEMPOTENT;
+    return JSON.stringify(base, null, 2);
+  }
+  const lines = [formatRulingCreateResult(ruling, format), "", "Not yet cited on its node (create writes the root board only). Run each, here (MCP) or in the node checkout (CLI); running one twice is a no-op:"];
+  for (const t of toCite) {
+    lines.push(`- ${t.node}:${t.displayId}`, `  MCP: ${t.mcp}`, `  CLI: ${t.cli}`);
+    if (!t.linked) lines.push(`  Warning: ${t.node} is not linked to this root, so its own reads will not show the ruling; run \`storybloq node link <root>\` in that node.`);
+  }
+  lines.push("", CREATE_NOT_IDEMPOTENT);
+  return lines.join("\n");
 }
 
 async function pathExists(path: string): Promise<boolean> {

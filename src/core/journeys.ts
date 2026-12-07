@@ -5,11 +5,12 @@
  * Journeys are read here, by the journey commands and validate, and are not
  * part of ProjectState in this slice. Nothing in this file writes.
  */
-import { readdirSync } from "node:fs";
+import { existsSync, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { JourneySchema, type Journey } from "../models/journey.js";
 import { JOURNEY_CANONICAL_ID_REGEX } from "../models/types.js";
 import type { Ticket } from "../models/ticket.js";
+import { mdFieldMax } from "../cli/commands/watch.js";
 import { readBoundedFileDetailed } from "./bounded-read.js";
 import { isActiveLifecycle, type ProjectState } from "./project-state.js";
 import { hasOwnerCheckpoint } from "./owner-checkpoint.js";
@@ -18,10 +19,12 @@ import { derivesComplete, ticketRefNormalizer } from "./ticket-counts.js";
 
 /** Most bytes one journey file may hold. */
 export const JOURNEY_FILE_MAX_BYTES = 256 * 1024;
+/** Directory entries examined, journeys accepted, and bytes read, per load. */
+export const JOURNEY_SCAN_BUDGET = { entries: 5000, journeys: 2000, bytes: 16 * 1024 * 1024 };
 
 export interface JourneyLoadWarning {
   readonly file: string;
-  readonly reason: "read" | "parse" | "schema" | "filename";
+  readonly reason: "read" | "parse" | "schema" | "filename" | "containment";
   readonly message: string;
 }
 
@@ -29,27 +32,80 @@ export interface JourneyLoad {
   /** Journeys that loaded. */
   readonly journeys: readonly Journey[];
   readonly warnings: readonly JourneyLoadWarning[];
+  /** Null when every entry was examined; otherwise the budget that stopped the scan. */
+  readonly incomplete: null | "entries" | "journeys" | "bytes" | "directory";
 }
 
-/** Reads `.story/journeys/*.json`. A bad file is a warning, never fatal. */
-export function loadJourneys(root: string): JourneyLoad {
-  const dir = join(root, ".story", "journeys");
-  const warnings: JourneyLoadWarning[] = [];
-  let names: string[];
+const isRealDir = (p: string): boolean => {
   try {
-    names = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { journeys: [], warnings };
-    return { journeys: [], warnings: [{ file: ".story/journeys", reason: "read", message: `cannot list journeys: ${(err as Error).message}` }] };
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
   }
-  const loaded: { file: string; journey: Journey }[] = [];
+};
+
+/**
+ * Reads `.story/journeys/*.json` under the canonical project root. `.story` and
+ * `journeys` must be real directories, and each entry a regular file whose
+ * resolved target is exactly its expected path; anything else is a warning.
+ * Enumeration is incremental and bounded (JOURNEY_SCAN_BUDGET); a reached
+ * budget marks the load incomplete. A bad file is a warning, never fatal.
+ */
+export function loadJourneys(root: string, budget = JOURNEY_SCAN_BUDGET): JourneyLoad {
+  const warnings: JourneyLoadWarning[] = [];
+  let canon: string;
+  try {
+    canon = realpathSync(root);
+  } catch (err) {
+    return { journeys: [], warnings: [{ file: ".story", reason: "read", message: `cannot resolve the project root: ${(err as Error).message}` }], incomplete: "directory" };
+  }
+  const story = join(canon, ".story");
+  const dir = join(story, "journeys");
+  if (!existsSync(dir) && isRealDir(story)) return { journeys: [], warnings, incomplete: null };
+  if (!isRealDir(story) || !isRealDir(dir)) {
+    return { journeys: [], warnings: [{ file: ".story/journeys", reason: "containment", message: "not a real directory under the project root (a symlink or another file type); no journey is read" }], incomplete: "directory" };
+  }
+  const names: string[] = [];
+  let incomplete: JourneyLoad["incomplete"] = null;
+  let handle;
+  try {
+    handle = opendirSync(dir);
+  } catch (err) {
+    return { journeys: [], warnings: [{ file: ".story/journeys", reason: "read", message: `cannot list journeys: ${(err as Error).message}` }], incomplete: "directory" };
+  }
+  try {
+    let entries = 0;
+    for (let e = handle.readSync(); e !== null; e = handle.readSync()) {
+      if (++entries > budget.entries) { incomplete = "entries"; break; }
+      if (e.name.endsWith(".json")) names.push(e.name);
+    }
+  } finally {
+    handle.closeSync();
+  }
+  names.sort();
+  const journeys: Journey[] = [];
+  let bytes = 0;
   for (const name of names) {
     const file = `.story/journeys/${name}`;
-    const read = readBoundedFileDetailed(join(dir, name), JOURNEY_FILE_MAX_BYTES);
+    const path = join(dir, name);
+    let st;
+    try {
+      st = lstatSync(path);
+    } catch (err) {
+      warnings.push({ file, reason: "read", message: `cannot read: ${(err as Error).message}` });
+      continue;
+    }
+    if (!st.isFile()) { warnings.push({ file, reason: "containment", message: "not a regular file (a symlink or another type); not read" }); continue; }
+    if (journeys.length >= budget.journeys) { incomplete = "journeys"; break; }
+    if (bytes + st.size > budget.bytes) { incomplete = "bytes"; break; }
+    const read = readBoundedFileDetailed(path, JOURNEY_FILE_MAX_BYTES);
     if (read.kind !== "ok") {
       warnings.push({ file, reason: "read", message: read.kind === "absent" ? "vanished while reading" : `cannot read: ${read.reason}` });
       continue;
     }
+    if (read.target !== path) { warnings.push({ file, reason: "containment", message: "resolves outside its expected path; not read" }); continue; }
+    bytes += read.bytes.length;
     let raw: unknown;
     try {
       raw = JSON.parse(read.text);
@@ -62,15 +118,11 @@ export function loadJourneys(root: string): JourneyLoad {
       warnings.push({ file, reason: "schema", message: `fails the journey schema: ${parsed.error.issues.map((i) => i.path.join(".") || "(root)").join(", ")}` });
       continue;
     }
-    if (`${parsed.data.id}.json` !== name) {
-      warnings.push({ file, reason: "filename", message: `the file name does not match its id` });
-      continue;
-    }
-    loaded.push({ file, journey: parsed.data });
+    // A file's name must equal its id, so two files can never claim one id.
+    if (`${parsed.data.id}.json` !== name) { warnings.push({ file, reason: "filename", message: "the file name does not match its id" }); continue; }
+    journeys.push(parsed.data);
   }
-  // A file's name must equal its id, so two files can never claim one id.
-  const journeys = loaded.map((l) => l.journey);
-  return { journeys, warnings };
+  return { journeys, warnings, incomplete };
 }
 
 export const isActiveJourney = (j: Journey): boolean => j.lifecycle === undefined || j.lifecycle === "active";
@@ -81,14 +133,18 @@ export const journeyTitleKey = (t: string): string => t.trim().toLocaleLowerCase
 export type JourneyLookup =
   | { readonly kind: "ok"; readonly journey: Journey }
   | { readonly kind: "not-found" }
+  /** The scan was incomplete, so absence or uniqueness cannot be shown. */
+  | { readonly kind: "unknown" }
   | { readonly kind: "ambiguous"; readonly matches: readonly Journey[] };
 
 /** By exact hash (any lifecycle), else by a title matching exactly one ACTIVE journey. */
-export function lookupJourney(journeys: readonly Journey[], ref: string): JourneyLookup {
+export function lookupJourney(journeys: readonly Journey[], ref: string, complete = true): JourneyLookup {
   if (JOURNEY_CANONICAL_ID_REGEX.test(ref)) {
     const j = journeys.find((x) => x.id === ref);
-    return j ? { kind: "ok", journey: j } : { kind: "not-found" };
+    return j ? { kind: "ok", journey: j } : complete ? { kind: "not-found" } : { kind: "unknown" };
   }
+  // An incomplete scan cannot show a title is unique, so a title lookup is refused rather than guessed.
+  if (!complete) return { kind: "unknown" };
   const key = journeyTitleKey(ref);
   const matches = journeys.filter((j) => isActiveJourney(j) && journeyTitleKey(j.title) === key);
   if (matches.length === 1) return { kind: "ok", journey: matches[0]! };
@@ -130,10 +186,11 @@ export function projectJourney(state: ProjectState, journey: Journey): JourneyPr
   const unresolved: { ref: string; reason: "missing" | "ambiguous" | "cycle" }[] = [];
   const seenLeaf = new Set<string>();
   const seenNode = new Set<string>();
-  const umbrellas = new Set<string>();
   let overlaps = 0;
 
+  const traversed = new Set<string>();
   const walk = (ref: string, stack: Set<string>): void => {
+    traversed.add(ref);
     if (duplicates.has(ref)) { excluded.push({ ref, reason: "duplicate-id" }); return; }
     const t = byId.get(ref);
     if (!t) {
@@ -147,10 +204,10 @@ export function projectJourney(state: ProjectState, journey: Journey): JourneyPr
       unresolved.push({ ref, reason: claims > 1 ? "ambiguous" : "missing" });
       return;
     }
+    traversed.add(t.id);
     if (stack.has(t.id)) { unresolved.push({ ref: t.id, reason: "cycle" }); return; }
     const kids = childrenOf.get(t.id) ?? [];
     if (kids.length > 0 && state.umbrellaIDs.has(t.id)) {
-      umbrellas.add(t.id);
       if (seenNode.has(t.id)) { overlaps++; return; }
       seenNode.add(t.id);
       stack.add(t.id);
@@ -165,8 +222,11 @@ export function projectJourney(state: ProjectState, journey: Journey): JourneyPr
   };
   for (const c of journey.children) walk(c, new Set<string>());
 
+  // The loader's ancestry analysis: an omitted record that could be, or sit under, ANY ticket this
+  // journey reached (apparent leaves included, since a leaf whose only child was omitted looks like one).
+  const reach = state.omittedReach();
   const uncertainFiles = state.omittedTickets
-    .filter((o) => (o.parentage === "unknown" ? umbrellas.size > 0 : o.parentage === "ref" && typeof o.parentTicket === "string" && umbrellas.has(normalize(o.parentTicket))))
+    .filter((_, i) => { const r = reach[i]!; return r.every || r.ids.some((id) => traversed.has(id)); })
     .map((o) => o.file);
   return { leaves, excluded, unresolved, uncertainFiles, overlaps, complete: unresolved.length === 0 };
 }
@@ -228,7 +288,8 @@ export interface JourneyFinding {
 /** validate's journey warnings. Never errors: a journey never fails validate in this slice. */
 export function journeyFindings(root: string, state: ProjectState): JourneyFinding[] {
   const load = loadJourneys(root);
-  const out: JourneyFinding[] = load.warnings.map((w) => ({ level: "warning", code: "journey_unreadable", message: `${w.file}: ${w.message}`, entity: null }));
+  const out: JourneyFinding[] = load.warnings.map((w) => ({ level: "warning", code: "journey_unreadable", message: `${mdFieldMax(w.file, 200)}: ${mdFieldMax(w.message, 400)}`, entity: null }));
+  if (load.incomplete !== null) out.push({ level: "warning", code: "journey_scan_incomplete", message: `the journey scan stopped early (${load.incomplete} limit); journey findings are incomplete`, entity: null });
   const titles = new Map<string, number>();
   for (const j of load.journeys) if (isActiveJourney(j)) titles.set(journeyTitleKey(j.title), (titles.get(journeyTitleKey(j.title)) ?? 0) + 1);
   const ids = new Set(state.tickets.map((t) => t.id));

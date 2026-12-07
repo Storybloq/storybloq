@@ -19,7 +19,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "status",
     description:
-      "Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to a delivery summary.",
+      "Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to enabled, daemonState, deliveryMode, pendingMessages, unacknowledgedCritical, nextActions.",
     usage: "storybloq status [--format <json|md>] [--client-task-id <value>] [--compact]",
     flags: ["--format", "--client-task-id", "--compact"],
   },
@@ -362,7 +362,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "capability list",
-    description: "List the capability inventory with each entry's EFFECTIVE status (stored flag plus a HEAD freshness check). --status filters on the effective status",
+    description: "List the capability inventory with each entry's EFFECTIVE status (stored flag + HEAD freshness). --status filters on the effective status",
     usage: "storybloq capability list [--status <current|review>] [--skip-check] [--digest] [--full] [--format <json|md>]",
     flags: ["--status", "--skip-check", "--digest", "--full", "--format"],
   },
@@ -374,7 +374,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "capability match",
-    description: "Find capabilities a task may already be covered by, from its paths, title or phase. Bounded to the inventory and says so: no match never means no implementation exists",
+    description: "Find capabilities a task may already be covered by, from its paths, title or phase. Inventory-bounded: no match never means no implementation exists",
     usage: "storybloq capability match [--path <value>] [--title <value>] [--phase <value>] [--format <json|md>]",
     flags: ["--path", "--title", "--phase", "--format"],
   },
@@ -404,7 +404,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "capability restore",
-    description: "Restore one capability entry to its projection at --from, refused unless it still matches its projection at --expect. Rewrites only that entry, never deletes",
+    description: "Restore one capability entry to its projection at --from, refused unless it still matches its --expect projection. Rewrites only that entry, never deletes",
     usage: "storybloq capability restore <id> --from <oid> --expect <oid> [--commit] [--format <json|md>]",
     flags: ["--from", "--expect", "--format", "--commit"],
   },
@@ -458,13 +458,13 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "term restore",
-    description: "Restore one term to its projection at --from, refused unless it still matches its projection at --expect. Rewrites only that term, never deletes",
+    description: "Restore one term to its projection at --from, refused unless it still matches its --expect projection. Rewrites only that term, never deletes",
     usage: "storybloq term restore <id> --from <oid> --expect <oid> [--commit] [--format <json|md>]",
     flags: ["--from", "--expect", "--format", "--commit"],
   },
   {
     name: "ledger restore",
-    description: "Restore one ruling, note or issue file to its bytes at --from, refused unless it still matches its projection at --expect. Never deletes; an accepted ruling is never rewritten",
+    description: "Restore one ruling, note or issue file to its bytes at --from, refused unless it still matches its --expect projection. Never deletes; an accepted ruling is never rewritten",
     usage: "storybloq ledger restore <path> --from <oid> --expect <oid> [--commit] [--format <json|md>]",
     flags: ["--from", "--expect", "--format", "--commit"],
   },
@@ -806,7 +806,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "bus init",
-    description: "Low-level Bus v2 init (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.",
+    description: "Low-level Bus v2 init. Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.",
     usage: "storybloq bus init [--format <md|json>]",
     flags: ["--format"],
   },
@@ -1033,8 +1033,14 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--skip-secrets-scan"],
   },
   {
+    name: "journey get",
+    description: "Show one",
+    usage: "storybloq journey get <ref> [--format <json|md>]",
+    flags: ["--format"],
+  },
+  {
     name: "journey list",
-    description: "List; get <ref> for one",
+    description: "List",
     usage: "storybloq journey list [--all] [--scope <value>] [--format <json|md>]",
     flags: ["--all", "--scope", "--format"],
   },

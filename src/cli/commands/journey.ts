@@ -8,63 +8,110 @@ import { ExitCode } from "../../core/output-formatter.js";
 import type { CommandResult } from "../types.js";
 import type { Journey } from "../../models/journey.js";
 
-const MAX_LIST = 500;
+/** Journeys shown per list; items shown per array; warnings and ambiguous matches shown; output bytes. */
+export const JOURNEY_READ_LIMITS = { journeys: 100, items: 50, warnings: 20, matches: 20, bytes: 64 * 1024 };
 
-export async function handleJourneyRead(root: string, args: { ref?: string; all?: boolean; scope?: string }, format: "md" | "json"): Promise<CommandResult> {
+/** The first `n` of `xs`, with the exact total and how many were left out. */
+const capped = <T>(xs: readonly T[], n: number) => ({ shown: xs.slice(0, n), total: xs.length, omitted: Math.max(0, xs.length - n) });
+
+export async function handleJourneyRead(root: string, args: { ref?: string; all?: boolean; scope?: string }, format: "md" | "json", limits = JOURNEY_READ_LIMITS): Promise<CommandResult> {
   const { loadProjectNoRecover } = await import("../../core/project-loader.js");
   const { loadJourneys, lookupJourney, projectJourney, deriveJourneyState, isActiveJourney } = await import("../../core/journeys.js");
   const { mdFieldMax } = await import("./watch.js");
+  const one = (v: string, max = 200) => mdFieldMax(v, max);
   const { state } = await loadProjectNoRecover(root);
   const load = loadJourneys(root);
-  let chosen: readonly Journey[];
+  const scanNote = load.incomplete === null ? null : `the journey scan stopped early (${load.incomplete} limit); results are incomplete`;
+  let candidates: readonly Journey[];
   if (args.ref !== undefined) {
-    const found = lookupJourney(load.journeys, args.ref);
-    if (found.kind === "not-found") return { output: `No journey matches "${mdFieldMax(args.ref, 200)}" (by hash, or by the title of one active journey).`, exitCode: ExitCode.USER_ERROR };
+    const found = lookupJourney(load.journeys, args.ref, load.incomplete === null);
+    if (found.kind === "unknown") return { output: `Refused: ${scanNote}, so "${one(args.ref)}" cannot be resolved with certainty; use a hash of a loaded journey.`, exitCode: ExitCode.USER_ERROR };
+    if (found.kind === "not-found") return { output: `No journey matches "${one(args.ref)}" (by hash, or by the title of one active journey).`, exitCode: ExitCode.USER_ERROR };
     if (found.kind === "ambiguous") {
-      return { output: `Refused: the title matches ${found.matches.length} active journeys; use a hash:\n${found.matches.map((j) => `- ${j.id}: ${mdFieldMax(j.title, 200)}`).join("\n")}`, exitCode: ExitCode.USER_ERROR };
+      const m = capped(found.matches, limits.matches);
+      return {
+        output: [`Refused: the title matches ${m.total} active journeys; use a hash:`, ...m.shown.map((j) => `- ${j.id}: ${one(j.title)}`), ...(m.omitted > 0 ? [`- ${m.omitted} more not shown`] : [])].join("\n"),
+        exitCode: ExitCode.USER_ERROR,
+      };
     }
-    chosen = [found.journey];
+    candidates = [found.journey];
   } else {
-    chosen = load.journeys.filter((j) => (args.all || isActiveJourney(j)) && (args.scope === undefined || j.scope === args.scope));
+    candidates = load.journeys.filter((j) => (args.all || isActiveJourney(j)) && (args.scope === undefined || j.scope === args.scope));
   }
-  const rows = chosen.map((j) => {
+  // Choose what is shown first, then project only that.
+  const picked = capped(candidates, limits.journeys);
+  const rows = picked.shown.map((j) => {
     const p = projectJourney(state, j);
     return { journey: j, projection: p, state: deriveJourneyState(j, p) };
   });
-  const partial = load.warnings.length > 0;
+  const warns = capped(load.warnings, limits.warnings);
+  const partial = load.warnings.length > 0 || load.incomplete !== null;
+  const detail = args.ref !== undefined;
+
   if (format === "json") {
-    return {
-      output: JSON.stringify({
-        partial,
-        journeyWarnings: load.warnings,
-        journeys: rows.slice(0, MAX_LIST).map((r) => ({
+    const body = (n: number) => ({
+      partial,
+      scanIncomplete: load.incomplete,
+      journeyWarnings: { shown: warns.shown.map((w) => ({ ...w, file: one(w.file), message: one(w.message, 400) })), total: warns.total, omitted: warns.omitted },
+      journeys: rows.slice(0, n).map((r) => {
+        const arr = <T>(xs: readonly T[]) => capped(xs, limits.items);
+        return {
           id: r.journey.id, title: r.journey.title, scope: r.journey.scope, lifecycle: r.journey.lifecycle ?? "active",
-          state: r.state.state, detail: r.state.detail, counts: r.state.counts,
-          leaves: r.projection.leaves.map((t) => t.id), excluded: r.projection.excluded, unresolved: r.projection.unresolved,
-          uncertainFiles: r.projection.uncertainFiles, complete: r.projection.complete,
-          ...(args.ref !== undefined ? { children: r.journey.children, notes: r.journey.notes ?? null } : {}),
-        })),
-        total: rows.length,
-        truncated: rows.length > MAX_LIST,
-      }, null, 2),
-      exitCode: ExitCode.OK,
-    };
+          state: r.state.state, detail: r.state.detail, counts: r.state.counts, complete: r.projection.complete,
+          leaves: arr(r.projection.leaves.map((t) => t.id)),
+          excluded: arr(r.projection.excluded),
+          unresolved: arr(r.projection.unresolved),
+          uncertainFiles: arr(r.projection.uncertainFiles.map((f) => one(f))),
+          ...(detail ? { children: arr(r.journey.children), notes: r.journey.notes ?? null } : {}),
+        };
+      }),
+      total: picked.total,
+      omitted: picked.total - n,
+    });
+    let n = rows.length;
+    let text = JSON.stringify(body(n), null, 2);
+    while (n > 0 && Buffer.byteLength(text, "utf-8") > limits.bytes) text = JSON.stringify(body(--n), null, 2);
+    return { output: text, exitCode: ExitCode.OK };
   }
-  const lines: string[] = [];
-  if (partial) lines.push(`Partial: ${load.warnings.length} journey file(s) unreadable (${load.warnings.map((w) => `${w.file}: ${w.reason}`).join("; ")})`, "");
-  if (rows.length === 0) lines.push(args.ref === undefined ? "No journeys." : "");
-  for (const r of rows.slice(0, MAX_LIST)) {
+
+  const head: string[] = [];
+  if (scanNote) head.push(`Partial: ${scanNote}`);
+  if (warns.total > 0) {
+    head.push(`Partial: ${warns.total} journey file(s) unreadable`);
+    for (const w of warns.shown) head.push(`- ${one(w.file)}: ${w.reason}`);
+    if (warns.omitted > 0) head.push(`- ${warns.omitted} more not shown`);
+  }
+  if (head.length > 0) head.push("");
+  if (rows.length === 0 && !detail) head.push("No journeys.");
+  const blocks = rows.map((r) => {
     const j = r.journey;
-    lines.push(`- ${j.id} [${j.scope}${j.lifecycle && j.lifecycle !== "active" ? `, ${j.lifecycle}` : ""}] ${mdFieldMax(j.title, 200)}`);
-    lines.push(`  - ${r.state.state}: ${r.state.detail}`);
-    if (args.ref !== undefined) {
-      lines.push(`  - Tickets: ${r.projection.leaves.map((t) => t.id).join(", ") || "none"}`);
-      for (const u of r.projection.unresolved) lines.push(`  - Unresolved: ${u.ref} (${u.reason})`);
-      for (const e of r.projection.excluded) lines.push(`  - Left out: ${e.ref} (${e.reason})`);
-      for (const f of r.projection.uncertainFiles) lines.push(`  - Unreadable, could belong here: ${f}`);
-      if (j.notes) lines.push(`  - Notes: ${mdFieldMax(j.notes, 2000)}`);
+    const lines = [`- ${j.id} [${j.scope}${j.lifecycle && j.lifecycle !== "active" ? `, ${j.lifecycle}` : ""}] ${one(j.title)}`, `  - ${r.state.state}: ${r.state.detail}`];
+    if (detail) {
+      const list = <T>(label: string, xs: readonly T[], show: (x: T) => string) => {
+        const c = capped(xs, limits.items);
+        for (const x of c.shown) lines.push(`  - ${label}: ${show(x)}`);
+        if (c.omitted > 0) lines.push(`  - ${c.omitted} more ${label.toLowerCase()} not shown (of ${c.total})`);
+      };
+      const leaves = capped(r.projection.leaves, limits.items);
+      lines.push(`  - Tickets (${leaves.total}): ${leaves.shown.map((t) => t.id).join(", ") || "none"}${leaves.omitted > 0 ? `, ${leaves.omitted} more not shown` : ""}`);
+      list("Unresolved", r.projection.unresolved, (u) => `${one(u.ref)} (${u.reason})`);
+      list("Left out", r.projection.excluded, (e) => `${one(e.ref)} (${e.reason})`);
+      list("Unreadable, could belong here", r.projection.uncertainFiles, (f) => one(f));
+      if (j.notes) lines.push(`  - Notes: ${one(j.notes, 2000)}`);
     }
+    return lines.join("\n");
+  });
+  const out = [...head];
+  let used = Buffer.byteLength(out.join("\n"), "utf-8");
+  let shown = 0;
+  for (const b of blocks) {
+    const cost = Buffer.byteLength(b + "\n", "utf-8");
+    if (used + cost > limits.bytes - 256) break;
+    out.push(b);
+    used += cost;
+    shown++;
   }
-  if (rows.length > MAX_LIST) lines.push(`- ${rows.length - MAX_LIST} more journeys not shown`);
-  return { output: lines.join("\n").trimEnd(), exitCode: ExitCode.OK };
+  const notShown = picked.total - shown;
+  if (notShown > 0) out.push(`- ${notShown} more journeys not shown (of ${picked.total}; output limit)`);
+  return { output: out.join("\n").trimEnd(), exitCode: ExitCode.OK };
 }

@@ -5,3 +5,4 @@ dist-test/
 
 # T-538 S5a: the eval bundle (scripts/build-eval.mjs), never shipped
 .eval-dist/
+.eval-dist.*/

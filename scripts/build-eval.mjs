@@ -12,7 +12,7 @@
 //   (--tsup-only is the child process buildEval runs in the package root)
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -69,15 +69,16 @@ export function builtDigest(root) {
   }
 }
 
-/** Builds when the digest differs from the recorded one (or `force`); returns the digest and whether it built. */
-export async function buildEval(root, { force = false } = {}) {
-  const digest = evalInputDigest(root);
-  if (!force && builtDigest(root) === digest && existsSync(join(root, EVAL_DIST, "eval-mcp.js")) && existsSync(join(root, EVAL_DIST, "eval-cli.js")) && existsSync(join(root, EVAL_DIST, "eval-helper.js")) && existsSync(join(root, EVAL_DIST, EVAL_METAFILE))) {
-    return { digest, built: false };
-  }
-  // tsup reads its config from the working directory: build in a child process run in `root`, never by chdir.
+const BUNDLE_FILES = ["eval-mcp.js", "eval-cli.js", "eval-helper.js", EVAL_METAFILE];
+
+function isCurrent(root, digest) {
+  return builtDigest(root) === digest && BUNDLE_FILES.every((f) => existsSync(join(root, EVAL_DIST, f)));
+}
+
+/** The real build: tsup in a child process run in `root` (it reads its config from the working directory), into `outDir`. */
+async function tsupBuild(root, outDir) {
   // Spawned, not spawnSync, so a caller's event loop (a vitest worker's RPC) keeps running through the build.
-  const child = spawn(process.execPath, [join(root, "scripts", "build-eval.mjs"), "--tsup-only"], { cwd: root, stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(process.execPath, [join(root, "scripts", "build-eval.mjs"), "--tsup-only", "--out", outDir], { cwd: root, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (d) => { stderr += String(d); });
   const status = await new Promise((done, fail) => {
@@ -85,8 +86,77 @@ export async function buildEval(root, { force = false } = {}) {
     child.on("close", done);
   });
   if (status !== 0) throw new Error(`eval build failed (exit ${status}): ${stderr}`);
-  writeFileSync(join(root, EVAL_DIST, "build-input.json"), JSON.stringify({ evalInputDigest: digest }, null, 2) + "\n");
-  return { digest, built: true };
+  // The bundler keys its record by the output directory it wrote to; name the directory the bundle is served from.
+  const meta = join(outDir, EVAL_METAFILE);
+  const tmpPrefix = `${relative(root, outDir).split(sep).join("/")}/`;
+  writeFileSync(meta, readFileSync(meta, "utf-8").split(JSON.stringify(tmpPrefix).slice(1, -1)).join(`${EVAL_DIST}/`));
+}
+
+/** The build lock: a directory created atomically, holding the owner's pid. A lock whose owner is gone is taken over. */
+export const EVAL_LOCK = `${EVAL_DIST}.lock`;
+const LOCK_WAIT_MS = 180_000;
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+}
+
+async function acquireLock(root, waitMs) {
+  const lock = join(root, EVAL_LOCK);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      writeFileSync(join(lock, "owner"), String(process.pid));
+      return lock;
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+      let owner = NaN;
+      try { owner = Number(readFileSync(join(lock, "owner"), "utf-8")); } catch { /* the owner file is not written yet */ }
+      if (Number.isInteger(owner) && owner > 0 && !pidAlive(owner)) {
+        rmSync(lock, { recursive: true, force: true });
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(`eval build: ${EVAL_LOCK} held by pid ${owner} for over ${waitMs} ms`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
+/**
+ * Builds when the digest differs from the recorded one (or `force`); returns the digest and whether it built.
+ *
+ * Safe when several processes call it at once (vitest workers, a global setup, a human): one builder at a time
+ * under EVAL_LOCK; the others wait, then find the bundle current. The build goes to a temp directory with its
+ * digest record, and only a complete bundle is moved into EVAL_DIST, so no caller reads a half-written one.
+ * The swap is two renames (the old bundle aside, then the new one in); between them EVAL_DIST is briefly absent,
+ * which only a rebuild with changed inputs can cause.
+ */
+export async function buildEval(root, { force = false, build = tsupBuild, lockWaitMs = LOCK_WAIT_MS } = {}) {
+  const digest = evalInputDigest(root);
+  if (!force && isCurrent(root, digest)) return { digest, built: false };
+  const lock = await acquireLock(root, lockWaitMs);
+  const tag = `${process.pid}-${Date.now().toString(36)}`;
+  const tmp = join(root, `${EVAL_DIST}.tmp-${tag}`);
+  const old = join(root, `${EVAL_DIST}.old-${tag}`);
+  try {
+    // Another caller may have built while this one waited.
+    if (!force && isCurrent(root, digest)) return { digest, built: false };
+    await build(root, tmp);
+    writeFileSync(join(tmp, "build-input.json"), JSON.stringify({ evalInputDigest: digest }, null, 2) + "\n");
+    const dist = join(root, EVAL_DIST);
+    if (existsSync(dist)) renameSync(dist, old);
+    renameSync(tmp, dist);
+    return { digest, built: true };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    rmSync(old, { recursive: true, force: true });
+    rmSync(lock, { recursive: true, force: true });
+  }
 }
 
 // The script's own path, as a file path (a URL's pathname keeps a space percent-encoded), with symlinks resolved on
@@ -99,7 +169,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     await build({
       config: "tsup.config.ts",
       entry: { "eval-mcp": "scripts/eval-fault-mcp.ts", "eval-cli": "scripts/eval-fault-mcp.ts", "eval-helper": "scripts/eval-helper.ts" },
-      outDir: EVAL_DIST,
+      outDir: process.argv.includes("--out") ? process.argv[process.argv.indexOf("--out") + 1] : EVAL_DIST,
       dts: false,
       clean: true,
       metafile: true,

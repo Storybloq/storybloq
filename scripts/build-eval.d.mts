@@ -7,4 +7,9 @@ export declare function helperClosure(root: string): string[];
 export declare const EVAL_INPUTS: readonly string[];
 export declare function evalInputDigest(root: string): string;
 export declare function builtDigest(root: string): string | null;
-export declare function buildEval(root: string, options?: { force?: boolean }): Promise<{ digest: string; built: boolean }>;
+export declare const EVAL_LOCK: string;
+/** Safe under concurrent callers: one builder under EVAL_LOCK, a temp build swapped in whole. `build` and `lockWaitMs` are test seams. */
+export declare function buildEval(
+  root: string,
+  options?: { force?: boolean; build?: (root: string, outDir: string) => Promise<void>; lockWaitMs?: number },
+): Promise<{ digest: string; built: boolean }>;

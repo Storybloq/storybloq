@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { withProjectLock, writeConfigUnlocked } from "../../core/project-loader.js";
 import { writeOrchestratorPointer } from "../../core/orchestrator-link.js";
+import { observeRelationship, registerNode, type RegisterResult } from "../../core/node-register.js";
 import {
   NodeNameSchema,
   NodeSchema,
@@ -238,6 +239,8 @@ export async function handleNodeAdd(
 export interface NodeLinkOptions {
   /** Absent means "revalidate and rewrite whatever is already recorded". */
   orchestrator?: string;
+  /** T-577: replace a pointer that names a DIFFERENT orchestrator (refused without it). */
+  force?: boolean;
 }
 
 /**
@@ -310,7 +313,7 @@ export async function handleNodeLink(
     };
   }
 
-  const result = await writeOrchestratorPointer(root, target);
+  const result = await writeOrchestratorPointer(root, target, { refuseOther: opts.force !== true });
   if (!result.ok) {
     return { output: formatError("invalid_input", result.reason, format), exitCode: ExitCode.USER_ERROR };
   }
@@ -338,6 +341,71 @@ function readConfigForLink(root: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+export interface NodeRegisterOptions {
+  path: string;
+  as?: string;
+}
+
+const TWO_WRITES_NOTE =
+  "Registration performs two separate writes to two boards (the root's registry, then the node's pointer) and is not atomic: it can leave a partial state, which running register again completes.";
+
+const STATE_TEXT: Record<RegisterResult["state"], string> = {
+  registered: "registered: the root lists the node and the node points here",
+  "root-only": "root-only: the root lists the node; the node does not point here yet (the root reads down, the node does not read up)",
+  "node-only": "node-only: the node points here but the root does not list it",
+  "not-registered": "not registered: the root does not list the node",
+  unknown: "unknown: the final state could not be read",
+};
+
+/**
+ * T-577: register a repository as a node of this root and link its pointer
+ * back, as two separate writes (see core/node-register.ts). Exit 0 only when
+ * the observed final state is registered; otherwise the exact state and the
+ * commands that finish or undo it.
+ */
+export async function handleNodeRegister(
+  opts: NodeRegisterOptions,
+  format: OutputFormat,
+  root: string,
+): Promise<CommandResult> {
+  const outcome = await registerNode(root, opts.path, opts.as !== undefined ? { as: opts.as } : {});
+  if (!("steps" in outcome)) {
+    return { output: formatError("invalid_input", `Nothing registered: ${outcome.refused}`, format), exitCode: ExitCode.USER_ERROR };
+  }
+  const r = outcome;
+  const exitCode = r.ok ? ExitCode.OK : ExitCode.USER_ERROR;
+  if (format === "json") {
+    const data = {
+      name: r.name,
+      node: r.node,
+      root: r.root,
+      steps: r.steps,
+      observed: r.observed,
+      membership: r.membership,
+      state: r.state,
+      partial: !r.ok,
+      nodeFilesWritten: r.nodeFilesWritten,
+      ...(r.ok ? {} : { finish: r.finish, undo: r.undo }),
+      note: TWO_WRITES_NOTE,
+    };
+    return { output: JSON.stringify(successEnvelope(data), null, 2), exitCode };
+  }
+  const lines: string[] = [
+    r.ok ? `Registered node "${r.name}" (${r.node}).` : `Registration of "${r.name}" (${r.node}) is NOT complete.`,
+    `- Root step: ${r.steps.root.outcome}${r.steps.root.reason ? ` (${r.steps.root.reason})` : ""}`,
+    `- Node step: ${r.steps.node.outcome}${r.steps.node.reason ? ` (${r.steps.node.reason})` : ""}`,
+    `- Observed: ${STATE_TEXT[r.state]}${r.observed.detail ? ` [node: ${r.observed.relationship}, ${r.observed.detail}]` : ""}${r.membership.detail ? ` [root entry: ${r.membership.state}, ${r.membership.detail}]` : ""}`,
+  ];
+  if (r.nodeFilesWritten.length > 0) {
+    lines.push(`- Written in the node's repository (not committed here; commit it there): ${r.nodeFilesWritten.join(", ")}`);
+  }
+  if (!r.ok) {
+    lines.push("", "To finish:", ...r.finish.map((c) => `  ${c}`), "To undo:", ...r.undo.map((c) => `  ${c}`));
+  }
+  lines.push("", TWO_WRITES_NOTE);
+  return { output: lines.join("\n"), exitCode };
 }
 
 export interface NodeRemoveOptions {
@@ -633,6 +701,26 @@ export function handleNodeList(ctx: CommandContext): CommandResult {
 
   const nodes = (config.nodes as Record<string, Record<string, unknown>>) ?? {};
   const entries = Object.entries(nodes);
+  // T-577: the link marker, from a bounded read-only read of each node's
+  // pointer. Unreadable is "unknown", never "linked".
+  let rootReal: string;
+  try {
+    rootReal = realpathSync(ctx.root);
+  } catch {
+    rootReal = ctx.root;
+  }
+  const linkOf = (node: Record<string, unknown>): string => {
+    const p = typeof node.path === "string" ? node.path : "";
+    if (p === "") return "unknown";
+    let real: string;
+    try {
+      real = realpathSync(resolve(rootReal, expandTilde(p)));
+    } catch {
+      return "unknown";
+    }
+    const rel = observeRelationship(real, rootReal).relationship;
+    return rel === "unlinked" ? "listed-but-unlinked" : rel;
+  };
 
   if (entries.length === 0) {
     if (ctx.format === "json") {
@@ -649,13 +737,14 @@ export function handleNodeList(ctx: CommandContext): CommandResult {
       role: node.role ?? "",
       health: node.health ?? "grey",
       dependsOn: Array.isArray(node.dependsOn) ? node.dependsOn : [],
+      link: linkOf(node),
     }));
     return { output: JSON.stringify(successEnvelope({ nodes: nodeList }), null, 2) };
   }
 
   const lines: string[] = ["# Nodes", ""];
-  const header = "| Name | Path | Stack | Role | Health | Depends On |";
-  const sep = "|------|------|-------|------|--------|------------|";
+  const header = "| Name | Path | Stack | Role | Health | Depends On | Link |";
+  const sep = "|------|------|-------|------|--------|------------|------|";
   lines.push(header, sep);
 
   for (const [name, node] of entries) {
@@ -664,7 +753,7 @@ export function handleNodeList(ctx: CommandContext): CommandResult {
     const role = (node.role as string) ?? "";
     const health = (node.health as string) ?? "grey";
     const deps = Array.isArray(node.dependsOn) ? (node.dependsOn as string[]).join(", ") : "";
-    lines.push(`| ${name} | ${path} | ${stack} | ${role} | ${health} | ${deps} |`);
+    lines.push(`| ${name} | ${path} | ${stack} | ${role} | ${health} | ${deps} | ${linkOf(node)} |`);
   }
 
   return { output: lines.join("\n") };

@@ -97,3 +97,13 @@ export function recordRequiredCommitTarget(absPath: string): void {
 export function recordUserFileTarget(absPath: string): void {
   boardWriteContext.getStore()?.targets.set(absPath, "write");
 }
+
+/**
+ * T-577: runs `fn` with NO recorder active, so a write it makes is never
+ * recorded into the caller's targets (and never reaches a `--commit`).
+ * `node register` writes the node's pointer, a file in ANOTHER repository,
+ * through this; the command reports that file itself, for its owner to commit.
+ */
+export function runOutsideBoardWriteContext<T>(fn: () => Promise<T>): Promise<T> {
+  return boardWriteContext.exit(fn);
+}

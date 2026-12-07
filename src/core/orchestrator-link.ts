@@ -1,3 +1,5 @@
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { resolveNodePath } from "../federation/resolver.js";
 import { loadProject, withProjectLock, writeConfigUnlocked } from "./project-loader.js";
 import type { Config } from "../models/config.js";
@@ -28,11 +30,52 @@ import type { Config } from "../models/config.js";
  */
 export type OrchestratorLinkResult =
   | { readonly ok: true; readonly orchestratorRoot: string; readonly unchanged: boolean }
-  | { readonly ok: false; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      /**
+       * T-577: why. `other-root`: the node already points at a different board
+       * (`current` names it) and the caller asked to refuse that. `drift`: the
+       * config file changed between the locked read and the write, so nothing
+       * was written. `check`: the caller's in-lock check refused. Absent: the
+       * target could not be used.
+       */
+      readonly code?: "other-root" | "drift" | "check";
+      readonly current?: string;
+    };
+
+export interface OrchestratorLinkOptions {
+  /** T-577: refuse when the node already points at a DIFFERENT board (plain `node link` without --force; `node register`). */
+  readonly refuseOther?: boolean;
+  /** T-577: re-run inside the node's lock; a returned string refuses with that reason. */
+  readonly checkInLock?: () => string | undefined;
+  /** Test seam: runs inside the lock after the snapshot is read (the drift rows). */
+  readonly afterSnapshot?: () => Promise<void> | void;
+}
+
+/** T-577: the canonical form of a recorded pointer, as the reader resolves it; undefined when it cannot be resolved. */
+export function canonicalPointer(nodeRoot: string, pointer: string): string | undefined {
+  const resolved = resolveNodePath(pointer, nodeRoot);
+  if (resolved.absolutePath === undefined) return undefined;
+  try {
+    return realpathSync(resolved.absolutePath);
+  } catch {
+    return undefined;
+  }
+}
+
+function readConfigBytes(nodeRoot: string): string | undefined {
+  try {
+    return readFileSync(join(nodeRoot, ".story", "config.json"), "utf-8");
+  } catch {
+    return undefined;
+  }
+}
 
 export async function writeOrchestratorPointer(
   nodeRoot: string,
   orchestratorPath: string,
+  opts: OrchestratorLinkOptions = {},
 ): Promise<OrchestratorLinkResult> {
   // The same resolution the reader will perform, run here so a pointer that
   // could never be followed is refused at the moment it is written rather than
@@ -53,10 +96,35 @@ export async function writeOrchestratorPointer(
   // is being run in, which is ordinary, and reads a board it does not own,
   // which must never take a lock there.
   await withProjectLock(nodeRoot, { strict: false }, async () => {
+    const refused = opts.checkInLock?.();
+    if (refused !== undefined) {
+      outcome = { ok: false, code: "check", reason: refused };
+      return;
+    }
+    // T-577: the bytes this decision is based on. Edits present in this
+    // snapshot are preserved by the write below; a change after it refuses.
+    const before = readConfigBytes(nodeRoot);
     const { state } = await loadProject(nodeRoot);
+    await opts.afterSnapshot?.();
     const current = (state.config as unknown as Record<string, unknown>).orchestrator;
-    if (current === orchestratorRoot) {
-      outcome = { ok: true, orchestratorRoot, unchanged: true };
+    if (typeof current === "string" && current !== "") {
+      const canonical = current === orchestratorRoot ? orchestratorRoot : canonicalPointer(nodeRoot, current);
+      if (canonical === orchestratorRoot) {
+        outcome = { ok: true, orchestratorRoot, unchanged: true };
+        return;
+      }
+      if (opts.refuseOther) {
+        outcome = {
+          ok: false,
+          code: "other-root",
+          current,
+          reason: `this project already belongs to the orchestrator at ${current}; nothing was changed (run \`storybloq node link --force <path>\` here to move it)`,
+        };
+        return;
+      }
+    }
+    if (readConfigBytes(nodeRoot) !== before) {
+      outcome = { ok: false, code: "drift", reason: "the project's config changed while linking; nothing was written" };
       return;
     }
     await writeConfigUnlocked(

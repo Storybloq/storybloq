@@ -1,0 +1,325 @@
+import { execFileSync } from "node:child_process";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, isAbsolute, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { withProjectLock, writeConfigUnlocked } from "./project-loader.js";
+import { canonicalPointer, writeOrchestratorPointer } from "./orchestrator-link.js";
+import { runOutsideBoardWriteContext } from "./board-write-recorder.js";
+import { NodeNameSchema, RESERVED_NODE_NAMES, validateOrchestratorOverlay } from "../models/federation-config.js";
+import type { Config } from "../models/config.js";
+
+/**
+ * T-577: `storybloq node register <path>`, run from a federation root.
+ *
+ * Two EXISTING operations in sequence, each under its own board's lock and
+ * through its own existing config write: step 1 adds the node to the root's
+ * registry (the `node add` logic, under the ROOT lock); step 2 records the
+ * root in the node's pointer (the `node link` logic, under the NODE lock). No
+ * write to one board is ever made while the other board's lock is held, and
+ * there is no new lock primitive.
+ *
+ * NOT ATOMIC, and not claimed to be: registration performs two separate writes
+ * to two boards and can leave a partial state. Root-only (the root lists the
+ * node, the node has no pointer here) is a supported, ASYMMETRIC state: the
+ * root already reads and, where allowed, writes down into the node; the node
+ * does not yet read up. It is the state `node add` alone has always produced.
+ * It is detected (`node list` marks it), completed by running register again,
+ * and reported with the commands that finish or undo it whenever step 2 does
+ * not succeed.
+ *
+ * The intended entry and both boards' canonical identities are captured at
+ * the start (T1). Each step re-checks them inside its own lock, and after the
+ * steps the root's membership is read again before completion is reported, so
+ * an entry removed or redirected between the steps is reported, not hidden.
+ * The remaining race: another command can still change either board after
+ * that final observation; what is reported is what was observed.
+ *
+ * After the steps, the relationship is OBSERVED with a bounded read-only read
+ * of the node's pointer (T3); a failed write never implies an absent pointer.
+ *
+ * T-520 still stands (the root never writes into another checkout) with this
+ * single explicit exception: the person names the node's path in the command.
+ * The node's file is never recorded for the root's `--commit`; it is reported
+ * for the node's owner to commit there.
+ */
+
+export const NODE_CONFIG_MAX_BYTES = 1024 * 1024;
+export const POINTER_READ_MAX_BYTES = 256 * 1024;
+
+export interface BoardIdentity {
+  readonly real: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+
+function expandTilde(p: string): string {
+  return p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p;
+}
+
+/**
+ * Path safety for a board this command writes (3.3): its realpath is a
+ * directory, `.story` is a real directory, `.story/config.json` a regular file
+ * of at most 1 MiB, and it is the top level of a non-bare git repository (a
+ * board nested in another repository without its own is refused; a separate
+ * nested repository or a worktree is accepted). A git error refuses.
+ */
+export function checkBoard(path: string): { ok: true; id: BoardIdentity } | { ok: false; reason: string } {
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return { ok: false, reason: `path does not exist: ${path}` };
+  }
+  try {
+    const st = statSync(real);
+    if (!st.isDirectory()) return { ok: false, reason: `not a directory: ${real}` };
+    const story = lstatSync(join(real, ".story"));
+    if (!story.isDirectory()) return { ok: false, reason: `${real}/.story is not a real directory (a link or a file)` };
+    const cfg = lstatSync(join(real, ".story", "config.json"));
+    if (!cfg.isFile()) return { ok: false, reason: `${real}/.story/config.json is not a regular file` };
+    if (cfg.size > NODE_CONFIG_MAX_BYTES) return { ok: false, reason: `${real}/.story/config.json is larger than 1 MiB` };
+    let out: string;
+    try {
+      out = execFileSync("git", ["-C", real, "rev-parse", "--is-bare-repository", "--show-toplevel"], {
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 10_000,
+      });
+    } catch {
+      return { ok: false, reason: `${real} is not inside a git repository (git rev-parse failed)` };
+    }
+    const [bare, top] = out.trim().split("\n");
+    if (bare !== "false" || !top) return { ok: false, reason: `${real}: git reported no work tree` };
+    let topReal: string;
+    try {
+      topReal = realpathSync(top);
+    } catch {
+      return { ok: false, reason: `${real}: cannot resolve the git top level` };
+    }
+    if (topReal !== real) return { ok: false, reason: `${real} is not the top level of its own git repository (it is inside ${topReal})` };
+    return { ok: true, id: { real, dev: st.dev, ino: st.ino } };
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return { ok: false, reason: `${real}: ${code === "ENOENT" ? "no .story/config.json" : `filesystem error ${code ?? "unknown"}`}` };
+  }
+}
+
+export type Relationship = "linked" | "unlinked" | "another-root" | "unknown";
+
+export interface Observation {
+  readonly relationship: Relationship;
+  readonly detail?: string;
+}
+
+/**
+ * The node's pointer, read without a lock and bounded: the config must be a
+ * regular file of at most 256 KiB that parses. Anything unreadable is
+ * `unknown`, never `linked` and never `unlinked`.
+ */
+export function observeRelationship(nodeReal: string, rootReal: string): Observation {
+  const path = join(nodeReal, ".story", "config.json");
+  let raw: string;
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile()) return { relationship: "unknown", detail: "the node's config is not a regular file" };
+    if (st.size > POINTER_READ_MAX_BYTES) return { relationship: "unknown", detail: "the node's config is too large to read here" };
+    raw = readFileSync(path, "utf-8");
+  } catch (err: unknown) {
+    return { relationship: "unknown", detail: `the node's config cannot be read (${(err as NodeJS.ErrnoException).code ?? "error"})` };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { relationship: "unknown", detail: "the node's config does not parse" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { relationship: "unknown", detail: "the node's config is not an object" };
+  const pointer = (parsed as Record<string, unknown>).orchestrator;
+  if (pointer === undefined || pointer === null || pointer === "") return { relationship: "unlinked" };
+  if (typeof pointer !== "string") return { relationship: "unknown", detail: "the node's pointer is not a path" };
+  const canonical = canonicalPointer(nodeReal, pointer);
+  if (canonical === undefined) return { relationship: "unknown", detail: `the node's pointer ${pointer} cannot be resolved` };
+  if (canonical === rootReal) return { relationship: "linked" };
+  return { relationship: "another-root", detail: canonical };
+}
+
+/** The canonical path of a registry entry, resolved as the root reads it; undefined when it cannot be resolved. */
+function entryReal(rootReal: string, entry: unknown): string | undefined {
+  const p = (entry as { path?: unknown } | null)?.path;
+  if (typeof p !== "string" || p === "") return undefined;
+  const expanded = expandTilde(p);
+  try {
+    return realpathSync(isAbsolute(expanded) ? expanded : resolve(rootReal, expanded));
+  } catch {
+    return undefined;
+  }
+}
+
+export type Membership = "listed" | "absent" | "redirected" | "unknown";
+
+/** The root's registry entry for `name`, read without a lock after the steps (T1). */
+export function observeMembership(rootReal: string, name: string, nodeReal: string): { state: Membership; detail?: string } {
+  let config: Record<string, unknown>;
+  try {
+    config = JSON.parse(readFileSync(join(rootReal, ".story", "config.json"), "utf-8")) as Record<string, unknown>;
+  } catch {
+    return { state: "unknown", detail: "the root's config cannot be read" };
+  }
+  const nodes = (config.nodes ?? {}) as Record<string, unknown>;
+  if (!Object.hasOwn(nodes, name)) return { state: "absent" };
+  const real = entryReal(rootReal, nodes[name]);
+  if (real === nodeReal) return { state: "listed" };
+  return { state: "redirected", detail: real ?? "an unresolvable path" };
+}
+
+export type RootStep = "added" | "present" | "refused" | "failed";
+export type NodeStep = "linked" | "already-linked" | "refused" | "failed" | "not-run";
+export type RegistrationState = "registered" | "root-only" | "node-only" | "not-registered" | "unknown";
+
+export interface RegisterResult {
+  readonly ok: boolean;
+  readonly name: string;
+  readonly node: string;
+  readonly root: string;
+  readonly steps: {
+    readonly root: { readonly outcome: RootStep; readonly reason?: string };
+    readonly node: { readonly outcome: NodeStep; readonly reason?: string };
+  };
+  readonly observed: Observation;
+  readonly membership: { readonly state: Membership; readonly detail?: string };
+  readonly state: RegistrationState;
+  readonly nodeFilesWritten: readonly string[];
+  readonly finish: readonly string[];
+  readonly undo: readonly string[];
+}
+
+export type RegisterOutcome = RegisterResult | { readonly ok: false; readonly refused: string };
+
+function stateOf(membership: Membership, rel: Relationship): RegistrationState {
+  if (membership === "unknown" || rel === "unknown") return "unknown";
+  const listed = membership === "listed";
+  if (listed && rel === "linked") return "registered";
+  if (listed) return "root-only";
+  if (rel === "linked") return "node-only";
+  return "not-registered";
+}
+
+/** Test seam: runs between step 1 and step 2 (deterministic interleaving rows). */
+export interface RegisterHooks {
+  readonly betweenSteps?: () => Promise<void> | void;
+  /** Passed to the link step's afterSnapshot seam. */
+  readonly duringLink?: () => Promise<void> | void;
+}
+
+export async function registerNode(
+  rootPath: string,
+  nodeArg: string,
+  opts: { as?: string } = {},
+  hooks: RegisterHooks = {},
+): Promise<RegisterOutcome> {
+  const rootCheck = checkBoard(rootPath);
+  if (!rootCheck.ok) return { ok: false, refused: `the root: ${rootCheck.reason}` };
+  const nodeCheck = checkBoard(resolve(expandTilde(nodeArg)));
+  if (!nodeCheck.ok) return { ok: false, refused: `the node: ${nodeCheck.reason}` };
+  const root = rootCheck.id;
+  const node = nodeCheck.id;
+  if (node.real === root.real) return { ok: false, refused: "the node is the root itself" };
+  const name = opts.as ?? basename(node.real).toLowerCase();
+  const nameResult = NodeNameSchema.safeParse(name);
+  if (!nameResult.success) {
+    return { ok: false, refused: `invalid node name "${name}": ${nameResult.error.issues.map((i) => i.message).join(", ")}${opts.as ? "" : " (pass --as <name>)"}` };
+  }
+  if (RESERVED_NODE_NAMES.includes(name)) return { ok: false, refused: `node name "${name}" is reserved (pass --as <name>)` };
+
+  /** The snapshot each step re-checks inside its own lock (T1). */
+  const sameNode = (): string | undefined => {
+    const again = checkBoard(node.real);
+    if (!again.ok) return `the node changed: ${again.reason}`;
+    if (again.id.dev !== node.dev || again.id.ino !== node.ino) return "the node's directory was replaced while registering";
+    return undefined;
+  };
+
+  // Step 1: the root side, under the ROOT lock only.
+  let rootStep = { outcome: "failed", reason: "did not run" } as { outcome: RootStep; reason?: string };
+  try {
+    await withProjectLock(root.real, { strict: false }, async ({ state }) => {
+      const config = state.config as unknown as Record<string, unknown>;
+      if (config.type !== "orchestrator") {
+        rootStep = { outcome: "refused", reason: "this project is not a federation root (`storybloq init --type orchestrator`)" };
+        return;
+      }
+      const changed = sameNode();
+      if (changed) {
+        rootStep = { outcome: "refused", reason: changed };
+        return;
+      }
+      const nodes = (config.nodes ?? {}) as Record<string, unknown>;
+      for (const [other, entry] of Object.entries(nodes)) {
+        if (other !== name && entryReal(root.real, entry) === node.real) {
+          rootStep = { outcome: "refused", reason: `this path is already registered as "${other}"` };
+          return;
+        }
+      }
+      if (Object.hasOwn(nodes, name)) {
+        if (entryReal(root.real, nodes[name]) === node.real) {
+          rootStep = { outcome: "present" };
+          return;
+        }
+        rootStep = { outcome: "refused", reason: `the name "${name}" is taken by another path (pass --as <name>)` };
+        return;
+      }
+      const updated = { ...config, nodes: { ...nodes, [name]: { path: node.real } } };
+      const overlay = validateOrchestratorOverlay(updated);
+      if (!overlay.valid) {
+        rootStep = { outcome: "refused", reason: `validation failed: ${overlay.errors.join("; ")}` };
+        return;
+      }
+      await writeConfigUnlocked(updated as unknown as Config, root.real);
+      rootStep = { outcome: "added" };
+    });
+  } catch (err: unknown) {
+    rootStep = { outcome: "failed", reason: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (rootStep.outcome === "refused" || rootStep.outcome === "failed") {
+    return { ok: false, refused: rootStep.reason ?? "the root step failed" };
+  }
+
+  await hooks.betweenSteps?.();
+
+  // Step 2: the node side, under the NODE lock only, outside the recorder.
+  let nodeStep: { outcome: NodeStep; reason?: string } = { outcome: "not-run" };
+  const written: string[] = [];
+  try {
+    const link = await runOutsideBoardWriteContext(() =>
+      writeOrchestratorPointer(node.real, root.real, { refuseOther: true, checkInLock: sameNode, ...(hooks.duringLink ? { afterSnapshot: hooks.duringLink } : {}) }),
+    );
+    if (link.ok) {
+      nodeStep = { outcome: link.unchanged ? "already-linked" : "linked" };
+      if (!link.unchanged) written.push(join(node.real, ".story", "config.json"));
+    } else {
+      nodeStep = { outcome: "refused", reason: link.reason };
+    }
+  } catch (err: unknown) {
+    nodeStep = { outcome: "failed", reason: err instanceof Error ? err.message : String(err) };
+  }
+
+  const observed = observeRelationship(node.real, root.real);
+  const membership = observeMembership(root.real, name, node.real);
+  const state = stateOf(membership.state, observed.relationship);
+  const finish = [`storybloq node register ${node.real}   (from ${root.real})`, `storybloq node link ${root.real}   (from ${node.real})`];
+  const undo = [`storybloq node remove ${name}   (from ${root.real})`];
+  return {
+    ok: state === "registered",
+    name,
+    node: node.real,
+    root: root.real,
+    steps: { root: rootStep, node: nodeStep },
+    observed,
+    membership,
+    state,
+    nodeFilesWritten: written,
+    finish,
+    undo,
+  };
+}

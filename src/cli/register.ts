@@ -202,6 +202,7 @@ import { handleDispatchRecommend, handleDispatch } from "./commands/dispatch.js"
 import {
   handleNodeAdd,
   handleNodeLink,
+  handleNodeRegister,
   resolveOrchestratorArg,
   handleNodeRemove,
   handleNodeUpdate,
@@ -5800,6 +5801,50 @@ export function registerNodeCommand(yargs: Argv): Argv {
           },
         )
         .command(
+          "register <path>",
+          "Register a repository as a node and link it back (run from the root; two separate writes to two boards, not atomic: can leave a partial state that running it again completes)",
+          (y: Argv) => addCommitOption(((y2) =>
+            addFormatOption(
+              y2
+                .positional("path", {
+                  type: "string",
+                  demandOption: true,
+                  describe: "Path to the node repository (relative to this shell's directory)",
+                })
+                .option("as", {
+                  type: "string",
+                  describe: "Node name (default: the directory name, lower-cased)",
+                }),
+            ))(y)),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            const root = (
+              await import("../core/project-root-discovery.js")
+            ).discoverProjectRoot();
+            if (!root) {
+              writeOutput(formatError("not_found", "No .story/ project found.", format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+              return;
+            }
+            try {
+              const result = await runBoardWrite(argv, format, async () => handleNodeRegister(
+                {
+                  path: resolveOrchestratorArg(argv.path, process.cwd()) ?? String(argv.path),
+                  ...(typeof argv.as === "string" ? { as: argv.as } : {}),
+                },
+                format,
+                root,
+              ));
+              writeOutput(result.output, format);
+              process.exitCode = result.exitCode ?? ExitCode.OK;
+            } catch (err: unknown) {
+              const message = err instanceof Error ? err.message : String(err);
+              writeOutput(formatError("io_error", message, format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+            }
+          },
+        )
+        .command(
           "link [orchestrator]",
           "Record which orchestrator THIS project belongs to (run from the node)",
           (y: Argv) => addCommitOption(((y2) =>
@@ -5807,7 +5852,12 @@ export function registerNodeCommand(yargs: Argv): Argv {
               y2.positional("orchestrator", {
                 type: "string",
                 describe: "Path to the orchestrator project (defaults to the recorded one, revalidated)",
-              }),
+              })
+                .option("force", {
+                  type: "boolean",
+                  default: false,
+                  describe: "Replace a pointer that names a different orchestrator",
+                }),
             ))(y)),
           async (argv) => {
             const format = parseOutputFormat(argv.format);
@@ -5823,7 +5873,7 @@ export function registerNodeCommand(yargs: Argv): Argv {
               const result = await runBoardWrite(argv, format, async () => handleNodeLink(
                 // T-520: resolved against the SHELL's directory, not the
                 // project root -- see `resolveOrchestratorArg`.
-                { orchestrator: resolveOrchestratorArg(argv.orchestrator, process.cwd()) },
+                { orchestrator: resolveOrchestratorArg(argv.orchestrator, process.cwd()), force: argv.force === true },
                 format,
                 root,
               ));

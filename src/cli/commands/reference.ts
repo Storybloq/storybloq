@@ -889,10 +889,16 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--path", "--stack", "--role", "--kind", "--summary", "--depends-on", "--link", "--format", "--commit"],
   },
   {
+    name: "node register",
+    description: "Register a repo as a node and link it back: two separate writes, may leave a partial state",
+    usage: "storybloq node register <path> [--as <value>] [--commit] [--format <json|md>]",
+    flags: ["--as", "--format", "--commit"],
+  },
+  {
     name: "node link",
     description: "Record which orchestrator this project belongs to (run from the node)",
-    usage: "storybloq node link [orchestrator] [--commit] [--format <json|md>]",
-    flags: ["--format", "--commit"],
+    usage: "storybloq node link [orchestrator] [--force] [--commit] [--format <json|md>]",
+    flags: ["--force", "--format", "--commit"],
   },
   {
     name: "node update",

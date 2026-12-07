@@ -432,6 +432,8 @@ export interface NodeScan {
   readonly visited: number;
   /** The event budget ran out: some logged events were not read, so the scan is partial. */
   readonly eventsTruncated: boolean;
+  /** ISS-1434 D: the event budget left after the scan, so later reads on the same board share it. */
+  readonly eventsLeft: number;
   readonly rows: readonly ActivityRow[];
   readonly observations: readonly (RecordInput & { readonly mtime: number })[];
 }
@@ -459,7 +461,7 @@ export function scanNode(node: string, records: Iterable<RecordInput>, w: Activi
     }
     if (budget.exhausted) { state = "partial"; break; }
   }
-  return { node, state, visited, eventsTruncated: budget.exhausted, rows, observations };
+  return { node, state, visited, eventsTruncated: budget.exhausted, eventsLeft: budget.left, rows, observations };
 }
 
 export interface WriterGroup {

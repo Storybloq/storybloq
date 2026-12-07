@@ -70,6 +70,8 @@ export type GitSnapshot =
       readonly isAncestor: (a: string, b: string) => boolean;
       readonly touchesCode: (sha: string) => boolean;
       readonly graph: GraphIndex;
+      /** ISS-1434: the default target's full ref: refs/remotes/origin/<name>, or refs/heads/<name> when origin has none. */
+      readonly defaultRef: string;
     }
   | { readonly status: "unknown"; readonly reason: UnknownReason; readonly detail?: string };
 
@@ -336,6 +338,7 @@ export async function takeGitSnapshot(root: string, opts: SnapshotOptions = {}):
       tags,
       diagnostics,
       graph,
+      defaultRef: surface.defaultRef,
       stateOf: (sha) => graph.stateOf(sha),
       isAncestor: (a, b) => graphCache.isAncestor(entry!, a, b),
       touchesCode: (sha) => graph.touchesCode(sha),

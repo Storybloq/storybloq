@@ -1,0 +1,144 @@
+/**
+ * ISS-1434 commit D1: the watch view's core wiring, through the real loader,
+ * the real coordination path and real git repositories in temp folders.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { initProject } from "../../src/core/init.js";
+import { writeArrangementUnlocked } from "../../src/core/arrangement-loader.js";
+import { coordinateDuet } from "../../src/core/duet-coordination.js";
+import type { DuetOperation } from "../../src/models/duet.js";
+import { parseActivityWindow } from "../../src/core/activity.js";
+import { mergeWatch, watchBoard, WATCH_NOT_SHOWN } from "../../src/core/watch.js";
+import { git } from "../helpers/git-fixture.js";
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const id = "a-0123456789abcdef";
+const pen = { client: "codex" as const, id: "pen-task" };
+const worker = { client: "codex" as const, id: "worker-task" };
+let root: string;
+
+beforeEach(async () => {
+  vi.stubEnv("STORYBLOQ_CLIENT", "codex");
+  vi.stubEnv("CODEX_THREAD_ID", "");
+  root = await mkdtemp(join(tmpdir(), "watch-wiring-"));
+  await initProject(root, { name: "watch" });
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+
+const wide = () => parseActivityWindow("2026-01-01T00:00:00Z", undefined, new Date(Date.now() + 60_000));
+const LIMITS = { maxScan: 20_000, maxEvents: 200_000, rows: 500, observations: 100 };
+
+async function tree(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (d: string) => {
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) await walk(p);
+      else out.push(`${p.slice(dir.length)} ${(await stat(p)).mtimeMs} ${createHash("sha256").update(await readFile(p)).digest("hex")}`);
+    }
+  };
+  await walk(dir);
+  return out.sort();
+}
+
+async function ticketFile(): Promise<{ name: string; body: Record<string, unknown> }> {
+  const dir = join(root, ".story", "tickets");
+  await writeFile(join(dir, "T-001.json"), JSON.stringify({
+    id: "T-001", title: "One", description: "", type: "task", status: "open", phase: null, order: 10,
+    createdDate: "2026-12-06", completedDate: null, blockedBy: [], parentTicket: null,
+  }, null, 2));
+  return { name: "T-001.json", body: JSON.parse(await readFile(join(dir, "T-001.json"), "utf-8")) };
+}
+
+describe("watch wiring (D1)", () => {
+  it("W1: refs are node:<stored id> with the display id beside them; two tickets sharing a display id stay two refs", async () => {
+    const { body } = await ticketFile();
+    await writeFile(join(root, ".story", "tickets", "t-zzzzzzzzzzzzzzzz.json"), JSON.stringify({ ...body, id: "t-zzzzzzzzzzzzzzzz", displayId: "T-001", title: "Twin" }, null, 2));
+    const b = await watchBoard("this", root, wide(), LIMITS);
+    const rows = b.scan.rows.filter((r) => r.kind === "ticket");
+    expect(rows.map((r) => r.ref).sort()).toEqual(["this:T-001", "this:t-zzzzzzzzzzzzzzzz"]);
+    expect(rows.map((r) => r.displayId)).toEqual(["T-001", "T-001"]);
+  });
+
+  it("W2: read-only: the board's files are byte-identical, with unchanged times, after a watch", async () => {
+    await ticketFile();
+    git(root, ["init", "-q", "-b", "main"]);
+    git(root, ["config", "user.email", "t@example.com"]);
+    git(root, ["config", "user.name", "T"]);
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-q", "-m", "T-001 start"]);
+    const before = await tree(root);
+    await watchBoard("this", root, wide(), LIMITS);
+    expect(await tree(root)).toEqual(before);
+  });
+
+  it("W3: lists the silent party through the wiring, and a cut scan is reported, never a silent complete", async () => {
+    await writeArrangementUnlocked({
+      id, lifecycle: "active", bounds: ["ISS-1434"],
+      parties: [{ role: "pen", client: pen.client, identityAnchor: pen.id }, { role: "worker", client: worker.client, identityAnchor: worker.id }],
+      gates: [{ name: "plan-review", ackRole: "pen" }], unreachability: { onIrreversibleWork: "hold", onReversibleWork: "proceed" },
+      createdDate: "2026-09-10", updatedAt: "2026-09-10T00:00:00.000Z",
+    } as any, root);
+    const st = { session: randomUUID(), revision: 0 };
+    const op = async (body: Record<string, unknown>) => {
+      const r = await coordinateDuet(root, { id, clientTaskId: pen.id, expectedSessionId: st.session, expectedRevision: st.revision, ...body } as DuetOperation) as any;
+      st.revision = r.state.revision;
+      return r;
+    };
+    const started = await op({ action: "start", expectedSessionId: null, mode: "native-return", newSessionId: st.session });
+    await op({ action: "receipt", receipt: { id: "hello", nonce: started.state.nonce, direction: "worker-to-manager", source: worker, destination: pen, mode: "native-return", senderTool: "sender", collectionTool: null, observedAt: new Date().toISOString() } });
+    await op({ action: "assign", assignment: { id: "work-1", scope: "Scope", allowedActions: ["read"], acceptance: ["A1"], nextGate: "pen review" } });
+    await new Promise((r) => setTimeout(r, 5));
+    const w = parseActivityWindow(new Date().toISOString(), undefined, new Date(Date.now() + 60_000));
+    const full = await watchBoard("this", root, w, LIMITS);
+    expect(full.scan.state).toBe("complete");
+    expect(full.seats.find((s) => s.role === "worker")).toMatchObject({ identity: "codex:worker-task", state: "silent", arrangementRef: `this:${id}` });
+    const merged = mergeWatch([full], w, LIMITS);
+    expect(merged.seats.filter((s) => s.state === "silent").map((s) => s.identity)).toEqual(["codex:worker-task"]);
+    expect(merged.notShown).toBe(WATCH_NOT_SHOWN);
+    // The seat read shares the scan's event budget: too few events left to read the seats leaves them unknown, never silent.
+    const tight = await watchBoard("this", root, w, { ...LIMITS, maxEvents: 3 });
+    expect(tight.seats.find((s) => s.role === "worker")).toMatchObject({ state: "unknown", reason: "scan partial" });
+    // A scan limit of one record: the scan says partial and no seat claims silence.
+    await ticketFile();
+    const cut = await watchBoard("this", root, w, { ...LIMITS, maxScan: 1 });
+    expect(cut.scan.state).toBe("partial");
+    expect(cut.seats.every((s) => s.state !== "silent")).toBe(true);
+    expect(mergeWatch([cut], w, LIMITS).activity.scans).toEqual([expect.objectContaining({ node: "this", state: "partial" })]);
+  });
+
+  it("W4: the remote URL read fails soft: local branch only, an unreadable remote, and a readable one; receipt rows stand throughout", async () => {
+    const cfgPath = join(root, ".story", "config.json");
+    const cfg = JSON.parse(await readFile(cfgPath, "utf-8"));
+    await writeFile(cfgPath, JSON.stringify({ ...cfg, gitState: { ...(cfg.gitState ?? {}), defaultBranch: "main" } }, null, 2));
+    git(root, ["init", "-q", "-b", "main"]);
+    git(root, ["config", "user.email", "t@example.com"]);
+    git(root, ["config", "user.name", "T"]);
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-q", "-m", "T-001 start"]);
+    const sha = git(root, ["rev-parse", "HEAD"]);
+    const { body } = await ticketFile();
+    const landing = { sha: "a".repeat(40), remote: "origin", remoteUrl: "git@github.com:x/y.git", branch: "main", priorTip: sha, landedAt: new Date().toISOString(), steps: [{ step: "push", outcome: "passed" }, { step: "verify", outcome: "passed" }] };
+    await writeFile(join(root, ".story", "tickets", "T-001.json"), JSON.stringify({ ...body, landings: [landing] }, null, 2));
+    const local = await watchBoard("this", root, wide(), LIMITS);
+    expect(local.landings.graph).toEqual({ status: "unknown", reason: "no remote-tracking default branch (local branch only)" });
+    expect(local.landings.rows.map((r) => [r.source, r.items[0]?.ref])).toEqual([["receipt", "this:T-001"]]);
+    git(root, ["update-ref", "refs/remotes/origin/main", sha]);
+    const noUrl = await watchBoard("this", root, wide(), LIMITS);
+    expect(noUrl.landings.graph).toEqual({ status: "unknown", reason: "remote URL unreadable: git remote get-url failed" });
+    expect(noUrl.landings.rows.map((r) => r.source)).toEqual(["receipt"]);
+    git(root, ["remote", "add", "origin", "https://example.invalid/x/y.git"]);
+    const ok = await watchBoard("this", root, wide(), LIMITS);
+    expect(ok.landings.graph).toEqual({ status: "complete", label: "commits reachable from origin/main committed in the window" });
+    expect(ok.landings.rows.find((r) => r.source === "graph")).toMatchObject({ key: { repoIdentity: "example.invalid/x/y", sha }, items: [{ ref: "this:T-001", displayId: "T-001" }] });
+    expect(ok.landings.rows.some((r) => r.source === "receipt")).toBe(true);
+  });
+});

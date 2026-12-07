@@ -23,6 +23,7 @@ import { registerWatchCommand } from "../../src/cli/register.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { formatWatchMd, mdField, renderWatch, MD_FIELD_MAX } from "../../src/cli/commands/watch.js";
 import { git } from "../helpers/git-fixture.js";
+import { localDateOf } from "../../src/core/local-date.js";
 import { createSession, sessionDir } from "../../src/autonomous/session.js";
 import { deriveWorkspaceId } from "../../src/autonomous/session-types.js";
 import { readLastMcpCall } from "../../src/autonomous/liveness.js";
@@ -178,7 +179,7 @@ describe("watch surface (ISS-1434 D2)", () => {
     const now = new Date().toISOString();
     const t = (id: string, displayId: string, extra: Record<string, unknown> = {}) => writeFile(join(root, ".story", "tickets", `${id}.json`), JSON.stringify({
       id, displayId, title: "x", description: "", type: "task", status: "open", phase: null, order: 10,
-      createdDate: now.slice(0, 10), createdAt: now, createdBy: "claude:task-a", completedDate: null, blockedBy: [], parentTicket: null, ...extra,
+      createdDate: localDateOf(new Date(now)), createdAt: now, createdBy: "claude:task-a", completedDate: null, blockedBy: [], parentTicket: null, ...extra,
     }, null, 2));
     await t("t-0000000000000001", "D".repeat(5_000));
     await t("t-0000000000000002", "T-9\n# evil [x](y) *b* /Users/alice/secret");
@@ -327,7 +328,7 @@ describe("watch surface (ISS-1434 D2)", () => {
       const tid = `T-00${i + 1}`;
       await writeFile(join(root, ".story", "tickets", `${tid}.json`), JSON.stringify({
         id: tid, title: `Ticket ${i + 1}`, description: "", type: "task", status: "open", phase: null, order: 10 * (i + 1),
-        createdDate: now.slice(0, 10), createdAt: now, createdBy: w, completedDate: null, blockedBy: [], parentTicket: null,
+        createdDate: localDateOf(new Date(now)), createdAt: now, createdBy: w, completedDate: null, blockedBy: [], parentTicket: null,
       }, null, 2));
     }
     const cp = await createCheckpoint(root, { title: "Ship it?", description: "", phase: null as never, owner: "owner", content: { kind: "acceptance", criteria: "Screens match", evidenceRefs: [] }, actor: "owner@example.test" });
@@ -424,7 +425,7 @@ describe("watch surface (ISS-1434 D2)", () => {
     for (let i = 1; i <= 1000; i++) {
       await writeFile(join(dir, `T-${String(i).padStart(4, "0")}.json`), JSON.stringify({
         id: `T-${String(i).padStart(4, "0")}`, title: `T ${i}`, description: "", type: "task", status: "open", phase: null, order: i,
-        createdDate: now.slice(0, 10), createdAt: now, createdBy: `claude:w${i % 3}`, completedDate: null, blockedBy: [], parentTicket: null,
+        createdDate: localDateOf(new Date(now)), createdAt: now, createdBy: `claude:w${i % 3}`, completedDate: null, blockedBy: [], parentTicket: null,
       }));
     }
     const t0 = performance.now();

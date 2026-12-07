@@ -478,7 +478,8 @@ describe("tool description contract (T-460)", () => {
     // 9e13823a, 91,978 at the T-567 head (cost 1,465). Ceiling unchanged.
     // ISS-1434 adds storybloq_watch (2026-12-06): 97,542 with it, 96,926
     // without (the tool is 616 bytes: since, until, node, format and a
-    // one-line description). Ceiling unchanged.
+    // one-line description). Ceiling unchanged. Rebased onto ISS-1448
+    // (88496d1c, 2026-12-07): 97,598 with it, 96,982 without (ISS-1448 +56).
     expect(bytes).toBeLessThan(99_000);
   });
 

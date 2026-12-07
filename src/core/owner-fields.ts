@@ -1,3 +1,8 @@
+import {
+  ARRANGEMENT_CANONICAL_ID_REGEX, GATE_ACK_CANONICAL_ID_REGEX, ISSUE_CANONICAL_ID_REGEX, ISSUE_ID_REGEX, LESSON_CANONICAL_ID_REGEX, LESSON_ID_REGEX,
+  NOTE_CANONICAL_ID_REGEX, NOTE_ID_REGEX, RULING_CANONICAL_ID_REGEX, TICKET_CANONICAL_ID_REGEX, TICKET_ID_REGEX,
+} from "../models/types.js";
+
 /**
  * T-568 S1: the two owner-facing fields and the ONE set of validators shared by
  * the write path (ticket update --owner-line, phase rename --goal-date), the
@@ -13,14 +18,18 @@
 export const OWNER_LINE_MAX_BYTES = 200;
 
 /**
- * Item references an owner-facing text must not carry, as an exact tested list:
- * display ids (T-, ISS-, N-, L- with digits), hash ids (t-, i-, n-, l-, a-, r-
- * with sixteen Crockford characters), UUIDs (session and task ids) and socket
- * addresses (uds: or a path ending in .sock).
+ * Item references an owner-facing text must not carry: display ids and hash
+ * ids built from the models' own regexes (models/types.ts), UUIDs (session and
+ * task ids) and socket addresses (uds: or a path ending in .sock).
  */
+/** A model's anchored id regex as an unanchored source, so the grammar is the repository's own (T-001a included). */
+const bare = (re: RegExp): string => re.source.replace(/^\^/, "").replace(/\$$/, "");
 const REF_PATTERNS: readonly { readonly name: string; readonly re: RegExp }[] = [
-  { name: "display id", re: /\b(?:T|ISS|N|L)-\d+\b/g },
-  { name: "hash id", re: /\b[tinlar]-[0-9a-hjkmnp-tv-z]{16}\b/g },
+  { name: "display id", re: new RegExp(`\\b(?:${[TICKET_ID_REGEX, ISSUE_ID_REGEX, NOTE_ID_REGEX, LESSON_ID_REGEX].map(bare).join("|")})\\b`, "g") },
+  {
+    name: "hash id",
+    re: new RegExp(`\\b(?:${[TICKET_CANONICAL_ID_REGEX, ISSUE_CANONICAL_ID_REGEX, NOTE_CANONICAL_ID_REGEX, LESSON_CANONICAL_ID_REGEX, ARRANGEMENT_CANONICAL_ID_REGEX, RULING_CANONICAL_ID_REGEX, GATE_ACK_CANONICAL_ID_REGEX].map(bare).join("|")})\\b`, "g"),
+  },
   { name: "uuid", re: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi },
   { name: "socket", re: /\buds:\S+|(?:^|\s)\S*\.sock\b/g },
 ];

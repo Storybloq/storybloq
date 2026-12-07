@@ -195,3 +195,83 @@ describe("T-568 V: state render", () => {
     expect(r.output).toContain(STATE_TEXT.roleRefused("resume"));
   });
 });
+
+// --- Code review X1 to X5 ---
+
+describe("T-568 X1: --format json stays one parseable document", () => {
+  it("after a failed Markdown cache write and after a failed sidecar write", async () => {
+    const root = await board();
+    await mkdir(join(root, ".story", "cache"), { recursive: true });
+    const elsewhere = await mkdtemp(join(tmpdir(), "t568-x1-"));
+    roots.push(elsewhere);
+    await symlink(elsewhere, join(root, ".story", "cache", "state"));
+    const r1 = await handleStateRender(root, "owner", "json");
+    const j1 = JSON.parse(r1.output);
+    expect(j1.cacheWarnings).toHaveLength(1);
+    expect(j1.cacheWarnings[0]).toMatch(/may be OLDER/);
+    const root2 = await board();
+    const { rename } = await import("node:fs/promises");
+    const r2 = await handleStateRender(root2, "owner", "json", new Date(), {
+      rename: async (a, b) => { if (b.endsWith("owner.json")) throw new Error("EXDEV"); await rename(a, b); },
+    });
+    const j2 = JSON.parse(r2.output);
+    expect(j2.cacheWarnings[0]).toMatch(/sidecar was not updated/);
+    expect(JSON.parse((await handleStateRender(await board(), "owner", "json")).output).cacheWarnings).toEqual([]);
+  });
+});
+
+describe("T-568 X2: the repository's own display-id grammar", () => {
+  it("a suffixed id T-001a is refused on write, replaced in stored prose, and caught by the invariant scan", async () => {
+    const root = await board();
+    await expect(handleTicketUpdate("T-001", { ownerLine: "Finish T-001a first" }, "md", root)).rejects.toThrow(/item reference/);
+    await roadmap(root, (r) => { r.phases[0]!.name = "Ship T-001a now"; });
+    const md = (await view(root)).markdown;
+    expect(md).toContain(`> Name: Ship ${P} now`);
+    expect(md).not.toContain("T-001a");
+    const { findRefs } = await import("../../src/core/owner-fields.js");
+    expect(findRefs("see T-001a")).toEqual(["display id"]);
+  });
+});
+
+describe("T-568 X3 and X4: the populations status counts", () => {
+  async function messy(): Promise<string> {
+    const root = await board();
+    // An umbrella stored open whose only leaf is complete, plus a nested umbrella.
+    await rawTicket(root, "T-010", { title: "U2", phase: "p1", status: "open" });
+    await rawTicket(root, "T-011", { title: "U3", phase: "p1", parentTicket: "T-010", status: "open" });
+    await rawTicket(root, "T-012", { title: "leaf", phase: "p1", parentTicket: "T-011", status: "complete" });
+    // Archived and deleted children of T-001, and a duplicated id.
+    await rawTicket(root, "T-020", { title: "arch", phase: "p1", parentTicket: "T-001", lifecycle: "archived", status: "open" });
+    await rawTicket(root, "T-021", { title: "del", phase: "p1", parentTicket: "T-001", lifecycle: "deleted", status: "open" });
+    await rawTicket(root, "T-070", { title: "dup", phase: "p1", status: "open" });
+    await writeFile(join(root, ".story", "tickets", "T-070-copy.json"), JSON.stringify({ ...makeTicket({ id: "T-070", phase: "p1" }), title: "dup copy" }, null, 2));
+    return root;
+  }
+  it("the owner page's totals equal status's totals", async () => {
+    const { handleStatus } = await import("../../src/cli/commands/status.js");
+    const root = await messy();
+    const { state, warnings } = await loadProject(root);
+    const status = JSON.parse((await handleStatus({ state, warnings, root, handoversDir: join(root, ".story", "handovers"), format: "json" } as never)).output).data;
+    const q = (await view(root)).json.queries as Record<string, number>;
+    expect(q["tickets.open"]).toBe(status.openTickets);
+    expect(q["issues.open"]).toBe(status.openIssues);
+  });
+  it("each path's breakdown comes from the same counted active leaves as its status", async () => {
+    const md = (await view(await messy())).markdown;
+    // T-001's only counted active leaf is T-002 (in progress); archived and deleted children are left out.
+    expect(md).toContain("  - inprogress: 0 done, 1 in progress, 0 not started");
+    // T-010 and T-011 both reach the complete leaf T-012 through the nesting.
+    expect(md.match(/  - complete: 1 done, 0 in progress, 0 not started/g)).toHaveLength(2);
+    expect(md).not.toMatch(/complete: 0 done/);
+  });
+});
+
+describe("T-568 X5: an unreadable ticket makes the phases partial", () => {
+  it("beside loaded complete tickets, the Phases section is marked partial", async () => {
+    const root = await board();
+    await rawTicket(root, "T-002", { title: "Child", phase: "p1", parentTicket: "T-001", status: "complete" });
+    const { state } = await loadProject(root);
+    const md = renderOwnerView({ state, warnings: [{ file: ".story/tickets/T-099.json" }], now: new Date() }).markdown;
+    expect(md).toMatch(/^## Phases \(partial \(1 file\(s\) unreadable\)\)$/m);
+  });
+});

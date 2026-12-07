@@ -75,9 +75,10 @@ export function renderOwnerView(input: OwnerViewInput): OwnerView {
   // Named queries: every number on the page is one of these.
   const q = {
     "phases.count": state.roadmap.phases.length,
-    "tickets.open": state.tickets.filter((t) => t.status !== "complete").length,
-    "issues.open": state.issues.filter((i) => i.status !== "resolved").length,
-    ...Object.fromEntries(ISSUE_SEVERITIES.map((s) => [`issues.open.${s}`, state.issues.filter((i) => i.status !== "resolved" && i.severity === s).length])),
+    // The populations status counts: active, identity-filtered leaf tickets and active issues.
+    "tickets.open": state.leafTicketCount - state.completeLeafTicketCount,
+    "issues.open": state.activeIssueCount,
+    ...Object.fromEntries(ISSUE_SEVERITIES.map((s) => [`issues.open.${s}`, state.activeIssues.filter((i) => i.status !== "resolved" && i.severity === s).length])),
     "checkpoints.pending": 0,
     "umbrellas.count": 0,
   } as Record<string, number>;
@@ -92,9 +93,11 @@ export function renderOwnerView(input: OwnerViewInput): OwnerView {
     };
   });
 
-  const umbrellas = state.tickets.filter((t) => state.isUmbrella(t)).map((t) => {
+  const counted = state.activeTickets.filter((t) => !state.ticketIdentity.duplicateIds.has(t.id));
+  const umbrellas = counted.filter((t) => state.isUmbrella(t)).map((t) => {
     const line = classifyOwnerLine((t as { ownerLine?: unknown }).ownerLine);
-    const children = state.umbrellaChildren(t.id);
+    // The same leaves the umbrella status is derived from, so the breakdown never contradicts it.
+    const children = state.countedActiveUmbrellaLeaves(t.id);
     const counts = {
       open: children.filter((c) => c.status === "open").length,
       inprogress: children.filter((c) => c.status === "inprogress").length,
@@ -109,7 +112,7 @@ export function renderOwnerView(input: OwnerViewInput): OwnerView {
   });
   q["umbrellas.count"] = umbrellas.length;
 
-  const checkpoints = state.tickets.filter((t) => checkpointState(t) === "pending").flatMap((t) => {
+  const checkpoints = counted.filter((t) => checkpointState(t) === "pending").flatMap((t) => {
     const p = parseOwnerCheckpoint(t);
     if (p.kind !== "ok") return [];
     const cp = p.checkpoint;
@@ -132,7 +135,8 @@ export function renderOwnerView(input: OwnerViewInput): OwnerView {
   ];
   const sections: { title: string; what: string; items: string[] }[] = [
     {
-      title: `## Phases${mark(partial.roadmap)}`,
+      // Phase status derives from tickets: an unreadable ticket (phase unknown) makes every phase partial.
+      title: `## Phases${mark(partial.roadmap + partial.tickets)}`,
       what: "phases",
       items: phases.map((p) => [`- ${p.label}: ${p.status}, ${p.goal}`, `> Name: ${p.name}`].join("\n")),
     },

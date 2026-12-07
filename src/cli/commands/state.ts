@@ -22,9 +22,11 @@ export async function handleStateRender(root: string, role: string, format: "md"
   const { replaceCacheFile } = await import("../../core/feedback-export.js");
   const loaded = await loadProjectNoRecover(root);
   const view = renderOwnerView({ state: loaded.state, warnings: loaded.warnings, now });
-  const jsonText = JSON.stringify(view.json, null, 2) + "\n";
+  const sidecar = JSON.stringify(view.json, null, 2) + "\n";
   let warning = await replaceCacheFile(root, "state", "owner.md", view.markdown, "cached snapshot", "the previous snapshot stays", fs);
-  if (warning === null) warning = await replaceCacheFile(root, "state", "owner.json", jsonText, "cached snapshot sidecar", "the previous sidecar stays", fs);
-  const body = format === "json" ? jsonText.trimEnd() : view.markdown.trimEnd();
+  if (warning === null) warning = await replaceCacheFile(root, "state", "owner.json", sidecar, "cached snapshot sidecar", "the previous sidecar stays", fs);
+  // JSON mode stays one parseable document: cache warnings are a field, never a trailing paragraph.
+  if (format === "json") return { output: JSON.stringify({ ...view.json, cacheWarnings: warning === null ? [] : [STATE_TEXT.snapshotStale(warning)] }, null, 2), exitCode: ExitCode.OK };
+  const body = view.markdown.trimEnd();
   return { output: warning === null ? body : `${body}\n\n${STATE_TEXT.snapshotStale(warning)}`, exitCode: ExitCode.OK };
 }

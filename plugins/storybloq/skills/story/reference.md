@@ -84,7 +84,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **term defer <id>** (--note, --format?, --commit?) - Record owed work on a term as a pending note, rendered pending first until term update --clear-pending
 - **term restore <id>** (--from, --expect, --format?, --commit?) - Restore one term to its projection at --from, refused unless it still matches its projection at --expect. Rewrites only that term, never deletes
 - **ledger restore <path>** (--from, --expect, --format?, --commit?) - Restore one ruling, note or issue file to its bytes at --from, refused unless it still matches its projection at --expect. Never deletes; an accepted ruling is never rewritten
-- **brief <id>** (--budget?, --rebase?, --reason?, --by?, --format?, --commit?) - Context brief for a ticket or issue: binding and suggested rulings, capabilities, terms, lessons, and discovery gaps. Read-only; --rebase adopts a session's provisional manifest after recovery
+- **brief <id>** (--budget?, --rebase?, --reason?, --by?, --format?, --commit?) - Context brief for a ticket or issue: rulings, capabilities, terms, lessons, discovery gaps. Read-only; --rebase adopts a session's provisional manifest after recovery
 - **term remove <id>** (--format?, --commit?) - Remove a term. Refused while a capability references it: the other file is never edited to make this possible
 - **ruling list** (--scope-tag?, --superseded?, --status?, --format?) - List rulings by scope tag or status; --format md renders Decisions
 - **ruling current** (--scope?, --format?) - What binds now: chain heads by tag
@@ -96,10 +96,10 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ruling withdraw <id>** (--reason?, --client-task-id?, --format?, --commit?) - Withdraw a proposal; an accepted ruling is superseded instead
 - **ruling complete <id>** (--reason, --client-task-id?, --format?, --commit?) - End an accepted ruling as spent; it no longer binds
 - **ruling expire <id>** (--reason, --date?, --client-task-id?, --format?, --commit?) - End an accepted ruling as expired (today or --date)
-- **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns
+- **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role, handshake, opens /story. Mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open the handover line; --continue <file> joins one; --recover lists interrupted spawns
 - **arrangement compact <id>** (--client-task-id?, --format?, --commit?) - Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow moves to an archive list. Pen only
 - **arrangement rotate <id>** (--client-task-id?, --format?, --commit?) - Close an arrangement at capacity and carry its open assignments, verified session and earmarks into a successor. Pen only
-- **arrangement rebind <id>** (--role, --to, --client?, --evidence, --client-task-id?, --format?, --commit?) - Owner-authorized succession: a successor with one party replaced keeps the checkpoint and earmarks, not the nonce, receipts or session; the original closes. An attributed claim; liveness is machine-local
+- **arrangement rebind <id>** (--role, --to, --client?, --evidence, --client-task-id?, --format?, --commit?) - Owner-authorized succession: a successor with one party swapped keeps the checkpoint and earmarks, not the nonce, receipts or session; the original closes. An attributed claim; liveness is machine-local
 - **validate** (--integrity-only?, --format?) - Reference, schema, source-provenance, and loader-independent JSON checks
 - **snapshot** (--quiet?, --format?, --commit?) - Save current project state for session diffs
 - **recap** (--format?) - Session diff: changes since last snapshot + suggested actions
@@ -117,11 +117,11 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **session intel-start** (--client?) - Capture the auto-compact setting for the current process era (SessionStart hook)
 - **session intel-prompt** (--client?) - Sample context pressure and emit additionalContext at imperative pressure (UserPromptSubmit hook)
 - **session alert** (--handovers?, --where?, --covered-by?, --imperative-pct?, --imperative-headroom?, --reset-thresholds?, --client-task-id?, --format?) - Session handover rule, cover or threshold override; no flags shows them
-- **session intel** (--session-id?, --transcript?, --caller-model?, --full?, --client-task-id?, --format?) - Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed. --transcript: <project>/<sessionId>.jsonl, a regular file under Claude's projects dir
+- **session intel** (--session-id?, --transcript?, --caller-model?, --full?, --client-task-id?, --format?) - Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed. --transcript: a .jsonl file under Claude's projects dir
 - **setup** (--client?, --skip-hooks?, --skip-skill?, --approve-writes?, --revoke-writes?) - Install Storybloq skill, MCP, and hooks for Claude, Codex, or both
 - **setup-skill** (--skip-hooks?) - Compatibility alias for `storybloq setup --client claude`
 - **update** (--client?) - Install the newest storybloq into the running Node's prefix, re-run client setup, and say when to restart (on Windows it prints the two manual steps)
-- **triage** (--older-than?, --severity?, --component?, --status?, --orphan?, --unphased?, --disposition?, --title-matches?, --resolution-matches?, --ids?, --resolve?, --reason?, --kind?, --set-disposition?, --ref?, --relate?, --set-phase?, --set-resolution-kind?, --apply?, --force?, --format?) - Bulk issue triage: selectors pick open issues for one action; dry run unless --apply (one transaction; over 50 needs --force). Earmarked, in-progress, conflicted and deleted issues are protected
+- **triage** (--older-than?, --severity?, --component?, --status?, --orphan?, --unphased?, --disposition?, --title-matches?, --resolution-matches?, --ids?, --resolve?, --reason?, --kind?, --set-disposition?, --ref?, --relate?, --set-phase?, --set-resolution-kind?, --apply?, --force?, --format?) - Bulk issue triage: selectors pick open issues for one action; dry run unless --apply (one transaction; over 50 needs --force). Earmarked, in-progress, conflicted, deleted issues protected
 - **reconcile** (--dry-run?, --ci?, --rebalance-ranks?, --format?) - Detect and fix duplicate displayIds across all entity types
 - **conflicts list** (--format?) - List all items with unresolved merge conflicts
 - **conflicts show <id>** (--addenda-union?, --format?) - Show field-level conflict detail for an item
@@ -141,13 +141,13 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **migrate** (--dry-run?, --format?) - Migrate config schema to the latest version
 - **dispatch [ids..]** (--format?, --recommend?, --all?, --count?, --yes?, --dry-run?) - Dispatch work to Agent View background sessions
 - **bus init** (--format?) - Low-level Bus v2 init (prefer `storybloq bus setup`). Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.
-- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.
-- **bus auto-attach <state>** (--client?, --task-id?, --surface?, --force-archive?, --format?) - Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session then attaches at SessionStart, taking a proven-dead peer's slot and mail. `off` clears it, keeping runtime and endpoints.
+- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.
+- **bus auto-attach <state>** (--client?, --task-id?, --surface?, --force-archive?, --format?) - Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session attaches at SessionStart, taking a proven-dead peer's slot. `off` clears it.
 - **bus join [legacy-role]** (--client?, --task-id?, --surface?, --replace?, --format?) - Deprecated: roles are now per-message, so the legacy role argument is ignored. Use `storybloq bus setup`.
 - **bus leave** (--endpoint?, --client?, --task-id?, --format?) - Retire the Bus endpoint owned by this task
 - **bus endpoint retire <endpoint-id>** (--force, --reason, --format?) - Force-retire an endpoint with unknown liveness
 - **bus send** (--endpoint?, --client?, --task-id?, --thread?, --thread-kind?, --predecessor-thread?, --to?, --kind, --severity?, --body, --idempotency-key, --in-reply-to?, --issue?, --ticket?, --commit?, --ci-run?, --file?, --format?) - Create a Bus thread or send a reply. `--to` is ignored: routing targets the sole peer.
-- **bus poll** (--endpoint?, --client?, --task-id?, --limit?, --wait?, --timeout?, --format?) - Poll unacknowledged messages for the task-bound endpoint. --limit caps messages, wait drain included. --wait blocks until a message or --timeout (v2 only); exit 0 = message delivered, 4 = timed out, 5 = another --wait owns this endpoint.
+- **bus poll** (--endpoint?, --client?, --task-id?, --limit?, --wait?, --timeout?, --format?) - Poll unacknowledged messages for the task-bound endpoint. --limit caps messages, wait drain included. --wait blocks until a message or --timeout (v2 only); exit 0 delivered, 4 timed out, 5 another --wait owns it.
 - **bus ack <message-id>** (--endpoint?, --client?, --task-id?, --disposition, --reason?, --format?) - Record delivery disposition for one Bus message
 - **bus status** (--format?) - Show concise Bus runtime state
 - **bus doctor** (--format?) - Validate Bus storage, endpoint, and mailbox integrity
@@ -172,7 +172,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **config set-federation** (--allow-node-writes?, --format?, --commit?) - Set federation settings (orchestrator only)
 - **earmark get <ref>** (--format?, --node?) - Get the earmark on a ticket or issue
 - **earmark reserve <ref>** (--role, --arrangement?, --format?, --node?, --commit?) - Reserve a ticket or issue for a duet role, pending pickup. Conflicts with another earmark; --arrangement is required only if several active ones cover the item
-- **earmark assign <ref>** (--to, --role, --arrangement?, --format?, --node?, --commit?) - Assign a ticket or issue's earmark to a live session matching the arrangement role (direct, or reserved -> assigned). Converting a reservation requires the reserver or the arrangement pen
+- **earmark assign <ref>** (--to, --role, --arrangement?, --format?, --node?, --commit?) - Assign an item's earmark to a live session in the arrangement role (direct, or reserved -> assigned). Converting a reservation needs the reserver or the arrangement pen
 - **earmark release <ref>** (--arrangement?, --format?, --node?, --commit?) - Release (clear) a ticket or issue's earmark, as its reserver or the pen of its authorizing arrangement; no-op when absent
 - **feedback list** (--category?, --format?) - List feedback issues
 - **feedback create** (--title, --category?, --body?) - Open a new issue (browser)
@@ -201,6 +201,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **roster start** (--stdin?, --client-task-id?, --agent-id?, --session-id?, --description?, --format?) - Start (or restart) a seat on the roster: a session or one of its subagents. JSON envelope; no_project outside a ledger
 - **roster heartbeat** (--stdin?, --client-task-id?, --agent-id?, --generation, --format?) - Refresh a running seat's lastSeenAt; --generation from the start result is required
 - **roster end** (--stdin?, --client-task-id?, --agent-id?, --generation, --state, --format?) - End a seat with a terminal state (completed/failed/killed/detached); --generation required
+- **device <action>** (--id?, --kind?, --label?, --check?, --reason?, --client-task-id?) - Device custody; clear is human-only
 - **roster list** (--all?, --format?) - List seats (Bus endpoints merged): running by default, every seat including terminal ones with --all
 - **team config show** (--format?) - Show current team configuration
 - **team config set <key> <value>** (--format?) - Set a team configuration value
@@ -214,7 +215,8 @@ Base tools below register in full mode (a .story/ project); storybloq_bus_* alwa
 
 ? marks optional arguments; handlers may require combinations per action. The client's tool schema gives types and constraints.
 
-- **storybloq_status** (format?, clientTaskId?, compact?) - Project summary; JSON adds session ownership/leases. clientTaskId enriches this session's presence (omitted: the environment identity). compact returns reduced JSON (fields: CLI status).
+- **storybloq_status** (format?, clientTaskId?, compact?) - Project summary; JSON adds session ownership/leases. clientTaskId enriches this session's presence (default: environment identity). compact returns reduced JSON (fields: CLI status).
+- **storybloq_device** (action, id?, kind?, label?, check?, clientTaskId?) - Device custody
 - **storybloq_roster_get** (format?, all?) - Seat roster: live sessions and subagents (Bus endpoints merged) with live/stale/terminal counts; terminal seats hidden unless all. Read-only; writes are CLI-only.
 - **storybloq_phase_list** - All phases with derived status
 - **storybloq_phase_current** - First non-complete phase
@@ -281,11 +283,11 @@ Base tools below register in full mode (a .story/ project); storybloq_bus_* alwa
 - **storybloq_setup_report** (setup, historical?) - Live or frozen setup report
 - **storybloq_setup_verify** (ticket, resolve?, argv?, drop?, ownerWords?, run?, reopen?) - Verify. First line [exit N]
 - **storybloq_review_lenses_prepare** (stage, diff, changedFiles, ticketDescription?, reviewRound?, priorDeferrals?, sessionId?, target?) - Prepare multi-lens review on @storybloq/lenses: activation, secrets gate, context packaging, cited-ruling delivery, complete lens prompts
-- **storybloq_review_lenses_synthesize** (stage?, lensResults, activeLenses, skippedLenses, reviewRound?, reviewId?, diff?, changedFiles?, sessionId?, citedRulingsUndelivered?) - Merge raw lens outputs into the ReviewVerdict envelope. Echo prepare's citedRulingsUndelivered here: without a sessionId it is a delivery hold's only route
-- **storybloq_review_lenses_judge** (reviewVerdict?, convergenceHistory?) - Three-value verdict over synthesize's ReviewVerdict and the convergence history. Returns capReasons, coverageOnlyCap and uncoveredCoreLenses; report capReasons with the round, or a coverage cap routes like a findings cap
+- **storybloq_review_lenses_synthesize** (stage?, lensResults, activeLenses, skippedLenses, reviewRound?, reviewId?, diff?, changedFiles?, sessionId?, citedRulingsUndelivered?) - Merge raw lens outputs into the ReviewVerdict envelope. Echo prepare's citedRulingsUndelivered: without a sessionId it is a delivery hold's only route
+- **storybloq_review_lenses_judge** (reviewVerdict?, convergenceHistory?) - Three-value verdict over the ReviewVerdict and convergence history. Returns capReasons, coverageOnlyCap and uncoveredCoreLenses; report capReasons with the round, or a coverage cap routes like a findings cap
 - **storybloq_autonomous_guide** (sessionId, action, clientTaskId?, takeover?, ownerGoneCandidateTakeover?, ownerGoneCandidateCancel?, mode?, reviewEffort?, ticketId?, targetWork?, report?) - Autonomous session orchestrator -- call at every decision point to drive PICK_TICKET through COMPLETE
 - **storybloq_session_guard** (clientTaskId?) - Session ownership verdict: is anything running, and may I write? Reads only .story/sessions/, no ledger load
-- **storybloq_session_milestone** (kind, gateName?, note?, clientTaskId?) - Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock contention or write failure is retryable.
+- **storybloq_session_milestone** (kind, gateName?, note?, clientTaskId?) - Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock or write failures are retryable.
 - **storybloq_session_report** (sessionId) - Structured analysis of an autonomous session (works even if project state is corrupted)
 - **storybloq_session_intel** (format?, sessionId?, transcript?, callerModel?, full?, clientTaskId?) - Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed; sessionId or transcript reads another session read-only
 - **storybloq_register_subprocess** (pid, cmd, category, sessionId) - Register a running subprocess so monitors can tell slow builds from hung agents

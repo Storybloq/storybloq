@@ -102,6 +102,7 @@
     "storybloq_bus_send": "reaches other sessions",
     "storybloq_bus_thread_get": "reaches other sessions",
     "storybloq_bus_thread_update": "reaches other sessions",
+    "storybloq_device": "writes machine-wide state shared with every session on the machine",
     "storybloq_export": "not used by setup or the session scripts",
     "storybloq_node_add": "takes paths to other repositories",
     "storybloq_node_init": "takes paths to other repositories",

@@ -21,6 +21,7 @@ import { createCheckpoint } from "../../src/core/checkpoint-lifecycle.js";
 import { CHECKPOINT_SCHEMA_VERSION } from "../../src/core/errors.js";
 import { registerWatchCommand } from "../../src/cli/register.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
+import { formatWatchMd, mdField, renderWatch, MD_FIELD_MAX } from "../../src/cli/commands/watch.js";
 import { git } from "../helpers/git-fixture.js";
 import { createSession, sessionDir } from "../../src/autonomous/session.js";
 import { deriveWorkspaceId } from "../../src/autonomous/session-types.js";
@@ -220,6 +221,88 @@ describe("watch surface (ISS-1434 D2)", () => {
     expect(reasons.some((r) => r.startsWith("arrangement not loaded:") && r.includes("a-1111111111111111")), JSON.stringify(reasons)).toBe(true);
     for (const r of reasons) expect(r).not.toContain(home);
     for (const r of [...reasons, ...j.warnings]) { expect(r).not.toContain(root); expect(r).not.toMatch(/(^|[\s"'(=:])\/(?!\/)\S/); }
+  });
+
+  it("P1: each listed path form is redacted through mdField, URLs and relative paths are kept, and redaction runs before the cap", () => {
+    const cases: [string, string][] = [
+      ["see /Users/alice/x, ok", "see \\<path\\>, ok"],
+      ["a,/etc/passwd", "a,\\<path\\>"],
+      ["(/opt/x)", "(\\<path\\>)"],
+      ["'/srv/y'", "'\\<path\\>'"],
+      ["\"/srv/z\"", "\"\\<path\\>\""],
+      ["[/srv/q]", "\\[\\<path\\>\\]"],
+      ["C:\\Users\\alice\\private", "\\<path\\>"],
+      ["at D:/x/y", "at \\<path\\>"],
+      ["\\\\host\\share\\x", "\\<path\\>"],
+      ["~/private/k", "\\<path\\>"],
+      ["https://example.com/a/b", "https://example.com/a/b"],
+      ["a/b ./c ../d this:T-001", "a/b ./c ../d this:T-001"],
+    ];
+    for (const [input, want] of cases) expect(mdField(input), input).toBe(want);
+    // A path that crosses the cap: redacted first, so no fragment of it survives the cut.
+    const crossing = `${"x".repeat(MD_FIELD_MAX - 10)} /Users/alice/${"s".repeat(50)}`;
+    const out = mdField(crossing);
+    expect(out).not.toContain("Users");
+    expect(out).not.toContain("alice");
+    expect(out.endsWith("\\<path\\>")).toBe(true);
+  });
+
+  it("P2 and the ruling: every Markdown output position and the error branch, fed a hostile string, stay single-line, capped, escaped and path-free", () => {
+    let k = 0;
+    const tags: string[] = [];
+    // A unique tag per position, so each position is proven rendered; the rest is hostile.
+    const H = () => { const tag = `POS${String(++k).padStart(2, "0")}`; tags.push(tag); return `${tag}\n# evil [l](u) *b* /Users/alice/secret C:\\x ${"Z".repeat(400)}`; };
+    const t0 = { precision: "instant", field: "f", at: Date.parse("2026-12-07T00:00:00Z") };
+    const r: any = {
+      window: { since: "2026-12-06T00:00:00.000Z", until: "2026-12-07T00:00:00.000Z" },
+      completeness: [{ node: H(), state: "partial", reasons: [H()], counts: "at least" }],
+      activity: {
+        rowCount: 1, rows: { ticket: 1 }, scans: [],
+        writers: { items: [{ node: H(), writer: H(), incomplete: false, count: 1, rows: { items: [{ time: t0, kind: H(), ref: H(), displayId: H(), change: H(), writer: null, unattributed: H() }], shown: 1, total: 1, truncated: false } }], shown: 1, total: 1, truncated: false },
+        observations: { items: [{ mtime: t0.at, kind: H(), ref: H(), displayId: H() }], shown: 1, total: 1, truncated: false },
+      },
+      counts: [{ node: H(), tickets: { leaf: 1, terminal: 0, withdrawn: 0, delivered: 0, active: 1 }, checkpoints: { pending: 0, approved: 0, retired: 0, unrecognized: 0, pastDueWithDefault: 0 }, ownerOwed: [] }],
+      seats: [{ node: H(), arrangementRef: H(), role: H(), identity: H(), state: "unknown", reason: H(), evidence: H() }],
+      landings: [{ node: H(), key: { sha: H(), repoIdentity: "r" }, label: H(), items: [{ ref: "x", displayId: H() }] }],
+      graph: [{ node: H(), state: { status: "unknown", reason: H() }, invalidReceipts: 0 }],
+      ownerOwed: [{ node: H(), ref: "x", displayId: H(), summary: { title: H(), pastDue: false } }],
+      federation: { asOf: H(), totals: null, nodesUnavailable: [{ node: H(), reason: H() }], nodesLegacy: [{ node: H(), reason: H() }], nodesPartial: [{ node: H(), partial: true, excludedTickets: 1 }] },
+      warnings: [H()],
+      notShown: WATCH_NOT_SHOWN,
+    };
+    const md = formatWatchMd(r);
+    const err = renderWatch({ ok: false, code: "not_found", message: H() }, "md").text;
+    for (const [label, text] of [["formatWatchMd", md], ["error branch", err]] as const) {
+      const lines = text.split("\n");
+      expect(lines.some((l) => /^#+ evil/.test(l)), label).toBe(false);
+      expect(text, label).not.toContain("/Users/");
+      expect(text, label).not.toContain("C:\\x");
+      expect(text, label).not.toContain("[l](u)");
+      // Each line holds at most a few capped fields, never the 400-character tail.
+      expect(text, label).not.toContain("Z".repeat(MD_FIELD_MAX + 1));
+    }
+    // Every position is rendered (its tag appears), so none of the checks above passed by omission.
+    for (const tag of tags) expect(md + err, `${tag} rendered`).toContain(tag);
+  });
+
+  it("P2 through both surfaces: an unknown node that is multi-line, oversized and path-carrying is refused with a safe Markdown message", async () => {
+    // On an orchestrator the refusal names the caller's node value.
+    const cfgPath = join(root, ".story", "config.json");
+    await writeFile(cfgPath, JSON.stringify({ ...JSON.parse(await readFile(cfgPath, "utf-8")), type: "orchestrator", nodes: {} }, null, 2));
+    const node = `nope\n# evil /Users/alice/secret ${"Q".repeat(500)}`;
+    const c = await cli(root, ["--since", "1d", "--node", node]);
+    const m = await mcp(root, { since: "1d", node });
+    for (const [label, text] of [["cli", c.stdout.trimEnd()], ["mcp", m.text]] as const) {
+      expect(text.split("\n"), `${label}: ${text}`).toHaveLength(1);
+      expect(text).not.toContain("/Users/");
+      expect(text).not.toContain("Q".repeat(MD_FIELD_MAX + 1));
+      expect(text).toContain("... (truncated)");
+    }
+    expect(c.code).toBe(1);
+    expect(m.isError).toBe(true);
+    // json carries the message as given.
+    const j = await mcp(root, { since: "1d", node, format: "json" });
+    expect(JSON.parse(j.text).error.message).toContain(node);
   });
 
   it("errors: a bad window, an unknown node and --node all off an orchestrator are refused on both surfaces", async () => {

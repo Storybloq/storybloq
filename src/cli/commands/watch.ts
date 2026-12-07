@@ -144,6 +144,7 @@ export function formatWatchMd(r: WatchResult & { federation?: WatchFederation })
 
 /** The one rendering both surfaces use: the result in the standard envelope, or the error. */
 export function renderWatch(outcome: WatchOutcome, format: OutputFormat): { readonly text: string; readonly isError: boolean } {
-  if (!outcome.ok) return { text: formatError(outcome.code, outcome.message, format), isError: true };
+  // The message can carry the caller's own --node value: Markdown gets it through mdField, json as given.
+  if (!outcome.ok) return { text: formatError(outcome.code, format === "json" ? outcome.message : mdField(outcome.message), format), isError: true };
   return { text: format === "json" ? JSON.stringify(successEnvelope(outcome.result), null, 2) : formatWatchMd(outcome.result), isError: false };
 }

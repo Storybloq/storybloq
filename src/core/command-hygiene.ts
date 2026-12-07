@@ -9,18 +9,41 @@ export interface HygienePattern {
 }
 
 const HOME_PATH = /\/(?:Users|home)\/[^/\r\n]+/;
-/** An absolute path: a slash at the start or after a space, quote, bracket, = or :, and not a URL's `//`. */
-const ABSOLUTE_PATH = /(^|[\s"'`(\[=:])\/(?!\/)[^\s"'`)\]]*/g;
+/** The rest of a path: up to whitespace, a quote, a closing bracket, a comma, a semicolon or an angle bracket. */
+const PATH_TAIL = String.raw`[^\s"'\x60)\]},;<>]*`;
+/**
+ * The path forms redacted, each anchored so a relative path or a URL is left
+ * alone: the character before must not be a word character (a URL's host
+ * path, `a/b`), a dot (`./x`, `../x`) or a slash (a URL's `//`).
+ */
+const PATH_FORMS: readonly RegExp[] = [
+  // UNC: \\host\share...
+  new RegExp(String.raw`(^|[^\w\\])\\\\[^\s\\"'\x60]+\\${PATH_TAIL}`, "g"),
+  // Windows drive: C:\x or C:/x
+  new RegExp(String.raw`(^|[^\w])[A-Za-z]:[\\/]${PATH_TAIL}`, "g"),
+  // Home-relative: ~/x or ~\x
+  new RegExp(String.raw`(^|[^\w./~\\-])~[\\/]${PATH_TAIL}`, "g"),
+  // POSIX absolute: /x, not a URL's //
+  new RegExp(String.raw`(^|[^\w./~\\-])\/(?!\/)${PATH_TAIL}`, "g"),
+];
 
 /**
  * ISS-1434 V1: `<root>/x` becomes `x` and `<root>` becomes `.`, then any other
- * absolute path becomes `<path>`. For text this code composes from a loader
- * message, and for every stored string on a watch Markdown line.
+ * path in a listed form becomes `<path>`. For text this code composes from a
+ * loader message, and for every string on a watch Markdown line.
+ *
+ * BEST EFFORT, by ruling (ISS-1434 P1): the forms redacted are exactly the
+ * tested list above (POSIX absolute, home-relative, Windows drive, UNC), with
+ * URLs left alone. It is not a promise that no path-like text can ever appear.
+ * What mdField GUARANTEES is single-line, capped, Markdown-escaped output for
+ * every string; the control at the source is the write-time hygiene warning
+ * (ISS-1481).
  */
 export function redactAbsolutePaths(text: string, roots: readonly string[] = []): string {
   let t = text;
   for (const r of [...roots].sort((a, b) => b.length - a.length)) if (r.length > 1) t = t.split(`${r}/`).join("").split(r).join(".");
-  return t.replace(ABSOLUTE_PATH, "$1<path>");
+  for (const re of PATH_FORMS) t = t.replace(re, "$1<path>");
+  return t;
 }
 const SOCKET_PATH = /\/[^/\s]*\.sock(?![A-Za-z0-9_.\-])/;
 const IPV4_CANDIDATE = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d|\.\d)/g;

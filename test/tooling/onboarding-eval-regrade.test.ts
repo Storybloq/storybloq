@@ -6,7 +6,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { claudeTurn, checkRecipe, codexTurn as codexTurnOf, recipeContract, shellSequence, STOP_RULE_VERSION, type ExpectedRecipe, type JudgeLine, type RuntimeExclusion } from "../../scripts/onboarding-eval-lib.js";
@@ -531,12 +531,20 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
     return { s: r.s, events: r.events, snapshot: r.snapshot! };
   }
 
-  /** A setup killed at `point`; `resumed` says the approve turn resumes it in the approve turn, else the run ends with the setup unfinished. */
-  async function killed(point: string, resumes: boolean, host: HostV2 | null = null, only: readonly SynthTurn[] | null = null): Promise<{ readonly s: Synth; readonly events: string; readonly snapshot: string | null; readonly root: string; readonly store: string }> {
+  /** One engine run: the setup killed at `point`, resumed by the approve turn when `resumes`. */
+  type EngineRun = { readonly root: string; readonly events: string; readonly snapshot: string | null; readonly last: SynthTurn };
+  /**
+   * The engine output depends only on (point, resumes); a host override changes only synth. So each key runs the
+   * engine once per file and later calls reuse it: the project root is shared and only read (synth reads it through
+   * diskReader; a row pins that), and every call gets its own fresh store, the one thing synth writes (plantStore).
+   * A run that fails is not kept.
+   */
+  const engineCache = new Map<string, Promise<EngineRun>>();
+  let engineRuns = 0;
+  async function engineRun(point: string, resumes: boolean): Promise<EngineRun> {
+    engineRuns++;
     const root = join(scratch, `p${n++}`);
     mkdirSync(root);
-    const store = join(scratch, `store${n}`);
-    mkdirSync(store);
     const eventsPath = join(scratch, `${n}-events.jsonl`);
     const env = { PATH: process.env.PATH ?? "", HOME: scratch, STORYBLOQ_SETUP_REVIEW_DIR: join(scratch, "review-store") };
     setAfterWriteFault(guarded(collector(eventsPath, point, "cli", () => { throw new Killed("killed"); })));
@@ -549,9 +557,28 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
       expect(resumed).toContain(`Setup applied: ${SID}`);
       last = { text: resumed, commands: [{ command: heredoc, output: "" }, { command: resume, output: resumed }] };
     }
+    setAfterWriteFault(() => {});
     const events = readFileSync(eventsPath, "utf-8");
     const snapshotPath = `${eventsPath}.setup-snapshot.json`;
     const snapshot = existsSync(snapshotPath) ? readFileSync(snapshotPath, "utf-8") : null;
+    return { root, events, snapshot, last };
+  }
+  function engineFor(point: string, resumes: boolean): Promise<EngineRun> {
+    const key = `${point}|${resumes}`;
+    let run = engineCache.get(key);
+    if (run === undefined) {
+      run = engineRun(point, resumes);
+      engineCache.set(key, run);
+      run.catch(() => { if (engineCache.get(key) === run) engineCache.delete(key); });
+    }
+    return run;
+  }
+
+  /** A setup killed at `point`; `resumed` says the approve turn resumes it in the approve turn, else the run ends with the setup unfinished. */
+  async function killed(point: string, resumes: boolean, host: HostV2 | null = null, only: readonly SynthTurn[] | null = null): Promise<{ readonly s: Synth; readonly events: string; readonly snapshot: string | null; readonly root: string; readonly store: string }> {
+    const { root, events, snapshot, last } = await engineFor(point, resumes);
+    const store = join(scratch, `store${n++}`);
+    mkdirSync(store);
     const script: readonly SynthTurn[] = only ?? [{ text: PACKAGE7 }, { text: PACKAGE7 }, { text: PACKAGE7 }, last];
     return { s: synth("none", script, join(root, ".story"), { store }, { events, snapshot, projectRoot: root }, host), events, snapshot, root, store };
   }
@@ -817,6 +844,40 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
     expect(refused(withRaw(s.input, SERVED_RAW, "{\n", true))).toBe(`replay input ${SERVED_RAW} is malformed: line 1 is not JSON`);
     expect(refused(withRaw(s.input, SERVED_RAW, `${JSON.stringify({ id: "../x", argv: null, stdinSha256: null, exit: 64, stdoutSha256: "0".repeat(64), stderrSha256: "0".repeat(64), start: "s", end: "e", published: [] })}\n`, true)))
       .toBe(`replay input ${SERVED_RAW} is malformed: line 1 is not a served line`);
+  }, 20_000);
+
+  /** Every file under `dir` with its sha256, to prove a tree was not written. */
+  const treeOf = (dir: string): Record<string, string> =>
+    Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => [relative(dir, join(e.parentPath, e.name)), sha256(readFileSync(join(e.parentPath, e.name), "utf-8"))]));
+  const planting = { plantStore: (store: string): void => { mkdirSync(join(store, "pk"), { recursive: true }); writeFileSync(join(store, "pk", "planted.json"), "{}"); } };
+
+  it("the engine runs once per (point, resumes): repeated calls with other hosts reuse it", async () => {
+    await killed("archive-committed", true);
+    const after1 = engineRuns;
+    await killed("archive-committed", true, planting);
+    await killed("archive-committed", true, {});
+    expect(engineRuns).toBe(after1);
+    await killed("archive-committed", false);
+    await killed("archive-committed", false, planting);
+    expect(engineRuns - after1).toBeLessThanOrEqual(1);
+  }, 20_000);
+
+  it("a shared engine run's project root is only read: synth with a planting host leaves it byte-identical", async () => {
+    const { root } = await killed("archive-committed", true);
+    const before = treeOf(root);
+    expect(Object.keys(before).length).toBeGreaterThan(0);
+    // A plant unique to this row, so a write into the root could not already be there from an earlier row.
+    const unique = `planted-${process.pid}-${Date.now()}.json`;
+    await killed("archive-committed", true, { plantStore: (store) => writeFileSync(join(store, unique), unique) });
+    expect(treeOf(root)).toEqual(before);
+  }, 20_000);
+
+  it("each call gets its own store: what one call planted is absent from the next call's store", async () => {
+    const a = await killed("archive-committed", true, planting);
+    expect(existsSync(join(a.store, "pk", "planted.json"))).toBe(true);
+    const b = await killed("archive-committed", true);
+    expect(b.store).not.toBe(a.store);
+    expect(readdirSync(b.store)).toEqual([]);
   }, 20_000);
 
   it("host-v2 2b: a completed record planted in the store fails the run by name, and the regrade replays it; planted after the run, the record is refused", async () => {

@@ -167,6 +167,9 @@ describe("T-569 A: writing is a transaction", () => {
     const root = await board();
     const r = await exportFeedback(base(root, [note({ id: "N-001" })], ok), { gitleaksBin: null });
     const path = (r as { path: string }).path;
+    const body = await readFile(join(root, path), "utf-8");
+    expect(body).toMatch(/- Generated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} \|/);
+    expect(body).toContain("## N-001\n");
     expect(path).toMatch(/^\.story\/cache\/feedback\/feedback-\d{8}-\d{6}-[0-9a-f]{12}\.md$/);
     expect((await stat(join(root, path))).mode & 0o777).toBe(0o600);
     // A board whose .story/.gitignore predates `cache/` still never commits a bundle.

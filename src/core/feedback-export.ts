@@ -79,7 +79,7 @@ export function noteFieldBytes(note: Note): number {
 export function renderNoteSection(note: Note, redact: (t: string) => string): string {
   const display = displayIdOf(note);
   return [
-    `## ${redact(note.id)}${display ? ` (${redact(display)})` : ""}`,
+    `## ${redact(note.id)}${display && display !== note.id ? ` (${redact(display)})` : ""}`,
     `- Title: ${redact(note.title ?? "(none)")}`,
     `- Created: ${note.createdDate} | Updated: ${note.updatedDate} | Status: ${note.status}`,
     `- Tags: ${redact(note.tags.join(", "))}`,
@@ -271,6 +271,15 @@ export type ExportResult =
 
 const refuse = (reason: string, findings: ScanFinding[] = []): ExportResult => ({ ok: false, reason, findings });
 
+/** Local wall time with its UTC offset, e.g. 2026-12-07T05:12:48-08:00. */
+export function localIsoWithOffset(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const abs = Math.abs(off);
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sign}${p(Math.floor(abs / 60))}:${p(abs % 60)}`;
+}
+
 function stamp(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
@@ -293,7 +302,7 @@ export async function exportFeedback(input: ExportInput, deps: ExportDeps): Prom
   const header = [
     "# storybloq feedback export",
     "",
-    `- Generated: ${now.toISOString()} | CLI ${input.cliVersion} | Notes: ${notes.length}`,
+    `- Generated: ${localIsoWithOffset(now)} | CLI ${input.cliVersion} | Notes: ${notes.length}`,
     `- ${input.skipSecretsScan ? FEEDBACK_TEXT.secretsSkipped : FEEDBACK_TEXT.secretsPassed}`,
     `- ${FEEDBACK_TEXT.notIncluded(legacy)}`,
     "",

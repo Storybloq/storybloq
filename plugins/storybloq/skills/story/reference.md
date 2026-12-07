@@ -103,6 +103,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **validate** (--integrity-only?, --format?) - Reference, schema, source-provenance, and loader-independent JSON checks
 - **snapshot** (--quiet?, --format?, --commit?) - Save current project state for session diffs
 - **recap** (--format?) - Session diff: changes since last snapshot + suggested actions
+- **watch** (--since, --until?, --node?, --format?) - What changed in a window: records, landings, silent seats, owner-owed
 - **export** (--phase?, --all?, --format?) - Self-contained project document for sharing
 - **recommend** (--format?, --count?, --with-actionability?) - Context-aware work suggestions
 - **reference** (--format?) - Print CLI command and MCP tool reference
@@ -231,6 +232,7 @@ Base tools below register in full mode (a .story/ project); storybloq_bus_* alwa
 - **storybloq_blocker_list** - All roadmap blockers with status
 - **storybloq_validate** (format?, integrityOnly?) - Reference, schema, source-provenance, and loader-independent JSON checks
 - **storybloq_recap** - Session diff: changes since last snapshot
+- **storybloq_watch** (since, until?, node?, format?) - What changed in a window: records, landings, silent seats, owner-owed
 - **storybloq_recommend** (count?, node?) - Context-aware ranked work suggestions
 - **storybloq_snapshot** (commit?) - Save current project state snapshot
 - **storybloq_export** (phase?, all?) - Self-contained project document

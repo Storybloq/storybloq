@@ -5,8 +5,9 @@
  *   checkpoint-derived completion, delivered apart from withdrawn);
  * - activity counts are a separate measure, rows per kind, umbrellas
  *   included, named `activity.rows` and never `tickets`;
- * - owner-owed is the pending checkpoints (waitingSummaries, with the
- *   ISS-1436 fields) and checkpointCounts: current inventory, not window
+ * - owner-owed is the pending checkpoints (checkpointSummary per ticket, as
+ *   waitingSummaries reads them, with the ISS-1436 fields), keyed by the
+ *   ticket's immutable id and checkpointCounts: current inventory, not window
  *   activity, so complete on every scan;
  * - federation totals are aggregateTotals; a legacy node is listed with its
  *   reason and counted nowhere, an unreachable one is listed with its reason
@@ -17,7 +18,7 @@
  */
 import type { Ticket } from "../models/ticket.js";
 import { computeTicketCounts, type TicketCounts } from "./ticket-counts.js";
-import { checkpointCounts, waitingSummaries, type CheckpointCounts, type CheckpointSummary } from "./checkpoint-display.js";
+import { checkpointCounts, checkpointSummary, type CheckpointCounts, type CheckpointSummary } from "./checkpoint-display.js";
 import { aggregateTotals, type FederationNodeEntry, type FederationTotals } from "../federation/state.js";
 import type { ActivityKind } from "./activity.js";
 
@@ -25,12 +26,28 @@ export interface BoardCounts {
   readonly node: string;
   readonly tickets: TicketCounts;
   readonly checkpoints: CheckpointCounts;
-  /** Pending checkpoints, oldest first by when first asked, then id. */
-  readonly ownerOwed: readonly CheckpointSummary[];
+  /** Pending checkpoints, oldest first by when first asked, then board-qualified ref. */
+  readonly ownerOwed: readonly OwnerOwedEntry[];
 }
 
+/**
+ * One pending checkpoint. `ref` is board-qualified on the ticket's immutable
+ * id (the stored `id`, which reconcile never changes); the display id rides
+ * in `summary.id` for presentation. Summaries are paired with their tickets
+ * here, so the shared waitingSummaries output is unchanged.
+ */
+export interface OwnerOwedEntry { readonly node: string; readonly ref: string; readonly displayId: string; readonly summary: CheckpointSummary }
+
+const byAskedThenRef = (a: OwnerOwedEntry, b: OwnerOwedEntry): number =>
+  (a.summary.askedAt ?? "").localeCompare(b.summary.askedAt ?? "") || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0);
+
 export function boardCounts(node: string, tickets: readonly Ticket[], now: Date): BoardCounts {
-  return { node, tickets: computeTicketCounts(tickets), checkpoints: checkpointCounts(tickets, now), ownerOwed: waitingSummaries(tickets, undefined, now) };
+  const ownerOwed: OwnerOwedEntry[] = [];
+  for (const t of tickets) {
+    const summary = checkpointSummary(t, undefined, now);
+    if (summary !== null && summary.state === "pending") ownerOwed.push({ node, ref: `${node}:${t.id}`, displayId: summary.id, summary });
+  }
+  return { node, tickets: computeTicketCounts(tickets), checkpoints: checkpointCounts(tickets, now), ownerOwed: ownerOwed.sort(byAskedThenRef) };
 }
 
 const KINDS: readonly ActivityKind[] = ["ticket", "issue", "note", "lesson", "ruling", "checkpoint", "arrangement", "handover"];
@@ -42,13 +59,9 @@ export function activityRowCounts(rows: readonly { readonly kind: ActivityKind }
   return { rows: out };
 }
 
-export interface OwnerOwedEntry { readonly node: string; readonly ref: string; readonly summary: CheckpointSummary }
-
 /** Every board's pending checkpoints in one list, oldest first by when first asked, ties by board-qualified ref. */
 export function mergeOwnerOwed(boards: readonly BoardCounts[]): OwnerOwedEntry[] {
-  const out: OwnerOwedEntry[] = [];
-  for (const b of boards) for (const s of b.ownerOwed) out.push({ node: b.node, ref: `${b.node}:${s.id}`, summary: s });
-  return out.sort((a, b) => (a.summary.askedAt ?? "").localeCompare(b.summary.askedAt ?? "") || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+  return boards.flatMap((b) => b.ownerOwed).sort(byAskedThenRef);
 }
 
 export interface FederationCounts {

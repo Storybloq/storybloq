@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initProject } from "../../src/core/init.js";
 import { loadProject } from "../../src/core/project-loader.js";
-import { createCheckpoint, type CheckpointContentInput } from "../../src/core/checkpoint-lifecycle.js";
-import { checkpointCounts, waitingSummaries } from "../../src/core/checkpoint-display.js";
+import { createCheckpoint, retireCheckpoint, type CheckpointContentInput } from "../../src/core/checkpoint-lifecycle.js";
+import { checkpointCounts, checkpointSummary, waitingSummaries } from "../../src/core/checkpoint-display.js";
 import { computeTicketCounts } from "../../src/core/ticket-counts.js";
 import { aggregateTotals, type FederationNodeEntry } from "../../src/federation/state.js";
 import { CHECKPOINT_SCHEMA_VERSION } from "../../src/core/errors.js";
@@ -78,14 +78,19 @@ describe("counts and owner-owed (section 3.6)", () => {
     const dir = await project();
     await at("2026-03-01T00:00:00.000Z", () => make(dir, "Guided", GUIDED));
     await at("2026-02-01T00:00:00.000Z", () => make(dir, "Plain", PLAIN));
+    // A retired checkpoint is inventory in the counts but not owed.
+    const gone = await at("2026-01-01T00:00:00.000Z", () => make(dir, "Retired", PLAIN));
+    await retireCheckpoint(dir, gone.id, checkpointSummary(gone)!.expected!, "not needed", ACTOR);
     const tickets = (await state(dir)).tickets as readonly Ticket[];
     const b = boardCounts("a", tickets, NOW);
     expect(b.tickets).toEqual(computeTicketCounts(tickets));
     expect(b.checkpoints).toEqual(checkpointCounts(tickets, NOW));
-    expect(b.ownerOwed).toEqual(waitingSummaries(tickets, undefined, NOW));
-    expect(b.ownerOwed.map((s) => s.title)).toEqual(["Plain", "Guided"]);
-    expect(b.ownerOwed[1]).toMatchObject({ recommendation: "Yes, behind the flag", defaultOnSilence: "Ship behind the flag", dueAt: "2026-06-01T00:00:00.000Z", pastDue: true });
-    expect(b.checkpoints).toMatchObject({ pending: 2, pastDueWithDefault: 1 });
+    expect(b.ownerOwed.map((x) => x.summary)).toEqual(waitingSummaries(tickets, undefined, NOW));
+    expect(b.ownerOwed.map((x) => x.summary.title)).toEqual(["Plain", "Guided"]);
+    expect(b.ownerOwed.map((x) => x.ref)).toEqual(["Plain", "Guided"].map((title) => `a:${tickets.find((t) => t.title === title)!.id}`));
+    expect(b.ownerOwed.every((x) => x.displayId === x.summary.id)).toBe(true);
+    expect(b.ownerOwed[1]!.summary).toMatchObject({ recommendation: "Yes, behind the flag", defaultOnSilence: "Ship behind the flag", dueAt: "2026-06-01T00:00:00.000Z", pastDue: true });
+    expect(b.checkpoints).toMatchObject({ pending: 2, retired: 1, pastDueWithDefault: 1 });
   });
 
   it("K2: owner-owed across boards is oldest first, and a tie on when first asked goes by board-qualified ref", async () => {
@@ -98,8 +103,23 @@ describe("counts and owner-owed (section 3.6)", () => {
     const boards = [boardCounts("zeta", (await state(one)).tickets as readonly Ticket[], NOW), boardCounts("alpha", (await state(two)).tickets as readonly Ticket[], NOW)];
     const merged = mergeOwnerOwed(boards);
     expect(merged.map((x) => [x.node, x.summary.title])).toEqual([["alpha", "B early"], ["alpha", "B tie"], ["zeta", "A tie"], ["zeta", "A late"]]);
-    expect(merged.every((x) => x.ref === `${x.node}:${x.summary.id}`)).toBe(true);
+    const ids = new Set([...(await state(one)).tickets, ...(await state(two)).tickets].map((t) => (t as Ticket).id));
+    expect(merged.every((x) => ids.has(x.ref.slice(x.node.length + 1)))).toBe(true);
     expect(mergeOwnerOwed([...boards].reverse())).toEqual(merged);
+  });
+
+  it("O1: two tickets sharing a display id and when first asked keep distinct refs on their immutable ids, and order the same in either input order", async () => {
+    const dir = await project();
+    const t = await at("2026-03-01T00:00:00.000Z", () => make(dir, "Original", PLAIN));
+    const loaded = ((await state(dir)).tickets as readonly Ticket[]).find((x) => x.title === "Original")!;
+    const twin = { ...loaded, id: "t-zzzzzzzzzzzzzzzz", displayId: loaded.displayId ?? loaded.id, title: "Twin" } as Ticket;
+    const a = boardCounts("n", [loaded, twin], NOW);
+    const b = boardCounts("n", [twin, loaded], NOW);
+    expect(a.ownerOwed.map((x) => x.ref)).toEqual([`n:${loaded.id}`, "n:t-zzzzzzzzzzzzzzzz"].sort());
+    expect(new Set(a.ownerOwed.map((x) => x.displayId)).size).toBe(1);
+    expect(b).toEqual(a);
+    expect(mergeOwnerOwed([b])).toEqual(mergeOwnerOwed([a]));
+    void t;
   });
 
   it("K3: activity counts are rows per kind, every kind present; a checkpoint and its ticket are two rows of two kinds, and an umbrella row counts as a ticket row", () => {

@@ -7263,6 +7263,48 @@ export function registerRosterCommand(yargs: Argv): Argv {
   );
 }
 
+// MARK: - Device Command (T-573)
+
+export function registerDeviceCommand(yargs: Argv): Argv {
+  return yargs.command(
+    "device <action>",
+    "Device custody across every checkout on this machine: hold, return, who, list; clear is for a human",
+    (y) =>
+      y
+        .positional("action", { type: "string", choices: ["hold", "return", "who", "list", "clear"] as const, demandOption: true })
+        .option("id", { type: "string", describe: "Device id (a slug)" })
+        .option("kind", { type: "string", describe: "phone, tablet, slot or simulator (a first hold)" })
+        .option("label", { type: "string", describe: "A short label, never a serial (a first hold)" })
+        .option("check", { type: "string", describe: "The verification done (return, clear)" })
+        .option("reason", { type: "string", describe: "Why the holder is cleared (clear)" })
+        .option("client-task-id", { type: "string", describe: "The caller's task identity (hold, return)" }),
+    async (argv) => {
+      const { handleDevice } = await import("./commands/device.js");
+      const { discoverProjectRoot } = await import("../core/project-root-discovery.js");
+      let projectRoot: string | null = null;
+      try { projectRoot = discoverProjectRoot() ?? null; } catch { projectRoot = null; }
+      try {
+        const out = await handleDevice(argv.action as never, {
+          id: argv.id as string | undefined,
+          kind: argv.kind as string | undefined,
+          label: argv.label as string | undefined,
+          check: argv.check as string | undefined,
+          reason: argv.reason as string | undefined,
+          clientTaskId: argv["client-task-id"] as string | undefined,
+        }, { projectRoot });
+        process.stdout.write(`${out}\n`);
+      } catch (err) {
+        if (err instanceof CliValidationError) {
+          process.stdout.write(`${formatError(err.code, err.message, "md")}\n`);
+          process.exitCode = ExitCode.USER_ERROR;
+          return;
+        }
+        throw err;
+      }
+    },
+  );
+}
+
 // MARK: - Feedback Command
 
 /** T-568: `state render --role owner`, the owner view of this board (printed, and cached under .story/cache/state). */

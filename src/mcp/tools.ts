@@ -7,6 +7,7 @@
 import { ISSUE_FILING_SHAPE } from "../cli/commands/issue-template.js";
 import { handleIssueSearch, refuseMatchWithFilters } from "../cli/commands/issue-search.js";
 import type { CheckpointAnswer } from "../core/checkpoint-lifecycle.js";
+import { sanitizeDisplayText } from "../core/display-text.js";
 import { handleReceiptAdd } from "../cli/commands/receipt.js";
 import { BRIEF_BUDGET_MAX, BRIEF_BUDGET_MIN, handleBrief } from "../cli/commands/brief.js";
 import { z } from "zod";
@@ -777,6 +778,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
   registerSessionGuardTool(server, pinnedRoot);
   registerSessionMilestoneTool(server, pinnedRoot);
   registerRosterGetTool(server, pinnedRoot);
+  registerDeviceTool(server, pinnedRoot);
   registerSessionIntelTool(server, pinnedRoot);
   registerHealthTool(server, pinnedRoot, ctx?.launchDir ?? realpathSync(process.cwd()));
   registerSetupApplyTool(server, pinnedRoot);
@@ -3349,6 +3351,30 @@ export function registerSetupVerifyTool(server: McpServer, root: string) {
  * start|heartbeat|end`), the Mod's path; an agent that wants the roster
  * changed by hand shells out, so a hand write is never mistaken for a Mod's.
  */
+/** T-573 slice 1: machine-wide device custody; clear is CLI-only (a human action). */
+export function registerDeviceTool(server: McpServer, root: string) {
+  return server.registerTool("storybloq_device", {
+    description: "Machine-wide device custody: hold, return (with check), who, list. Custody only, never permission.",
+    inputSchema: {
+      action: z.enum(["hold", "return", "who", "list"]),
+      id: z.string().max(64).optional(),
+      kind: z.enum(["phone", "tablet", "slot", "simulator"]).optional(),
+      label: z.string().max(40).optional(),
+      check: z.string().max(200).optional(),
+      clientTaskId: z.string().optional(),
+    },
+  }, async (args) => {
+    const { handleDevice } = await import("../cli/commands/device.js");
+    try {
+      const text = await handleDevice(args.action, { id: args.id, kind: args.kind, label: args.label, check: args.check, clientTaskId: args.clientTaskId }, { projectRoot: root });
+      return { content: [{ type: "text" as const, text }] };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { content: [{ type: "text" as const, text: sanitizeDisplayText(message, 600) }], isError: true };
+    }
+  });
+}
+
 export function registerRosterGetTool(server: McpServer, root: string) {
   return server.registerTool("storybloq_roster_get", {
     description:

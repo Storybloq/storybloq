@@ -470,7 +470,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "brief",
-    description: "Context brief for a ticket or issue: binding and suggested rulings, capabilities, terms, lessons, and discovery gaps. Read-only; --rebase adopts a session's provisional manifest after recovery",
+    description: "Context brief for a ticket or issue: rulings, capabilities, terms, lessons, discovery gaps. Read-only; --rebase adopts a session's provisional manifest after recovery",
     usage: "storybloq brief <id> [--budget <value>] [--rebase <value>] [--reason <value>] [--by <value>] [--commit] [--format <json|md>]",
     flags: ["--budget", "--rebase", "--reason", "--by", "--format", "--commit"],
   },
@@ -542,7 +542,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "duet spawn",
-    description: "Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns",
+    description: "Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role, handshake, opens /story. Mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open the handover line; --continue <file> joins one; --recover lists interrupted spawns",
     usage: "storybloq duet spawn [--name <value>] [--pen <value>] [--bounds <refs>] [--arrangement auto|none] [--model <value>] [--dir <value>] [--role <value>] [--permission-mode <mode>] [--terminal <app>] [--auto-load=false] [--pen-task-id <id>] [--continue <file>] [--print] [--recover [--open-line <id>]] [--format <json|md>]",
     flags: ["--name", "--pen", "--bounds", "--arrangement", "--model", "--dir", "--role", "--permission-mode", "--terminal", "--auto-load", "--pen-task-id", "--continue", "--print", "--recover", "--open-line", "--format"],
   },
@@ -560,7 +560,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "arrangement rebind",
-    description: "Owner-authorized succession: a successor with one party replaced keeps the checkpoint and earmarks, not the nonce, receipts or session; the original closes. An attributed claim; liveness is machine-local",
+    description: "Owner-authorized succession: a successor with one party swapped keeps the checkpoint and earmarks, not the nonce, receipts or session; the original closes. An attributed claim; liveness is machine-local",
     usage: "storybloq arrangement rebind <id> --role pen|worker --to <taskId> [--client claude|codex] --evidence <text> [--client-task-id <id>] [--commit] [--format json|md]",
     flags: ["--role", "--to", "--client", "--evidence", "--client-task-id", "--format", "--commit"],
   },
@@ -668,7 +668,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "session intel",
-    description: "Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed. --transcript: <project>/<sessionId>.jsonl, a regular file under Claude's projects dir",
+    description: "Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed. --transcript: a .jsonl file under Claude's projects dir",
     usage: "storybloq session intel [--session-id <id>] [--transcript <path>] [--caller-model <model>] [--full] [--client-task-id <id>] [--format json|md]",
     flags: ["--session-id", "--transcript", "--caller-model", "--full", "--client-task-id", "--format"],
   },
@@ -692,7 +692,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "triage",
-    description: "Bulk issue triage: selectors pick open issues for one action; dry run unless --apply (one transaction; over 50 needs --force). Earmarked, in-progress, conflicted and deleted issues are protected",
+    description: "Bulk issue triage: selectors pick open issues for one action; dry run unless --apply (one transaction; over 50 needs --force). Earmarked, in-progress, conflicted, deleted issues protected",
     usage: "storybloq triage [--older-than <days>] [--severity <list>] [--component <list>] [--status <list>] [--orphan] [--unphased] [--disposition <value|none>] [--title-matches <regex>] [--resolution-matches <regex>] [--ids <list>] [--resolve] [--reason <text>] [--kind <kind>] [--set-disposition <value|none>] [--ref <ref>] [--relate <ticket>] [--set-phase <phase|none>] [--set-resolution-kind <kind>] [--apply] [--force] [--format <json|md>]",
     flags: ["--older-than", "--severity", "--component", "--status", "--orphan", "--unphased", "--disposition", "--title-matches", "--resolution-matches", "--ids", "--resolve", "--reason", "--kind", "--set-disposition", "--ref", "--relate", "--set-phase", "--set-resolution-kind", "--apply", "--force", "--format"],
   },
@@ -812,13 +812,13 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "bus setup",
-    description: "Connect this task to the Bus (idempotent, resumable): inits or upgrades the runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.",
+    description: "Connect this task to the Bus (idempotent, resumable): inits or upgrades runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.",
     usage: "storybloq bus setup [--client <claude|codex>] [--task-id <value>] [--surface <claude_cli|codex_cli|codex_desktop>] [--delivery <live|poll>] [--wake <never|idle>] [--session-name <value>] [--transport-address <value>] [--replace <value>] [--force-archive] [--format <md|json>]",
     flags: ["--client", "--task-id", "--surface", "--delivery", "--wake", "--session-name", "--transport-address", "--replace", "--force-archive", "--format"],
   },
   {
     name: "bus auto-attach",
-    description: "Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session then attaches at SessionStart, taking a proven-dead peer's slot and mail. `off` clears it, keeping runtime and endpoints.",
+    description: "Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session attaches at SessionStart, taking a proven-dead peer's slot. `off` clears it.",
     usage: "storybloq bus auto-attach <state> [--client <claude|codex>] [--task-id <value>] [--surface <claude_cli|codex_cli|codex_desktop>] [--force-archive] [--format <md|json>]",
     flags: ["--client", "--task-id", "--surface", "--force-archive", "--format"],
   },
@@ -848,7 +848,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "bus poll",
-    description: "Poll unacknowledged messages for the task-bound endpoint. --limit caps messages, wait drain included. --wait blocks until a message or --timeout (v2 only); exit 0 = message delivered, 4 = timed out, 5 = another --wait owns this endpoint.",
+    description: "Poll unacknowledged messages for the task-bound endpoint. --limit caps messages, wait drain included. --wait blocks until a message or --timeout (v2 only); exit 0 delivered, 4 timed out, 5 another --wait owns it.",
     usage: "storybloq bus poll [--endpoint <value>] [--client <claude|codex>] [--task-id <value>] [--limit <number>] [--wait] [--timeout <number>] [--format <md|json>]",
     flags: ["--endpoint", "--client", "--task-id", "--limit", "--wait", "--timeout", "--format"],
   },
@@ -998,7 +998,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "earmark assign",
-    description: "Assign a ticket or issue's earmark to a live session matching the arrangement role (direct, or reserved -> assigned). Converting a reservation requires the reserver or the arrangement pen",
+    description: "Assign an item's earmark to a live session in the arrangement role (direct, or reserved -> assigned). Converting a reservation needs the reserver or the arrangement pen",
     usage: "storybloq earmark assign <ref> --to <value> --role <pen|worker> [--arrangement <value>] [--commit] [--format <json|md>] [--node <value>]",
     flags: ["--to", "--role", "--arrangement", "--format", "--node", "--commit"],
   },
@@ -1171,6 +1171,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--stdin", "--client-task-id", "--agent-id", "--generation", "--state", "--format"],
   },
   {
+    name: "device",
+    description: "Device custody; clear is human-only",
+    usage: "storybloq device <action> [--id <id>] [--kind <kind>] [--label <text>] [--check <text>] [--reason <text>] [--client-task-id <id>]",
+    flags: ["--id", "--kind", "--label", "--check", "--reason", "--client-task-id"],
+  },
+  {
     name: "roster list",
     description: "List seats (Bus endpoints merged): running by default, every seat including terminal ones with --all",
     usage: "storybloq roster list [--all] [--format <json|md>]",
@@ -1209,7 +1215,8 @@ export const COMMANDS: readonly CommandEntry[] = [
 ];
 
 export const MCP_TOOLS: readonly McpToolEntry[] = [
-  { name: "storybloq_status", description: "Project summary; JSON adds session ownership/leases. clientTaskId enriches this session's presence (omitted: the environment identity). compact returns reduced JSON (fields: CLI status).", params: ["format?","clientTaskId?","compact?"] },
+  { name: "storybloq_status", description: "Project summary; JSON adds session ownership/leases. clientTaskId enriches this session's presence (default: environment identity). compact returns reduced JSON (fields: CLI status).", params: ["format?","clientTaskId?","compact?"] },
+  { name: "storybloq_device", description: "Device custody", params: ["action","id?","kind?","label?","check?","clientTaskId?"] },
   { name: "storybloq_roster_get", description: "Seat roster: live sessions and subagents (Bus endpoints merged) with live/stale/terminal counts; terminal seats hidden unless all. Read-only; writes are CLI-only.", params: ["format?","all?"] },
   { name: "storybloq_phase_list", description: "All phases with derived status", params: [] },
   { name: "storybloq_phase_current", description: "First non-complete phase", params: [] },
@@ -1276,11 +1283,11 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_setup_report", description: "Live or frozen setup report", params: ["setup","historical?"] },
   { name: "storybloq_setup_verify", description: "Verify. First line [exit N]", params: ["ticket","resolve?","argv?","drop?","ownerWords?","run?","reopen?"] },
   { name: "storybloq_review_lenses_prepare", description: "Prepare multi-lens review on @storybloq/lenses: activation, secrets gate, context packaging, cited-ruling delivery, complete lens prompts", params: ["stage","diff","changedFiles","ticketDescription?","reviewRound?","priorDeferrals?","sessionId?","target?"] },
-  { name: "storybloq_review_lenses_synthesize", description: "Merge raw lens outputs into the ReviewVerdict envelope. Echo prepare's citedRulingsUndelivered here: without a sessionId it is a delivery hold's only route", params: ["stage?","lensResults","activeLenses","skippedLenses","reviewRound?","reviewId?","diff?","changedFiles?","sessionId?","citedRulingsUndelivered?"] },
-  { name: "storybloq_review_lenses_judge", description: "Three-value verdict over synthesize's ReviewVerdict and the convergence history. Returns capReasons, coverageOnlyCap and uncoveredCoreLenses; report capReasons with the round, or a coverage cap routes like a findings cap", params: ["reviewVerdict?","convergenceHistory?"] },
+  { name: "storybloq_review_lenses_synthesize", description: "Merge raw lens outputs into the ReviewVerdict envelope. Echo prepare's citedRulingsUndelivered: without a sessionId it is a delivery hold's only route", params: ["stage?","lensResults","activeLenses","skippedLenses","reviewRound?","reviewId?","diff?","changedFiles?","sessionId?","citedRulingsUndelivered?"] },
+  { name: "storybloq_review_lenses_judge", description: "Three-value verdict over the ReviewVerdict and convergence history. Returns capReasons, coverageOnlyCap and uncoveredCoreLenses; report capReasons with the round, or a coverage cap routes like a findings cap", params: ["reviewVerdict?","convergenceHistory?"] },
   { name: "storybloq_autonomous_guide", description: "Autonomous session orchestrator -- call at every decision point to drive PICK_TICKET through COMPLETE", params: ["sessionId","action","clientTaskId?","takeover?","ownerGoneCandidateTakeover?","ownerGoneCandidateCancel?","mode?","reviewEffort?","ticketId?","targetWork?","report?"] },
   { name: "storybloq_session_guard", description: "Session ownership verdict: is anything running, and may I write? Reads only .story/sessions/, no ledger load", params: ["clientTaskId?"] },
-  { name: "storybloq_session_milestone", description: "Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock contention or write failure is retryable.", params: ["kind","gateName?","note?","clientTaskId?"] },
+  { name: "storybloq_session_milestone", description: "Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock or write failures are retryable.", params: ["kind","gateName?","note?","clientTaskId?"] },
   { name: "storybloq_session_report", description: "Structured analysis of an autonomous session (works even if project state is corrupted)", params: ["sessionId"] },
   { name: "storybloq_session_intel", description: "Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed; sessionId or transcript reads another session read-only", params: ["format?","sessionId?","transcript?","callerModel?","full?","clientTaskId?"] },
   { name: "storybloq_register_subprocess", description: "Register a running subprocess so monitors can tell slow builds from hung agents", params: ["pid","cmd","category","sessionId"] },

@@ -127,6 +127,7 @@ async function runCli(taskLocal = false): Promise<void> {
     registerConfigCommand,
     registerSessionCommand,
     registerRosterCommand,
+    registerDeviceCommand,
     registerRepairCommand,
     registerReconcileCommand,
     registerTriageCommand,
@@ -329,6 +330,7 @@ async function runCli(taskLocal = false): Promise<void> {
   cli = registerNodeCommand(cli);
   cli = registerSessionCommand(cli);
   cli = registerRosterCommand(cli);
+  cli = registerDeviceCommand(cli);
   cli = registerFeedbackCommand(cli);
   cli = registerStateCommand(cli);
 

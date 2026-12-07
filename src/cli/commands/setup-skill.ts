@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { planApprovalEdit, type ApprovalEditMode } from "../../core/codex-approval-edit.js";
+import { CODEX_APPROVABLE_WRITE_TOOLS } from "../../core/codex-approval-classes.js";
 import { assertNoSelfOverlap, atomicWriteFollowingSymlink, resolveSymlinkTarget } from "../../core/symlink-write.js";
 import { withSettingsWriteLock } from "../../core/settings-write-lock.js";
 import { resolveBundledBridge, type BundledBridge } from "../../core/bridge-resolve.js";
@@ -1270,6 +1271,10 @@ export type SetupClient = "claude" | "codex" | "all";
 
 export interface SetupOptions extends SetupSkillOptions {
   client?: SetupClient;
+  /** ISS-1489: approve the reviewed write tools (class 2) for headless Codex. */
+  approveWrites?: boolean;
+  /** ISS-1489: remove "approve" from the reviewed write tools; only ever removes. */
+  revokeWrites?: boolean;
 }
 
 export function formatClaudeSessionStartCommand(binPath: string): string {
@@ -1946,6 +1951,31 @@ export async function ensureCodexToolApprovals(
   return "updated";
 }
 
+/**
+ * ISS-1489: `--approve-writes` / `--revoke-writes`. Only the reviewed class-2
+ * list (core/codex-approval-classes.ts) is touched; class 3 never is. Revoke
+ * only removes, and says plainly when a server default still approves.
+ */
+export async function applyCodexWriteApprovals(mode: ApprovalEditMode, configPath = codexConfigPath()): Promise<"updated" | "exists" | "skipped"> {
+  let detail: CodexApprovalReport = { kept: [], stillApprovedByDefault: [], refused: null };
+  const result = await ensureCodexToolApprovals(configPath, CODEX_APPROVABLE_WRITE_TOOLS, mode, (r) => { detail = r; });
+  if (result === "skipped") {
+    log(`  Codex write approvals not changed${detail.refused ? `: ${detail.refused}` : "."}`);
+    return result;
+  }
+  const verb = mode === "approve" ? "approved" : "revoked";
+  log(result === "updated"
+    ? `  Codex write approvals ${verb} for Storybloq's reviewed write tools (${CODEX_APPROVABLE_WRITE_TOOLS.length} listed)`
+    : `  Codex write approvals already ${verb}`);
+  for (const k of detail.kept) log(`  kept your setting: ${k.tool} approval_mode = "${k.value}"`);
+  if (mode === "approve") log("  Undo with storybloq setup --client codex --revoke-writes.");
+  if (mode === "revoke" && detail.stillApprovedByDefault.length > 0) {
+    log(`  Revocation is INCOMPLETE: mcp_servers.storybloq.default_tools_approval_mode = "approve" still approves ${detail.stillApprovedByDefault.length} write tools. Storybloq only removes approvals; to refuse them, remove that default or add for each:`);
+    for (const tool of detail.stillApprovedByDefault) log(`    [mcp_servers.storybloq.tools.${tool}]\n    approval_mode = "prompt"`);
+  }
+  return result;
+}
+
 function findTomlTableBlock(raw: string, header: string): { start: number; end: number } | null {
   const lines = raw.match(/[^\n]*(?:\n|$)/g) ?? [];
   let offset = 0;
@@ -2327,7 +2357,7 @@ export async function refreshExistingCodexHooks(
   return { detected, changed, skipped };
 }
 
-async function handleSetupCodex(options: SetupSkillOptions = {}): Promise<void> {
+async function handleSetupCodex(options: SetupOptions = {}): Promise<void> {
   const { skipHooks = false, skipSkill = false } = options;
 
   let compatRefreshSucceeded = false;
@@ -2450,6 +2480,7 @@ async function handleSetupCodex(options: SetupSkillOptions = {}): Promise<void> 
       } else if (approvalResult === "exists") {
         log("  Codex read-only Storybloq MCP tool approvals already configured");
       }
+      if (options.approveWrites || options.revokeWrites) await applyCodexWriteApprovals(options.approveWrites ? "approve" : "revoke");
     }
   } else {
     log("");
@@ -2546,6 +2577,18 @@ export async function handleSetup(options: SetupOptions = {}): Promise<void> {
     process.stderr.write(
       '--skip-skill has no effect with --client claude; omit it or use --client codex/--client all.\n',
     );
+    process.exitCode = 1;
+    return;
+  }
+
+  // ISS-1489: the write-approval flags configure Codex only.
+  if (client === "claude" && (options.approveWrites || options.revokeWrites)) {
+    process.stderr.write("--approve-writes and --revoke-writes configure Codex; use --client codex or --client all.\n");
+    process.exitCode = 1;
+    return;
+  }
+  if (options.approveWrites && options.revokeWrites) {
+    process.stderr.write("--approve-writes and --revoke-writes cannot be combined.\n");
     process.exitCode = 1;
     return;
   }

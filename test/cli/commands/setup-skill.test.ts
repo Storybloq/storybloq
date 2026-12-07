@@ -2677,6 +2677,7 @@ describe("--skip-skill (ISS-834)", () => {
   let originalPath: string | undefined;
   let originalHome: string | undefined;
   let originalCodexHome: string | undefined;
+  let originalClaudeConfigDir: string | undefined;
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-skip-skill-${randomUUID()}`);
@@ -2695,9 +2696,15 @@ describe("--skip-skill (ISS-834)", () => {
     // refresh a REAL compat copy and let the marker assertions read real
     // state outside this fixture. Pin it under tempDir like HOME.
     process.env.CODEX_HOME = join(tempDir, ".codex");
+    // ISS-1489: setup writes under CLAUDE_CONFIG_DIR when it is set, so an
+    // inherited value would let the claude path reach a real config.
+    originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = join(tempDir, ".claude");
   });
 
   afterEach(async () => {
+    if (originalClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = originalClaudeConfigDir;
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
     if (originalHome === undefined) delete process.env.HOME;
@@ -2817,7 +2824,7 @@ describe("setup retires the usage-limit auto-resume (T-534)", () => {
   let binDir: string;
   let saved: Record<string, string | undefined>;
   let savedCwd: string;
-  const ENV_KEYS = ["PATH", "HOME", "CODEX_HOME", "STORYBLOQ_GLOBAL_DIR", "STORYBLOQ_PROJECT_ROOT", "CLAUDESTORY_PROJECT_ROOT"] as const;
+  const ENV_KEYS = ["PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "STORYBLOQ_GLOBAL_DIR", "STORYBLOQ_PROJECT_ROOT", "CLAUDESTORY_PROJECT_ROOT"] as const;
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-setup-retire-${randomUUID()}`);
@@ -2833,6 +2840,7 @@ describe("setup retires the usage-limit auto-resume (T-534)", () => {
     process.env.PATH = binDir;
     process.env.HOME = tempDir;
     process.env.CODEX_HOME = join(tempDir, ".codex");
+    process.env.CLAUDE_CONFIG_DIR = join(tempDir, ".claude");
     process.env.STORYBLOQ_GLOBAL_DIR = join(tempDir, "global");
     // An explicit project root with no .story/ resolves to no project (the
     // override never falls back to walking up), so the retirement's session

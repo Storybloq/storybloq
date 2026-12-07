@@ -6359,6 +6359,16 @@ export function registerSetupCommand(yargs: Argv): Argv {
           default: false,
           description:
             "Skip the Codex skill-directory copy (--client codex/all only) -- for an install already managed by the storybloq Codex marketplace plugin",
+        })
+        .option("approve-writes", {
+          type: "boolean",
+          default: false,
+          description: "Codex: approve Storybloq's reviewed write tools so runs with approval policy never can write; never land, setup or node paths",
+        })
+        .option("revoke-writes", {
+          type: "boolean",
+          default: false,
+          description: "Codex: remove approval_mode \"approve\" from those write tools, including one you set yourself (Storybloq cannot tell them apart); only removes",
         }),
     async (argv) => {
       const { handleSetup } = await import("./commands/setup-skill.js");
@@ -6366,6 +6376,8 @@ export function registerSetupCommand(yargs: Argv): Argv {
         client: argv.client as SetupClient,
         skipHooks: argv["skip-hooks"] === true,
         skipSkill: argv["skip-skill"] === true,
+        approveWrites: argv["approve-writes"] === true,
+        revokeWrites: argv["revoke-writes"] === true,
       });
     },
   );

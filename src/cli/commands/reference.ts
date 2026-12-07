@@ -542,7 +542,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "duet spawn",
-    description: "Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus. Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns",
+    description: "Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns",
     usage: "storybloq duet spawn [--name <value>] [--pen <value>] [--bounds <refs>] [--arrangement auto|none] [--model <value>] [--dir <value>] [--role <value>] [--permission-mode <mode>] [--terminal <app>] [--auto-load=false] [--pen-task-id <id>] [--continue <file>] [--print] [--recover [--open-line <id>]] [--format <json|md>]",
     flags: ["--name", "--pen", "--bounds", "--arrangement", "--model", "--dir", "--role", "--permission-mode", "--terminal", "--auto-load", "--pen-task-id", "--continue", "--print", "--recover", "--open-line", "--format"],
   },
@@ -1034,7 +1034,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "state render",
-    description: "Print and cache the owner view",
+    description: "Owner view",
     usage: "storybloq state render --role <value> [--format <json|md>]",
     flags: ["--role", "--format"],
   },

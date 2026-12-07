@@ -96,7 +96,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ruling withdraw <id>** (--reason?, --client-task-id?, --format?, --commit?) - Withdraw a proposal; an accepted ruling is superseded instead
 - **ruling complete <id>** (--reason, --client-task-id?, --format?, --commit?) - End an accepted ruling as spent; it no longer binds
 - **ruling expire <id>** (--reason, --date?, --client-task-id?, --format?, --commit?) - End an accepted ruling as expired (today or --date)
-- **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus. Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns
+- **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role and handshake, opens /story. Permission mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open its handover line, manual ones advise; --continue <file> joins one; --recover lists interrupted spawns
 - **arrangement compact <id>** (--client-task-id?, --format?, --commit?) - Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow moves to an archive list. Pen only
 - **arrangement rotate <id>** (--client-task-id?, --format?, --commit?) - Close an arrangement at capacity and carry its open assignments, verified session and earmarks into a successor. Pen only
 - **arrangement rebind <id>** (--role, --to, --client?, --evidence, --client-task-id?, --format?, --commit?) - Owner-authorized succession: a successor with one party replaced keeps the checkpoint and earmarks, not the nonce, receipts or session; the original closes. An attributed claim; liveness is machine-local
@@ -178,7 +178,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **feedback create** (--title, --category?, --body?) - Open a new issue (browser)
 - **feedback vote <number>** - Vote (browser)
 - **feedback export** (--skip-secrets-scan?) - Bundle storybloq-feedback notes locally; sends nothing
-- **state render** (--role, --format?) - Print and cache the owner view
+- **state render** (--role, --format?) - Owner view
 - **gate-ack list** (--arrangement?, --ticket?, --format?) - List gate-acks
 - **gate-ack get <id>** (--format?) - Get a gate-ack
 - **gate-ack create** (--arrangement, --gate, --ticket, --plan-file?, --from-staged?, --codex-session-id?, --verdict?, --rounds?, --deltas?, --format?, --commit?) - Create a gate-ack

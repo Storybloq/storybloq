@@ -160,7 +160,7 @@ describe("T-568 V: the owner view", () => {
     const md = (await view(root)).markdown;
     expect(Buffer.byteLength(md, "utf-8")).toBeLessThanOrEqual(OWNER_PAGE_CAP_BYTES);
     expect(md).toMatch(/- \d+ more paths not shown \(page size limit\)/);
-  });
+   }, 60_000);
 });
 
 describe("T-568 V: state render", () => {

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { buildEnv, createScenario, disposeScenario, fileHashes, isRedirecting, runInScenario, verifyDecoys, type Scenario } from "../../scripts/release-gate/isolate.js";
 import { readRunnerErrors, renderRunnerError } from "../../scripts/release-gate/runner-errors-reporter.js";
 import {
-  journeySnapshot, liveSkillMarker, LOCAL_TSC, normaliseDiagnostics, rowIdentity, rowSkillMirror, rowValidate, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
+  journeySnapshot, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, NPM_OFFLINE, LOCAL_TSC, normaliseDiagnostics, rowIdentity, rowSkillMirror, rowValidate, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
   type Deps, type ExecResult, type VersionInputs, type VitestRun,
 } from "../../scripts/release-gate/rows.js";
 import type { ExceptionContext } from "../../scripts/release-gate/exceptions.js";
@@ -235,14 +235,43 @@ describe("R1, R2, R3, R7", () => {
   });
 
   it("R2: a dirty tree FAILs; HEAD off origin/main FAILs; a candidate's package.json must read the version", () => {
+    const H = (c: string) => c.repeat(40);
     const git = (porcelain: string, head: string, main: string) => (cmd: string, args: readonly string[]) =>
-      cmd !== "git" ? undefined : args[0] === "status" ? ok(porcelain) : ok(args[1] === "HEAD" ? head : main);
+      cmd !== "git" ? undefined : args[0] === "status" ? ok(porcelain) : ok(H(args[1] === "HEAD" ? head : main));
     expect(rowIdentity(deps({ execMap: git(" M x", "a", "a") }), { phase: "pre-bump" }).status).toBe("FAIL");
     expect(rowIdentity(deps({ execMap: git("", "a", "b") }), { phase: "pre-bump" }).status).toBe("FAIL");
     expect(rowIdentity(deps({ execMap: git("", "a", "a") }), { phase: "pre-bump" }).status).toBe("PASS");
     const files = { "package.json": '{"version":"1.16.0"}' };
     expect(rowIdentity(deps({ execMap: git("", "a", "a"), files }), { phase: "candidate", version: "1.20.0" }).status).toBe("FAIL");
     expect(rowIdentity(deps({ execMap: git("", "a", "a"), files: { "package.json": '{"version":"1.20.0"}' } }), { phase: "candidate", version: "1.20.0" }).status).toBe("PASS");
+    // F2: a failed rev-parse that still printed a hash is INCOMPLETE, never a comparison.
+    const revFail = (status: number | null) => (cmd: string, args: readonly string[]) => (cmd !== "git" ? undefined : args[0] === "status" ? ok("") : { status, stdout: H("a"), stderr: "fatal" });
+    expect(rowIdentity(deps({ execMap: revFail(128) }), { phase: "pre-bump" }).status).toBe("INCOMPLETE");
+    expect(rowIdentity(deps({ execMap: revFail(null) }), { phase: "pre-bump" }).status).toBe("INCOMPLETE");
+    expect(rowIdentity(deps({ execMap: (cmd, args) => (args[0] === "status" ? { status: null, stdout: "", stderr: "" } : undefined) }), { phase: "pre-bump" }).status).toBe("INCOMPLETE");
+  });
+
+  it("F1: the compiler prerequisite is checked before tsc-gate.sh starts, and the script runs with npm offline", () => {
+    const calls: { cmd: string; env?: Record<string, string> }[] = [];
+    const d = (present: boolean) => deps({ mtimeMs: () => (present ? 1 : null), exec: (cmd, _a, o) => (calls.push({ cmd, env: o?.env }), ok()) });
+    expect(rowTypecheck(d(false)).detail[0]).toMatch(/missing prerequisite/);
+    expect(calls).toEqual([]);
+    rowTypecheck(d(true));
+    expect(calls[0]).toEqual({ cmd: "bash", env: { npm_config_offline: "true" } });
+    expect(NPM_OFFLINE).toEqual({ npm_config_offline: "true" });
+  });
+
+  it("F2: tsc-gate, build, build-eval and the mirror check: a null status is INCOMPLETE, a non-zero exit FAIL", () => {
+    const res = (status: number | null) => () => ({ status, stdout: "", stderr: "" });
+    const tg = (status: number | null) => rowTypecheck(deps({ exec: (cmd) => (cmd === "bash" ? { status, stdout: "", stderr: "" } : ok()) })).status;
+    expect([tg(null), tg(1)]).toEqual(["INCOMPLETE", "FAIL"]);
+    expect([rowBuild(deps({ exec: res(null) })).status, rowBuild(deps({ exec: res(2) })).status, rowBuild(deps()).status]).toEqual(["INCOMPLETE", "FAIL", "PASS"]);
+    const calls: { cmd: string; env?: Record<string, string> }[] = [];
+    rowBuild(deps({ exec: (cmd, _a, o) => (calls.push({ cmd, env: o?.env }), ok()) }));
+    expect(calls).toEqual([{ cmd: "npm", env: { npm_config_offline: "true" } }]);
+    expect([rowEvalBundle(deps({ exec: res(null) })).status, rowEvalBundle(deps({ exec: res(1) })).status]).toEqual(["INCOMPLETE", "FAIL"]);
+    expect(rowEvalBundle(deps({ exec: (cmd) => (cmd === process.execPath ? ok() : res(1)()) })).status).toBe("PASS");
+    expect([rowSkillMirror(deps({ exec: res(null) })).status, rowSkillMirror(deps({ exec: res(1) })).status]).toEqual(["INCOMPLETE", "FAIL"]);
   });
 
   it("R3: an added diagnostic FAILs until reviewed; a removed one is reported; a missing baseline is INCOMPLETE", () => {
@@ -361,6 +390,54 @@ describe("R12 version checks", () => {
     expect(journeySnapshot(d)).not.toBe(before);
     writeFileSync(join(d, "j-1.json"), '{"title":"a"}');
     expect(journeySnapshot(d)).toBe(before);
+  });
+
+  it("F2 V1: the right version printed and then a failure is FAIL; then a timeout is INCOMPLETE", () => {
+    const run = (status: number | null) => rowVersions(deps({ files: manifests("1.20.0"), execMap: (cmd, args) => (args.includes("--version") ? { status, stdout: "1.20.0\n", stderr: "" } : exec("1.20.0")(cmd, args)) }), { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence(), skillMarker: marker() });
+    expect(run(1).status).toBe("FAIL");
+    expect(run(1).detail).toContain('FAIL V1 --version exited 1 (printed "1.20.0")');
+    expect(run(null).status).toBe("INCOMPLETE");
+    expect(run(null).detail.some((d) => /^INCOMPLETE V1 --version did not exit/.test(d))).toBe(true);
+    expect(run(0).status).toBe("PASS");
+  });
+
+  it("F2 V4: a fence step that did not exit is INCOMPLETE, never a refusal (a stand-in CLI killed by a signal)", () => {
+    const s = scenario();
+    const killed = join(s.root, "killed.js");
+    writeFileSync(killed, 'process.kill(process.pid, "SIGKILL");\n');
+    const r = liveJourneyFence(s, killed, "1.20.0")();
+    expect(r).toMatchObject({ ok: false, incomplete: true });
+    expect(r.detail.at(-1)).toMatch(/did not exit/);
+    const row4 = rowVersions(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: () => r, skillMarker: marker() });
+    expect(row4.status).toBe("INCOMPLETE");
+  });
+
+  it("F2 V4: a refusal step killed by a signal is INCOMPLETE, not a refusal (stand-in passes setup, dies only above the fence)", () => {
+    const s = scenario();
+    const cli = join(s.root, "fence-cli.js");
+    writeFileSync(cli, [
+      'const fs=require("fs"),p=require("path"),a=process.argv.slice(2),c=p.join(process.cwd(),".story","config.json");',
+      'if(a[0]==="init"){fs.mkdirSync(p.dirname(c),{recursive:true});fs.writeFileSync(c,"{}");process.exit(0)}',
+      'if(a[0]==="team")process.exit(0);',
+      'if(a[0]==="journey"){if(JSON.parse(fs.readFileSync(c,"utf-8")).journeyMinCliVersion==="1.20.0")process.exit(0);process.kill(process.pid,"SIGKILL")}',
+      "process.exit(3);",
+    ].join("\n"));
+    const r = liveJourneyFence(s, cli, "1.20.0")();
+    expect(r).toMatchObject({ ok: false, incomplete: true });
+    expect(r.detail.at(-1)).toBe("create at 1.20.1 did not exit (timeout, signal or spawn failure)");
+  });
+
+  it("F2 V5: a setup killed by a signal is INCOMPLETE", () => {
+    const s = scenario();
+    const killed = join(s.root, "killed.js");
+    writeFileSync(killed, 'process.kill(process.pid, "SIGKILL");\n');
+    expect(liveSkillMarker(s, killed, "1.20.0")().status).toBe("INCOMPLETE");
+  });
+
+  it("F2 R9: a server that cannot start answers with an error, it never hangs or throws", async () => {
+    const s = scenario();
+    const r = await liveMcpProbe(join(s.root, "no-such-cli.js"), s.root, { ...s.env }).toolsList();
+    expect(r).toMatchObject({ error: expect.stringMatching(/exited \(1\) before answering/) });
   });
 
   it("V1, V2, V3 and V4 each FAIL on their own fault", () => {

@@ -43,6 +43,27 @@ export function liveDeps(pkgDir: string, env: Record<string, string>): Deps {
 }
 
 const row = (id: string, status: RowResult["status"], ...detail: string[]): RowResult => ({ id, status, detail });
+
+/**
+ * F2: the one status rule for every subprocess whose output a row reads. A
+ * null status (timeout, signal, spawn failure) is INCOMPLETE; a non-zero exit
+ * is FAIL; only exit 0 lets the row read the output as a result.
+ */
+export function exitProblem(what: string, r: ExecResult): { status: "FAIL" | "INCOMPLETE"; reason: string } | null {
+  if (r.status === null) return { status: "INCOMPLETE", reason: `${what} did not exit (timeout, signal or spawn failure)` };
+  if (r.status !== 0) return { status: "FAIL", reason: `${what} exited ${r.status}` };
+  return null;
+}
+
+/**
+ * F1: npm, and npx inside a repository script, run with npm_config_offline so
+ * a missing package cannot fetch registry metadata: npm 10.9.3's libnpmexec
+ * resolves a missing package's manifest (pacote.manifest, preferOnline) BEFORE
+ * it honours --no-install (`yes === false`), and npm-registry-fetch maps
+ * offline to only-if-cached. A fixed variable of the row, not a row-allowlist
+ * entry.
+ */
+export const NPM_OFFLINE: Readonly<Record<string, string>> = { npm_config_offline: "true" };
 const tail = (s: string, n = 6) => s.trim().split("\n").slice(-n);
 
 /**
@@ -77,11 +98,17 @@ export function rowQuiet(deps: Deps, opts: { forceLoad?: boolean } = {}): RowRes
 /** R2 candidate identity: a clean tree, HEAD equal to origin/main; in candidate and registry phases package.json reads the version. */
 export function rowIdentity(deps: Deps, opts: { phase: "pre-bump" | "candidate" | "registry"; version?: string }): RowResult {
   const status = deps.exec("git", ["status", "--porcelain"]);
-  if (status.status !== 0) return row("R2", "INCOMPLETE", "git status failed", ...tail(status.stderr));
+  if (exitProblem("git status", status) !== null) return row("R2", "INCOMPLETE", `git status gave status ${String(status.status)}`, ...tail(status.stderr));
   if (status.stdout.trim() !== "") return row("R2", "FAIL", "the tree is not clean", ...tail(status.stdout));
-  const head = deps.exec("git", ["rev-parse", "HEAD"]).stdout.trim();
-  const main = deps.exec("git", ["rev-parse", "origin/main"]).stdout.trim();
-  if (head === "" || main === "") return row("R2", "INCOMPLETE", "HEAD or origin/main unreadable");
+  const headR = deps.exec("git", ["rev-parse", "HEAD"]);
+  const mainR = deps.exec("git", ["rev-parse", "origin/main"]);
+  // F2: a failed rev-parse leaves the identity unknown, not wrong.
+  for (const [what, res] of [["git rev-parse HEAD", headR], ["git rev-parse origin/main", mainR]] as const) {
+    if (exitProblem(what, res) !== null) return row("R2", "INCOMPLETE", `${what} gave status ${String(res.status)}`, ...tail(res.stderr));
+  }
+  const head = headR.stdout.trim();
+  const main = mainR.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(main)) return row("R2", "INCOMPLETE", "HEAD or origin/main unreadable");
   if (head !== main) return row("R2", "FAIL", `HEAD ${head.slice(0, 10)} is not origin/main ${main.slice(0, 10)}`);
   if (opts.phase !== "pre-bump") {
     if (!opts.version) return row("R2", "INCOMPLETE", "no --version given for a candidate or registry run");
@@ -129,8 +156,11 @@ export function compilerProblem(r: ExecResult): { status: "FAIL" | "INCOMPLETE";
  * diagnostic FAILS until reviewed, a removed one is reported. Never rewritten.
  */
 export function rowTypecheck(deps: Deps): RowResult {
-  const gate = deps.exec("bash", ["scripts/tsc-gate.sh"]);
-  if (gate.status !== 0) return row("R3", "FAIL", "tsc-gate.sh failed", ...tail(gate.stdout + gate.stderr));
+  // F1: the prerequisite first, so a missing compiler never reaches the script's npx.
+  if (deps.mtimeMs(LOCAL_TSC) === null) return row("R3", "INCOMPLETE", `missing prerequisite: ${LOCAL_TSC} (npm ci)`);
+  const gate = deps.exec("bash", ["scripts/tsc-gate.sh"], { timeoutMs: 1_800_000, env: { ...NPM_OFFLINE } });
+  const gateProblem = exitProblem("tsc-gate.sh", gate);
+  if (gateProblem !== null) return row("R3", gateProblem.status, gateProblem.reason, ...tail(gate.stdout + gate.stderr));
   const baselineText = deps.readText("scripts/release-gate/tsc-baseline.json");
   if (baselineText === null) return row("R3", "INCOMPLETE", "scripts/release-gate/tsc-baseline.json is missing");
   let baseline: string[];
@@ -141,7 +171,6 @@ export function rowTypecheck(deps: Deps): RowResult {
     return row("R3", "INCOMPLETE", "tsc-baseline.json is malformed");
   }
   // E5: the installed compiler, run with this node; never npx (which can download).
-  if (deps.mtimeMs(LOCAL_TSC) === null) return row("R3", "INCOMPLETE", `missing prerequisite: ${LOCAL_TSC} (npm ci)`);
   const results = ["tsconfig.json", "tsconfig.test.json"].map((cfg) => ({ cfg, r: deps.exec(process.execPath, [LOCAL_TSC, "--noEmit", "--pretty", "false", "-p", cfg], { timeoutMs: 900_000 }) }));
   // E3: each compiler result is validated on its own before any comparison.
   for (const { cfg, r } of results) {
@@ -158,14 +187,16 @@ export function rowTypecheck(deps: Deps): RowResult {
 
 /** R4 build. */
 export function rowBuild(deps: Deps): RowResult {
-  const r = deps.exec("npm", ["run", "build"]);
-  return r.status === 0 ? row("R4", "PASS", "npm run build exited 0") : row("R4", "FAIL", `npm run build exited ${String(r.status)}`, ...tail(r.stdout + r.stderr));
+  const r = deps.exec("npm", ["run", "build"], { env: { ...NPM_OFFLINE } });
+  const p = exitProblem("npm run build", r);
+  return p === null ? row("R4", "PASS", "npm run build exited 0") : row("R4", p.status, p.reason, ...tail(r.stdout + r.stderr));
 }
 
 /** R5: the evaluation bundle exists after the run and is newer than its sources (dist/ from R4). */
 export function rowEvalBundle(deps: Deps): RowResult {
-  const b = deps.exec("node", ["scripts/build-eval.mjs"]);
-  if (b.status !== 0) return row("R5", "FAIL", "build-eval failed", ...tail(b.stdout + b.stderr));
+  const b = deps.exec(process.execPath, ["scripts/build-eval.mjs"]);
+  const bp = exitProblem("build-eval", b);
+  if (bp !== null) return row("R5", bp.status, bp.reason, ...tail(b.stdout + b.stderr));
   const bundle = deps.mtimeMs(".eval-dist/eval-mcp.js");
   const source = deps.mtimeMs("dist/mcp.js");
   if (bundle === null) return row("R5", "FAIL", ".eval-dist/eval-mcp.js is missing after build-eval");
@@ -187,7 +218,8 @@ export function rowReference(deps: Deps): RowResult {
 export function rowSkillMirror(deps: Deps): RowResult {
   if (deps.mtimeMs(LOCAL_TSX) === null) return row("R8", "INCOMPLETE", `missing prerequisite: ${LOCAL_TSX} (npm ci)`);
   const r = deps.exec(process.execPath, [LOCAL_TSX, "scripts/sync-plugin-skill.ts", "--check"]);
-  return r.status === 0 ? row("R8", "PASS", "sync-plugin-skill --check clean") : row("R8", "FAIL", "the plugin skill mirror differs (not repaired)", ...tail(r.stdout + r.stderr));
+  if (r.status === null) return row("R8", "INCOMPLETE", "sync-plugin-skill --check did not exit (timeout, signal or spawn failure)");
+  return r.status === 0 ? row("R8", "PASS", "sync-plugin-skill --check clean") : row("R8", "FAIL", `the plugin skill mirror differs, or the check failed (exit ${r.status}; not repaired)`, ...tail(r.stdout + r.stderr));
 }
 
 /** R10: `validate` on this board with the explicit binary, 0 errors. */
@@ -336,6 +368,9 @@ export function liveMcpProbe(bin: string, boardDir: string, env: Record<string, 
             }
           }
         });
+        // F2: a spawn failure or a broken stdin is an error answer, never an unhandled event.
+        child.on("error", (e) => finish({ error: `the server could not run: ${e.message}` }));
+        child.stdin.on("error", (e) => finish({ error: `stdin failed: ${e.message}` }));
         child.on("exit", (code) => finish({ error: `the server exited (${String(code)}) before answering: ${err.trim().split("\n").slice(-2).join(" | ")}` }));
         for (const m of [
           { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "release-gate", version: "1" } } },
@@ -368,7 +403,7 @@ export interface VersionInputs {
   /** Source files carrying *_MIN_CLI_VERSION, as text now and at the previous release (null when absent then). */
   readonly minSources: readonly { file: string; now: string; previous: string | null }[];
   /** V4: the journey fence probe's lines, or the reason it could not run. */
-  readonly journeyFence: () => { ok: boolean; detail: string[] };
+  readonly journeyFence: () => { ok: boolean; detail: string[]; incomplete?: boolean };
   /** V5: the skill marker after a registration-free skill install in the scenario. */
   readonly skillMarker: () => { status: "PASS" | "FAIL" | "INCOMPLETE"; detail: string[] };
 }
@@ -378,9 +413,11 @@ export function rowVersions(deps: Deps, v: VersionInputs): RowResult {
   const incomplete: string[] = [];
   const ok: string[] = [];
   // V1
-  const ver = deps.exec(process.execPath, [v.bin, "--version"]);
+  const ver = deps.exec(process.execPath, [v.bin, "--version"], { timeoutMs: 60_000 });
   const printed = ver.stdout.trim().split("\n").at(-1) ?? "";
-  (printed === v.version ? ok : fails).push(`V1 --version prints ${JSON.stringify(printed)}`);
+  const verProblem = exitProblem("--version", ver);
+  if (verProblem !== null) (verProblem.status === "FAIL" ? fails : incomplete).push(`V1 ${verProblem.reason} (printed ${JSON.stringify(printed)})`);
+  else (printed === v.version ? ok : fails).push(`V1 --version prints ${JSON.stringify(printed)}`);
   // V2
   for (const m of VERSION_MANIFESTS) {
     const t = deps.readText(m);
@@ -405,7 +442,7 @@ export function rowVersions(deps: Deps, v: VersionInputs): RowResult {
   }
   // V4
   const fence = v.journeyFence();
-  (fence.ok ? ok : fails).push(...fence.detail.map((d) => `V4 ${d}`));
+  (fence.incomplete ? incomplete : fence.ok ? ok : fails).push(...fence.detail.map((d) => `V4 ${d}`));
   // V5: the skill installed into the scenario HOME with no client binary reachable, so nothing is registered.
   const marker = v.skillMarker();
   (marker.status === "PASS" ? ok : marker.status === "FAIL" ? fails : incomplete).push(...marker.detail.map((d) => `V5 ${d}`));
@@ -445,15 +482,21 @@ const nextPatch = (v: string) => {
  * naming the fix and no journey file changes; `team config set
  * journeyMinCliVersion 9.9.9` is rejected by the running CLI.
  */
-export function liveJourneyFence(s: Scenario, bin: string, version: string): () => { ok: boolean; detail: string[] } {
+export function liveJourneyFence(s: Scenario, bin: string, version: string): () => { ok: boolean; detail: string[]; incomplete?: boolean } {
   return () => {
     const detail: string[] = [];
+    // F2: a step that did not exit proves nothing either way (neither success nor refusal).
+    const noExit = (what: string, r: { status: number | null }) => (r.status === null ? { ok: false, incomplete: true, detail: [...detail, `${what} did not exit (timeout, signal or spawn failure)`] } : null);
     const board = mkdtempSync(join(s.root, "fence-board-"));
     const git = (...args: string[]) => spawnSync("git", args, { cwd: board, env: { ...s.env }, encoding: "utf-8" });
     const cli = (...args: string[]) => runInScenario(s, bin, args, { cwd: board });
-    git("init", "-q");
+    const gi = git("init", "-q");
+    if (gi.status === null || gi.error) return { ok: false, incomplete: true, detail: [`git init did not run: ${String(gi.error?.message ?? "no exit")}`] };
+    if (gi.status !== 0) return { ok: false, detail: [`git init exited ${gi.status}: ${tail((gi.stdout ?? "") + (gi.stderr ?? ""), 2).join(" | ")}`] };
     for (const step of [["init", "--name", "fence"], ["team", "init"]]) {
       const r = cli(...step);
+      const ne = noExit(`setup ${step.join(" ")}`, r);
+      if (ne) return ne;
       if (r.status !== 0) return { ok: false, detail: [`setup ${step.join(" ")} exited ${String(r.status)}: ${tail(r.stdout + r.stderr, 2).join(" | ")}`] };
     }
     const cfgPath = join(board, ".story", "config.json");
@@ -466,6 +509,8 @@ export function liveJourneyFence(s: Scenario, bin: string, version: string): () 
     let ok = true;
     setFence(version);
     const a = cli("journey", "create", "--title", "Fence at the release", "--scope", "release");
+    const aNe = noExit(`create at ${version}`, a);
+    if (aNe) return aNe;
     if (a.status === 0) detail.push(`create at ${version}: succeeded`);
     else {
       ok = false;
@@ -475,6 +520,8 @@ export function liveJourneyFence(s: Scenario, bin: string, version: string): () 
     const higher = nextPatch(version);
     setFence(higher);
     const b = cli("journey", "create", "--title", "Fence above the release", "--scope", "release");
+    const bNe = noExit(`create at ${higher}`, b);
+    if (bNe) return bNe;
     // "Naming the fix": the refusal names the fence it read, which is how the CLI tells the reader what to change.
     const refusedNamingFix = b.status !== 0 && (b.stdout + b.stderr).includes(higher);
     if (refusedNamingFix && journeys() === before) detail.push(`create at ${higher}: refused naming the fix, no journey file changed`);
@@ -483,6 +530,8 @@ export function liveJourneyFence(s: Scenario, bin: string, version: string): () 
       detail.push(`create at ${higher}: exit ${String(b.status)}, journeys ${journeys() === before ? "unchanged" : "CHANGED"}: ${tail(b.stdout + b.stderr, 2).join(" | ")}`);
     }
     const c = cli("team", "config", "set", "journeyMinCliVersion", "9.9.9");
+    const cNe = noExit("team config set journeyMinCliVersion 9.9.9", c);
+    if (cNe) return cNe;
     if (c.status !== 0) detail.push("team config set journeyMinCliVersion 9.9.9: rejected");
     else {
       ok = false;
@@ -510,6 +559,7 @@ export function liveSkillMarker(s: Scenario, bin: string, version: string): () =
     }
     const board = mkdtempSync(join(s.root, "skill-board-"));
     const r = spawnSync(process.execPath, [bin, "setup", "--client", "claude", "--skip-hooks"], { cwd: board, env: { ...s.env, PATH: NO_CLIENT_PATH }, encoding: "utf-8", timeout: 120_000 });
+    if (r.status === null || r.error) return { status: "INCOMPLETE", detail: [`setup did not exit (timeout, signal or spawn failure): ${String(r.error?.message ?? "")}`] };
     if (r.status !== 0) return { status: "FAIL", detail: [`setup exited ${String(r.status)}: ${tail((r.stdout ?? "") + (r.stderr ?? ""), 2).join(" | ")}`] };
     if (existsSync(join(s.home, ".claude.json"))) return { status: "FAIL", detail: ["setup left a client registration (~/.claude.json) in the scenario"] };
     const markerPath = join(s.home, ".claude", "skills", "story", ".storybloq-version");

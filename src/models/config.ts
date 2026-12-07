@@ -287,6 +287,12 @@ export const ConfigSchema = z
     // unknown top-level keys. Loose on purpose: a malformed value never breaks
     // the config load; the journey write guard validates it and fails closed.
     journeyMinCliVersion: z.unknown().optional(),
+    // T-577 C: the status advisory's two top-level keys (top level for the
+    // same 1.16.0 reason as journeyMinCliVersion). Loose: a malformed value
+    // never breaks the config load; the advisory reads a non-empty string hint
+    // and an exact `false`, and stays silent on anything else.
+    federationHint: z.unknown().optional(),
+    federationAdvisory: z.unknown().optional(),
     contractMeasurement: z.object({
       openedAt: z.string(),
       closedAt: z.string().nullable(),

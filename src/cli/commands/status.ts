@@ -1,4 +1,5 @@
 import { formatStatus, formatFederatedStatus, type StatusArrangements } from "../../core/output-formatter.js";
+import { federationAdvisory } from "../../core/federation-advisory.js";
 import { feedbackNudge } from "../../core/feedback-export.js";
 import type { Note } from "../../models/note.js";
 import { scanSessionSummaries } from "../../core/session-scan.js";
@@ -316,7 +317,22 @@ export async function handleStatus(
     roster,
   );
   // C-v4.1 commit 4: the git counts line goes before the board section, which stays last (ISS-1107 reads it as the tail).
-  return { output: await withBoardUncommitted(await withGitCounts(withGlossaryCounts(withFeedbackNudge(output, ctx), ctx.format, opts.compact === true, ctx.root), ctx.format, opts.compact === true, ctx), ctx.format, opts.compact === true, ctx.root) };
+  return { output: await withBoardUncommitted(await withGitCounts(withGlossaryCounts(withFederationAdvisory(withFeedbackNudge(output, ctx), ctx, opts.compact === true), ctx.format, opts.compact === true, ctx.root), ctx.format, opts.compact === true, ctx), ctx.format, opts.compact === true, ctx.root) };
+}
+
+/**
+ * T-577 C: the unregistered-neighbour advisory. Markdown gets one line; JSON
+ * (full AND compact, since the /story load reads compact) gets
+ * `data.federationAdvisory` ONLY when there is a line, so a board with nothing
+ * to say keeps T-320's compact key list exactly. Never throws (the reader
+ * itself never throws and returns null on anything inconclusive).
+ */
+function withFederationAdvisory(output: string, ctx: CommandContext, compact: boolean): string {
+  const advisory = federationAdvisory(ctx.root, ctx.state.config as unknown as Record<string, unknown>);
+  if (advisory === null) return output;
+  // Compact is JSON whatever the format argument says (T-320).
+  if (ctx.format === "json" || compact) return withSectionJson(output, "federationAdvisory", advisory);
+  return `${output}\n\n${advisory.line}`;
 }
 
 /**

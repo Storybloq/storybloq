@@ -53,7 +53,7 @@ export interface BoardIdentity {
   readonly ino: number;
 }
 
-function expandTilde(p: string): string {
+export function expandTilde(p: string): string {
   return p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p;
 }
 

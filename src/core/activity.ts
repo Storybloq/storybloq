@@ -38,9 +38,19 @@ const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DURATION = /^([1-9]\d{0,5})(m|h|d)$/;
 const UNIT_MS = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 
-/** Epoch milliseconds of an ISO 8601 instant with an explicit offset, or undefined. */
+/** Whether y-m-d (and h:mi:s, and an offset of oh:om) name real calendar values; Date.parse would roll 02-30 into March. */
+function realCalendar(y: number, mo: number, d: number, h = 0, mi = 0, sec = 0, oh = 0, om = 0): boolean {
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= days && h <= 23 && mi <= 59 && sec <= 59 && oh <= 14 && om <= 59;
+}
+
+/** Epoch milliseconds of an ISO 8601 instant with an explicit offset and real calendar values, or undefined. */
 export function parseInstant(value: unknown): number | undefined {
   if (typeof value !== "string" || !OFFSET_ISO.test(value)) return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?[^Z+-]*(?:Z|[+-](\d{2}):(\d{2}))$/.exec(value);
+  if (!m) return undefined;
+  const n = (i: number) => (m[i] === undefined ? 0 : Number(m[i]));
+  if (!realCalendar(n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(8))) return undefined;
   const t = Date.parse(value);
   return Number.isFinite(t) ? t : undefined;
 }
@@ -132,7 +142,7 @@ export function handoverTime(filename: string): TimePoint {
     const [y, mo, d, h, mi, s] = team.slice(1).map(Number) as [number, number, number, number, number, number];
     const at = Date.UTC(y, mo - 1, d, h, mi, s);
     const check = new Date(at);
-    if (check.getUTCDate() === d && check.getUTCHours() === h && check.getUTCMinutes() === mi && check.getUTCSeconds() === s) {
+    if (check.getUTCFullYear() === y && check.getUTCMonth() === mo - 1 && check.getUTCDate() === d && check.getUTCHours() === h && check.getUTCMinutes() === mi && check.getUTCSeconds() === s) {
       return { precision: "instant", field: "filename", at };
     }
     return UNKNOWN;

@@ -126,3 +126,22 @@ describe("the adapters", () => {
     expect(classifyRecordTime("note", {}, win, NOW.getTime() - 3 * 3_600_000).kind).toBe("none");
   });
 });
+
+describe("impossible calendar values (review V1, V2)", () => {
+  it("V1: an impossible offset-bearing bound throws, and an impossible record timestamp reads unknown", () => {
+    for (const bad of ["2026-02-30T12:00:00Z", "2026-13-01T00:00:00Z", "2025-02-29T00:00:00Z", "2026-04-31T00:00:00+05:30", "2026-12-06T24:00:00Z", "2026-12-06T23:60:00Z", "2026-12-06T23:59:60Z", "2026-12-06T10:00:00+15:00", "2026-12-06T10:00:00+05:60"]) {
+      expect(() => w(bad), bad).toThrow(ActivityWindowError);
+      expect(timePointOf(bad, "updatedAt").precision, bad).toBe("unknown");
+    }
+    // A leap day in a leap year is real.
+    expect(timePointOf("2028-02-29T12:00:00Z", "f")).toMatchObject({ precision: "instant", at: ms("2028-02-29T12:00:00Z") });
+    const win = w("2026-03-01T00:00:00Z", "2026-03-03T00:00:00Z");
+    expect(classifyRecordTime("ticket", { createdDate: "2025-01-01", updatedAt: "2026-02-30T12:00:00Z" }, win).kind).toBe("none");
+  });
+
+  it("V2: a team handover filename with an impossible month or year rollover reads unknown", () => {
+    expect(handoverTime("2026-13-06-211048-22853983-slug.md").precision).toBe("unknown");
+    expect(handoverTime("2026-00-06-211048-22853983-slug.md").precision).toBe("unknown");
+    expect(handoverTime("2026-02-30-211048-22853983-slug.md").precision).toBe("unknown");
+  });
+});

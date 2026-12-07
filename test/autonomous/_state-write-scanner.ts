@@ -116,7 +116,7 @@ export interface ScanOptions {
   /**
    * Check the refsTo index exhaustively: for every binding the scan asked about, compare the indexed result with
    * an independent symbol-first grouping of every reference (one pass over `refs`). Off by default; the
-   * enforcement test turns it on.
+   * enforcement test turns it on. It also checks the calls-within index the same way, against the plain span filter.
    */
   readonly checkRefIndex?: boolean;
 }
@@ -129,6 +129,12 @@ export interface ScanResult {
    * checkRefIndex, every binding whose indexed references differ from the symbol-first grouping.
    */
   readonly refIndex: { readonly refs: number; readonly bindings: number; readonly lookups: number; readonly mismatches: string[] | null };
+  /**
+   * The calls-within index (suite reliability): `calls`, distinct closures asked about, calls the index visited
+   * (only the closure's own file and span, where before every query walked every call in the program), and, with
+   * checkRefIndex, every closure whose indexed calls differ from the plain `within` filter over all calls.
+   */
+  readonly callIndex: { readonly calls: number; readonly closures: number; readonly visited: number; readonly mismatches: string[] | null };
   /** Generic-result findings a `reviewedSites` entry covers, by key. */
   readonly reviewedSites: string[];
   /** Every key the scan required, with what it found there. */
@@ -2284,6 +2290,55 @@ export function scanStateWrites(program: ts.Program, opts: ScanOptions): ScanRes
     if (!d || within(d, cl)) return false;
     return (ts.isVariableDeclaration(d) || ts.isParameter(d)) && isCtxValueRef(x);
   });
+  /**
+   * `calls` grouped by source file, in their original order, built once. The pre-order visit puts each file's calls
+   * in ascending `pos` (the build refuses otherwise, loudly), so a binary search finds the first call at or after
+   * the node's start and the walk stops past its end. The result is `calls.filter((c) => within(c, b))` in the
+   * original order, and checkRefIndex compares it with exactly that.
+   */
+  let callsByFile: Map<ts.SourceFile, ts.CallExpression[]> | null = null;
+  const callsWithinMemo = new Map<ts.Node, ts.CallExpression[]>();
+  let callVisits = 0;
+  function callsWithin(b: ts.Node): ts.CallExpression[] {
+    const memo = callsWithinMemo.get(b);
+    if (memo) return memo;
+    if (callsByFile === null) {
+      callsByFile = new Map();
+      for (const c of calls) {
+        const sf = sourceOf(c);
+        const g = callsByFile.get(sf);
+        if (!g) { callsByFile.set(sf, [c]); continue; }
+        if (g[g.length - 1]!.pos > c.pos) throw new Error(`calls-within index: the calls of ${sf.fileName} are not in source order`);
+        g.push(c);
+      }
+    }
+    const g = callsByFile.get(sourceOf(b));
+    const out: ts.CallExpression[] = [];
+    if (g) {
+      let i = 0;
+      let hi = g.length;
+      while (i < hi) { const mid = (i + hi) >> 1; if (g[mid]!.pos < b.pos) i = mid + 1; else hi = mid; }
+      for (; i < g.length; i++) {
+        const c = g[i]!;
+        if (c.pos > b.end) break;
+        callVisits++;
+        if (within(c, b)) out.push(c);
+      }
+    }
+    callsWithinMemo.set(b, out);
+    return out;
+  }
+  function callIndexMismatches(): string[] {
+    const out: string[] = [];
+    for (const [b, got] of callsWithinMemo) {
+      const want = calls.filter((c) => within(c, b));
+      if (want.length !== got.length || want.some((c, i) => c !== got[i])) {
+        const sf = sourceOf(b);
+        out.push(`${sf.fileName}:${sf.getLineAndCharacterOfPosition(b.getStart()).line + 1}: indexed ${got.length}, span filter ${want.length}`);
+      }
+    }
+    return out;
+  }
   let grewC = true;
   while (grewC) {
     grewC = false;
@@ -2293,7 +2348,7 @@ export function scanStateWrites(program: ts.Program, opts: ScanOptions): ScanRes
         for (let p: ts.Node | undefined = x.parent; p && p !== cl; p = p.parent) if (ts.isFunctionLike(p)) return false;
         return true;
       };
-      const hit = capturesCtx(cl) || calls.some((c) => within(c, cl) && own(c)
+      const hit = capturesCtx(cl) || callsWithin(cl).some((c) => own(c)
         && (isWriterCall(c) || contractCallee(c) !== null));
       if (hit) { contractClosures.add(cl); grewC = true; }
     }
@@ -3132,6 +3187,7 @@ export function scanStateWrites(program: ts.Program, opts: ScanOptions): ScanRes
     holderHints: [...new Set(holderHints)].sort(),
     memberProviders,
     reach,
+    callIndex: { calls: calls.length, closures: callsWithinMemo.size, visited: callVisits, mismatches: opts.checkRefIndex === true ? callIndexMismatches() : null },
     refIndex: { refs: refs.length, bindings: bindingRefs.size, lookups: refLookups, mismatches: opts.checkRefIndex === true ? refIndexMismatches() : null },
   };
 }

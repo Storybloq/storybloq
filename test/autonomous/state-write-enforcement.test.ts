@@ -152,6 +152,16 @@ describe("ISS-958 state-write enforcement over src", () => {
     expect(refIndex.lookups).toBeLessThanOrEqual(refIndex.refs);
   }, 120_000);
 
+  it("the calls-within index is exact for every closure the scan asked about, and visits a closure's own span only", () => {
+    const { callIndex } = scan();
+    expect(callIndex.closures).toBeGreaterThan(0);
+    // Every closure the fixed point asked about, against the plain span filter over every call in the program.
+    expect(callIndex.mismatches).toEqual([]);
+    // Measured 15,396 visits for 49,195 calls (2026-12-07). An observed bound, not a guarantee (nested closures
+    // revisit their calls), with about 3x headroom; the unindexed walk visits every call once per closure.
+    expect(callIndex.visited).toBeLessThanOrEqual(callIndex.calls);
+  }, 120_000);
+
   it("every reachable catch, handler, value escape and unresolved call is registered, and no key is stale", () => {
     expect(scan().errors).toEqual([]);
     expect(scan().writers.length).toBeGreaterThan(1);

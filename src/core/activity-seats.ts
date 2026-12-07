@@ -159,35 +159,38 @@ export function classifySeats(
     const penParsed = cp ? DuetIdentitySchema.safeParse(cp.pen) : undefined;
     if (penParsed && !penParsed.success) f.unreadable = true;
     const penId = penParsed?.success ? writerString(penParsed.data) : null;
+    // Assignment-derived evidence and coverage are all or nothing per
+    // arrangement: buffered while the live and archived assignments are read,
+    // applied only if no assignment- or checkpoint-level violation was found
+    // anywhere in the checkpoint (an unparseable shell, event or archived entry,
+    // a length limit, a cursor, a duplicate id, a list that is not an array).
     const ids = new Set<string>();
+    const pending: [string | null, string][] = [];
+    let violation = penParsed !== undefined && !penParsed.success;
+    let covered = false;
     const assignments = cp === undefined ? [] : Array.isArray(cp.assignments) ? cp.assignments : null;
-    if (assignments === null) f.unreadable = true;
-    for (let i = 0; !f.cut && assignments && i < assignments.length; i++) {
+    if (assignments === null) violation = true;
+    for (let i = 0; !f.cut && !violation && assignments && i < assignments.length; i++) {
       if (!takeEvent(budget)) { f.cut = true; break; }
       const raw = assignments[i];
       const shell = isRecord(raw) ? CheckpointAssignmentSchema.safeParse({ ...raw, events: [] }) : undefined;
       const created = shell?.success ? parseInstant(shell.data.createdAt) : undefined;
-      if (!shell?.success || created === undefined) { f.unreadable = true; continue; }
+      if (!shell?.success || created === undefined) { violation = true; break; }
       const as = shell.data;
       const compactedShape = "compacted" in as && as.compacted === true;
       const id = "input" in as ? as.input.id : as.id;
-      if (ids.has(id)) f.unreadable = true;
+      if (ids.has(id)) { violation = true; break; }
       ids.add(id);
       const assignee = writerString(as.assignee);
       const events = Array.isArray((raw as Record<string, unknown>).events) ? (raw as Record<string, unknown>).events as unknown[] : null;
       const limits = compactedShape ? EVENT_LIMITS.compacted : EVENT_LIMITS.full;
-      // A stored-shape violation makes the whole assignment unreadable and its evidence is skipped.
-      if (events === null || events.length < limits.min || events.length > limits.max || ("cursor" in as && as.cursor !== undefined)) { f.unreadable = true; continue; }
-      const pending: [string | null, string][] = [];
-      let violated = false;
-      let readable = true;
+      if (events === null || events.length < limits.min || events.length > limits.max || ("cursor" in as && as.cursor !== undefined)) { violation = true; break; }
       let lastEvent: number | undefined;
-      for (let j = 0; events && j < events.length; j++) {
+      for (let j = 0; j < events.length; j++) {
         if (!takeEvent(budget)) { f.cut = true; break; }
         const e = EventEntrySchema.safeParse(events[j]);
         const t = e.success ? parseInstant(e.data.recordedAt) : undefined;
-        if (!e.success || t === undefined) { readable = false; continue; }
-        if (e.data.input.kind === "cursor" || e.data.input.cursor !== undefined) { violated = true; continue; }
+        if (!e.success || t === undefined || e.data.input.kind === "cursor" || e.data.input.cursor !== undefined) { violation = true; break; }
         if (lastEvent === undefined || t > lastEvent) lastEvent = t;
         if (!inW(t)) continue;
         if (!own(t)) { f.doubt = true; continue; }
@@ -195,27 +198,29 @@ export function classifySeats(
         pending.push([penId, "a duet event it recorded"]);
         if (WORKER_KINDS.has(kind)) pending.push([assignee, `a duet ${kind} event`]);
       }
-      if (f.cut) break;
-      if (violated) { f.unreadable = true; continue; }
-      for (const [who, what] of pending) note(who, what);
-      if (inW(created)) { if (own(created)) note(penId, "an assignment it created"); else f.doubt = true; }
+      if (f.cut || violation) break;
+      if (inW(created)) { if (own(created)) pending.push([penId, "an assignment it created"]); else f.doubt = true; }
       const lastWorker = parseInstant(as.lastWorkerActivityAt);
       const ended = Math.max(lastEvent ?? -Infinity, lastWorker ?? -Infinity);
-      const overlaps = created < w.until && (as.status !== "resolved" || ended >= w.since || !readable);
+      const overlaps = created < w.until && (as.status !== "resolved" || ended >= w.since);
       if (!overlaps) continue;
-      if (!readable) f.unreadable = true;
-      else if ("compacted" in as && as.compacted === true) f.compacted = true;
-      else if (assignee !== null && workerIds.has(assignee)) f.covered = true;
+      if (compactedShape) f.compacted = true;
+      else if (assignee !== null && workerIds.has(assignee)) covered = true;
     }
     const archived = cp && cp.compactedAssignments !== undefined ? (Array.isArray(cp.compactedAssignments) ? cp.compactedAssignments : null) : [];
-    if (archived === null) f.unreadable = true;
-    for (let i = 0; !f.cut && archived && i < archived.length; i++) {
+    if (archived === null) violation = true;
+    for (let i = 0; !f.cut && !violation && archived && i < archived.length; i++) {
       if (!takeEvent(budget)) { f.cut = true; break; }
       const x = ArchivedAssignmentSchema.safeParse(archived[i]);
       const t = x.success ? parseInstant(x.data.resolvedAt) : undefined;
-      if (x.success) { if (ids.has(x.data.id)) f.unreadable = true; ids.add(x.data.id); }
-      if (t === undefined) f.unreadable = true;
-      else if (t >= w.since) f.compacted = true;
+      if (!x.success || t === undefined || ids.has(x.data.id)) { violation = true; break; }
+      ids.add(x.data.id);
+      if (t >= w.since) f.compacted = true;
+    }
+    if (violation) f.unreadable = true;
+    else if (!f.cut) {
+      for (const [who, what] of pending) note(who, what);
+      f.covered = covered;
     }
     // A cut inside the parties list: the parties not read are named as one unknown entry, never dropped.
     if (parties.length + skippedParties < raw.length) out.push({ arrangementRef: a.ref, node: a.node, role: UNREAD_PARTIES, identity: "", state: "unknown", reason: SEAT_REASONS.partial });

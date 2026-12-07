@@ -310,6 +310,36 @@ describe("silent seats (section 3.3, option (a))", () => {
     expect(seat(classifySeats([dup], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
   });
 
+  it("I1: assignment evidence is all or nothing per arrangement: duplicates in either order, and a violation in one assignment, discard every assignment's evidence; independent evidence stays", async () => {
+    const { after } = await dispatched();
+    const base = records().find((x) => x.ref === `this:${id}`)!;
+    const cp = base.rec.coordinationCheckpoint as any;
+    const now = new Date(Date.now() + 1000).toISOString();
+    const progress = (eid: string) => ({ input: { id: eid, kind: "progress" }, recordedAt: now });
+    const live = cp.assignments[0];
+    const other = { ...live, assignee: { client: "codex", id: "someone-else" }, events: [progress("o1")] };
+    const mine = { ...live, events: [progress("m1")] };
+    const at = (assignments: unknown[], compactedAssignments?: unknown[]) => ({ ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments, ...(compactedAssignments ? { compactedAssignments } : {}) } } });
+    const read = (r: RecordInput) => seat(classifySeats([r], from(after), budget(), new Set(), true), "worker");
+    // Conflicting assignees under one id, in-window progress on both, both orders.
+    expect(read(at([other, mine]))).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    expect(read(at([mine, other]))).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    // A live assignment and an archived tombstone with one id, both orders of discovery (the archive alone, then with a second live one first).
+    expect(read(at([mine], [{ id: "work-1", resolvedAt: "2026-01-02T00:00:00.000Z" }]))).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    const tomb = { ...mine, input: { ...mine.input, id: "work-0" } };
+    expect(read(at([tomb, mine], [{ id: "work-0", resolvedAt: "2026-01-02T00:00:00.000Z" }]))).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    // Premise: the valid assignment alone is evidence.
+    expect(read(at([mine]))).toMatchObject({ state: "active", evidence: "a duet progress event" });
+    // A violation in a different assignment discards the valid one's progress, in either position.
+    const broken = { ...live, input: { ...live.input, id: "work-2" }, events: [{ input: { id: "b" }, recordedAt: now }] };
+    expect(read(at([mine, broken]))).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    expect(read(at([broken, mine]))).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    // A valid receipt is independent evidence and still shows the worker active.
+    const good = (base.rec.communicationReceipts as any[])[0];
+    const withReceipt = { ...at([mine, broken]), rec: { ...at([mine, broken]).rec, communicationReceipts: [{ ...good, observedAt: now }] } };
+    expect(read(withReceipt)).toMatchObject({ state: "active", evidence: "a communication receipt it sent" });
+  });
+
   it("S10: a closed arrangement has no seats", () => {
     const rec = { id, lifecycle: "closed", parties: [{ role: "worker", client: "codex", identityAnchor: "worker-task" }] };
     expect(classifySeats([{ kind: "arrangement", rec, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(), new Set(), true)).toEqual([]);

@@ -14,7 +14,15 @@
  * parent canary: each state-redirecting variable is set to a decoy in the
  * parent, and no subprocess may see it (`buildEnv` drops it). Observations of
  * the real directories are not made here: live clients legitimately change
- * them. NO_UPDATE_NOTIFIER is set so the gate makes no registry request.
+ * them. NO_UPDATE_NOTIFIER is set, and no gate step runs npx or any other
+ * resolver that could download: the SOURCE-BUILD phase makes no network
+ * request. The registry phase (change 3) is the one place the network is
+ * allowed, by name.
+ *
+ * Row-specific variables (`extraEnv`) are an explicit ALLOWLIST
+ * (EXTRA_ENV_ALLOWED); everything else is refused, Node's startup variables
+ * (NODE_OPTIONS and the like) included, so no row can preload code ahead of
+ * the approved script.
  *
  * Every subprocess environment is built from an ALLOWLIST; everything else is
  * dropped, and the state-redirecting variables (HOME, CODEX_HOME, STORYBLOQ_*,
@@ -52,6 +60,16 @@ export interface Scenario {
   readonly decoyFiles: Readonly<Record<string, string>>;
 }
 
+/** The only variables a row may add to a subprocess environment. */
+export const EXTRA_ENV_ALLOWED: readonly string[] = ["RELEASE_GATE_RUNNER_ERRORS", "SB1160_CLI", "STORYBLOQ_COMPAT_REQUIRED"];
+
+/**
+ * Decoys whose change is REPORTED BY NAME (prefixed "NAMED") rather than among
+ * the other changes: the refresh-ownership record at its legacy home path is
+ * the file the T-577 A unisolated run rewrote (W1, 2026-12-07).
+ */
+export const NAMED_DECOYS: readonly string[] = [".claude/storybloq/refresh-ownership.json", "storybloq-global/refresh-ownership.json"];
+
 /** Decoy paths the CLI must never change (relative to HOME). */
 export const PROTECTED_DECOYS: readonly string[] = [".codex/config.toml", ".codex/auth.json", ".claude/release-gate-canary.json"];
 
@@ -70,6 +88,7 @@ const DECOYS: Readonly<Record<string, string>> = {
   ".codex/config.toml": "# decoy codex\n",
   ".codex/auth.json": '{"decoy":"codex"}\n',
   ".claude/release-gate-canary.json": '{"decoy":"canary"}\n',
+  ".claude/storybloq/refresh-ownership.json": '{"decoy":"legacy-ownership"}\n',
   "storybloq-global/refresh-ownership.json": '{"decoy":"global"}\n',
 };
 
@@ -162,7 +181,8 @@ export function verifyDecoys(s: Scenario): DecoyCheck {
   }
   for (const rel of new Set([...Object.keys(s.decoyFiles), ...Object.keys(now)])) {
     if (PROTECTED_DECOYS.includes(rel) || now[rel] === s.decoyFiles[rel]) continue;
-    changes.push(`${s.decoyFiles[rel] === undefined ? "added" : now[rel] === undefined ? "removed" : "changed"}: ${rel}`);
+    const kind = s.decoyFiles[rel] === undefined ? "added" : now[rel] === undefined ? "removed" : "changed";
+    changes.push(`${NAMED_DECOYS.includes(rel) ? "NAMED " : ""}${kind}: ${rel}`);
   }
   return { failures, changes: changes.sort() };
 }
@@ -179,7 +199,7 @@ export interface RunOptions {
 export function runInScenario(s: Scenario, bin: string, args: readonly string[], opts: RunOptions): SpawnSyncReturns<string> {
   if (!bin.startsWith("/")) throw new Error(`isolation: the binary must be an explicit absolute path, got ${JSON.stringify(bin)}`);
   for (const k of Object.keys(opts.extraEnv ?? {})) {
-    if (isRedirecting(k)) throw new Error(`isolation: a row may not set the state-redirecting variable ${k}`);
+    if (!EXTRA_ENV_ALLOWED.includes(k)) throw new Error(`isolation: a row may not set ${k} (row variables are an allowlist: ${EXTRA_ENV_ALLOWED.join(", ")})`);
   }
   return spawnSync(process.execPath, [bin, ...args], {
     cwd: opts.cwd,

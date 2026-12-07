@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { buildEnv, createScenario, disposeScenario, fileHashes, isRedirecting, runInScenario, verifyDecoys, type Scenario } from "../../scripts/release-gate/isolate.js";
 import { readRunnerErrors, renderRunnerError } from "../../scripts/release-gate/runner-errors-reporter.js";
 import {
-  normaliseDiagnostics, rowIdentity, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
+  journeySnapshot, liveSkillMarker, LOCAL_TSC, normaliseDiagnostics, rowIdentity, rowSkillMirror, rowValidate, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
   type Deps, type ExecResult, type VersionInputs, type VitestRun,
 } from "../../scripts/release-gate/rows.js";
 import type { ExceptionContext } from "../../scripts/release-gate/exceptions.js";
@@ -76,6 +76,23 @@ describe("isolation (II.1)", () => {
     const s = scenario();
     expect(() => runInScenario(s, "storybloq", ["--version"], { cwd: s.root })).toThrow(/explicit absolute path/);
     expect(() => runInScenario(s, join(PKG, "dist", "cli.js"), ["--version"], { cwd: s.root, extraEnv: { HOME: "/x" } })).toThrow(/may not set/);
+  });
+
+  it("E1: row variables are an allowlist; a preload through NODE_OPTIONS is refused, an allowed name passes", () => {
+    const s = scenario();
+    const script = join(s.root, "ok.js");
+    writeFileSync(script, "process.stdout.write(String(process.env.RELEASE_GATE_RUNNER_ERRORS));\n");
+    const pre = join(s.root, "pre.cjs");
+    writeFileSync(pre, "console.log('PRELOADED')\n");
+    expect(() => runInScenario(s, script, [], { cwd: s.root, extraEnv: { NODE_OPTIONS: `--require=${pre}` } })).toThrow(/may not set NODE_OPTIONS/);
+    expect(() => runInScenario(s, script, [], { cwd: s.root, extraEnv: { STORYBLOQ_GLOBAL_DIR: "/x" } })).toThrow(/may not set/);
+    expect(runInScenario(s, script, [], { cwd: s.root, extraEnv: { RELEASE_GATE_RUNNER_ERRORS: "/tmp/e.json" } }).stdout).toBe("/tmp/e.json");
+  });
+
+  it("the legacy refresh-ownership record (the W1 file) is reported BY NAME", () => {
+    const s = scenario();
+    writeFileSync(join(s.home, ".claude", "storybloq", "refresh-ownership.json"), "{}");
+    expect(verifyDecoys(s)).toEqual({ failures: [], changes: ["NAMED changed: .claude/storybloq/refresh-ownership.json"] });
   });
 
   it("a protected decoy changed is a failure; any other change is reported, not failed", () => {
@@ -204,7 +221,17 @@ describe("R1, R2, R3, R7", () => {
     expect(rowQuiet(deps({ execMap: pgrep(0), loadAverage1: () => 20 })).status).toBe("INCOMPLETE");
     const forced = rowQuiet(deps({ execMap: pgrep(0), loadAverage1: () => 20 }), { forceLoad: true });
     expect(forced.status).toBe("PASS");
-    expect(forced.detail.join(" ")).toMatch(/BUSY, run forced/);
+    expect(forced.detail[0]).toMatch(/^FORCED: /);
+  });
+
+  it("E2: only pgrep's exit 1 means none; a failure, a timeout or malformed output is INCOMPLETE", () => {
+    const pg = (res: ExecResult) => (cmd: string) => (cmd === "pgrep" ? res : undefined);
+    expect(rowQuiet(deps({ execMap: pg({ status: 2, stdout: "", stderr: "pgrep: permission denied" }) })).status).toBe("INCOMPLETE");
+    expect(rowQuiet(deps({ execMap: pg({ status: null, stdout: "", stderr: "" }) })).status).toBe("INCOMPLETE");
+    // Forced, so a real count would PASS (forced): only the malformed-output guard makes it INCOMPLETE.
+    expect(rowQuiet(deps({ execMap: pg({ status: 0, stdout: "not a pid\n", stderr: "" }) }), { forceLoad: true }).status).toBe("INCOMPLETE");
+    expect(rowQuiet(deps({ execMap: pg({ status: 0, stdout: "123\n", stderr: "" }) }), { forceLoad: true }).status).toBe("PASS");
+    expect(rowQuiet(deps({ execMap: pg({ status: 127, stdout: "", stderr: "pgrep: not found" }) }), { forceLoad: true }).status).toBe("INCOMPLETE");
   });
 
   it("R2: a dirty tree FAILs; HEAD off origin/main FAILs; a candidate's package.json must read the version", () => {
@@ -220,7 +247,7 @@ describe("R1, R2, R3, R7", () => {
 
   it("R3: an added diagnostic FAILs until reviewed; a removed one is reported; a missing baseline is INCOMPLETE", () => {
     const baseline = JSON.stringify({ diagnostics: ["src/a.ts(1,1): TS2322", "src/b.ts(2,2): TS2345"] });
-    const tsc = (out: string) => (cmd: string, args: readonly string[]) => (cmd === "npx" && args[0] === "tsc" ? (args.includes("tsconfig.test.json") ? ok("") : ok(out)) : undefined);
+    const tsc = (out: string) => (cmd: string, args: readonly string[]) => (cmd === process.execPath && args[0] === LOCAL_TSC ? (args.includes("tsconfig.test.json") ? ok("") : { status: out ? 2 : 0, stdout: out, stderr: "" }) : undefined);
     const added = rowTypecheck(deps({ files: { "scripts/release-gate/tsc-baseline.json": baseline }, execMap: tsc("src/a.ts(1,1): error TS2322: x\nsrc/b.ts(2,2): error TS2345: y\nsrc/c.ts(3,3): error TS7006: z") }));
     expect(added.status).toBe("FAIL");
     expect(added.detail).toContain("ADDED: src/c.ts(3,3): TS7006");
@@ -229,6 +256,35 @@ describe("R1, R2, R3, R7", () => {
     expect(removed.detail).toContain("removed: src/b.ts(2,2): TS2345");
     expect(rowTypecheck(deps()).status).toBe("INCOMPLETE");
     expect(normaliseDiagnostics("x.ts(1,2): error TS1: a\nx.ts(1,2): error TS1: a")).toEqual(["x.ts(1,2): TS1"]);
+  });
+
+  it("E3: a compiler result is validated on its own before any comparison; E5: no installed compiler is a missing prerequisite", () => {
+    const files = { "scripts/release-gate/tsc-baseline.json": JSON.stringify({ diagnostics: ["src/a.ts(1,1): TS2322"] }) };
+    const one = (res: ExecResult) => (cmd: string, args: readonly string[]) => (cmd === process.execPath && args[0] === LOCAL_TSC ? res : undefined);
+    const st = (res: ExecResult) => rowTypecheck(deps({ files, execMap: one(res) }));
+    expect(st({ status: null, stdout: "", stderr: "" }).status).toBe("INCOMPLETE");
+    expect(st({ status: null, stdout: "src/a.ts(1,1): error TS2322: x", stderr: "" }).detail[0]).toMatch(/did not exit/);
+    expect(st({ status: 1, stdout: "", stderr: "" }).status).toBe("INCOMPLETE");
+    expect(st({ status: 0, stdout: "", stderr: "Killed" }).status).toBe("INCOMPLETE");
+    expect(st({ status: 1, stdout: "error TS5058: The specified path does not exist: 'x'.", stderr: "" }).status).toBe("FAIL");
+    expect(st({ status: 2, stdout: "Segmentation fault somewhere", stderr: "" }).status).toBe("INCOMPLETE");
+    expect(st({ status: 2, stdout: "src/a.ts(1,1): error TS2322: x\n  continued", stderr: "" }).status).toBe("PASS");
+    expect(rowTypecheck(deps({ files, mtimeMs: () => null })).detail[0]).toMatch(/missing prerequisite/);
+    expect(rowSkillMirror(deps({ mtimeMs: () => null })).status).toBe("INCOMPLETE");
+  });
+
+  it("E5: no gate step runs npx or another downloading resolver (code, comments removed)", () => {
+    for (const f of ["isolate.ts", "rows.ts", "runner-errors-reporter.ts", "classify.ts", "contract.ts", "exceptions.ts"]) {
+      const code = readFileSync(join(PKG, "scripts", "release-gate", f), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      expect(code, f).not.toMatch(/["'`](npx|pnpm|yarn|bunx)["'`]/);
+    }
+  });
+
+  it("E4: R10 requires exit 0 with a valid zero-error response", () => {
+    const good = JSON.stringify({ data: { errorCount: 0 } });
+    expect(rowValidate(deps({ execMap: () => ({ status: 0, stdout: good, stderr: "" }) }), "/x").status).toBe("PASS");
+    expect(rowValidate(deps({ execMap: () => ({ status: 1, stdout: good, stderr: "boom" }) }), "/x").status).toBe("FAIL");
+    expect(rowValidate(deps({ execMap: () => ({ status: null, stdout: good, stderr: "" }) }), "/x").status).toBe("INCOMPLETE");
   });
 
   it("R7: at the cap passes, one byte over FAILs", () => {
@@ -267,16 +323,48 @@ describe("R12 version checks", () => {
   const exec = (printed: string, errors = 0) => (cmd: string, args: readonly string[]) =>
     args.includes("--version") ? ok(printed + "\n") : args.includes("validate") ? ok(JSON.stringify({ data: { errorCount: errors } })) : undefined;
   const fence = (okay = true) => () => ({ ok: okay, detail: [okay ? "fence held" : "fence broken"] });
+  const marker = (status: "PASS" | "FAIL" | "INCOMPLETE" = "PASS") => () => ({ status, detail: [`marker ${status}`] });
   const mins = [{ file: "a.ts", now: 'export const OLD_MIN_CLI_VERSION = "1.8.0";\nexport const NEW_MIN_CLI_VERSION = "1.20.0";', previous: 'export const OLD_MIN_CLI_VERSION = "1.8.0";' }];
 
-  it("everything else right: INCOMPLETE only for V5 (the skill install would register a client)", () => {
-    const r = rowVersions(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence() });
-    expect(r.status).toBe("INCOMPLETE");
-    expect(r.detail.filter((d) => d.startsWith("INCOMPLETE"))).toEqual([expect.stringMatching(/^INCOMPLETE V5 not run: installing the skill registers a client/)]);
+  it("all six right is PASS; V5 FAIL and INCOMPLETE carry through", () => {
+    const run = (m = marker()) => rowVersions(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence(), skillMarker: m });
+    expect(run().status).toBe("PASS");
+    expect(run(marker("FAIL")).detail).toContain("FAIL V5 marker FAIL");
+    expect(run(marker("INCOMPLETE")).status).toBe("INCOMPLETE");
+  });
+
+  it("V5 live: the skill installs into the scenario HOME with no client on PATH, the marker reads the build's version, nothing is registered", () => {
+    const s = scenario();
+    const version = (JSON.parse(readFileSync(join(PKG, "package.json"), "utf-8")) as { version: string }).version;
+    const r = liveSkillMarker(s, join(PKG, "dist", "cli.js"), version)();
+    expect(r).toEqual({ status: "PASS", detail: [`marker reads ${version}, no registration`] });
+    expect(existsSync(join(s.home, ".claude.json"))).toBe(false);
+    expect(verifyDecoys(s).failures).toEqual([]);
+  }, 180_000);
+
+  it("V5 refuses a registration trace and a marker at another version (a stand-in setup binary)", () => {
+    const s = scenario();
+    const fake = join(s.root, "fake-setup.js");
+    const write = (body: string) => writeFileSync(fake, `const fs=require("fs"),p=require("path"),h=process.env.HOME;fs.mkdirSync(p.join(h,".claude/skills/story"),{recursive:true});${body}\n`);
+    write('fs.writeFileSync(p.join(h,".claude/skills/story/.storybloq-version"),"1.19.0");');
+    expect(liveSkillMarker(s, fake, "1.20.0")()).toEqual({ status: "FAIL", detail: ["marker reads 1.19.0, not 1.20.0"] });
+    write('fs.writeFileSync(p.join(h,".claude/skills/story/.storybloq-version"),"1.20.0");fs.writeFileSync(p.join(h,".claude.json"),"{}");');
+    expect(liveSkillMarker(s, fake, "1.20.0")().status).toBe("FAIL");
+  });
+
+  it("E6: the journey snapshot sees a refusal that keeps the name but changes the contents", () => {
+    const d = mkdtempSync(join(tmpdir(), "release-gate-journeys-"));
+    dirs.push(d);
+    writeFileSync(join(d, "j-1.json"), '{"title":"a"}');
+    const before = journeySnapshot(d);
+    writeFileSync(join(d, "j-1.json"), "");
+    expect(journeySnapshot(d)).not.toBe(before);
+    writeFileSync(join(d, "j-1.json"), '{"title":"a"}');
+    expect(journeySnapshot(d)).toBe(before);
   });
 
   it("V1, V2, V3 and V4 each FAIL on their own fault", () => {
-    const base: VersionInputs = { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence() };
+    const base: VersionInputs = { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence(), skillMarker: marker() };
     const fails = (d: Deps, over: Partial<VersionInputs> = {}) => rowVersions(d, { ...base, ...over }).detail.filter((x) => x.startsWith("FAIL"));
     expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.19.0") }))).toEqual([expect.stringMatching(/^FAIL V1/)]);
     expect(fails(deps({ files: { ...manifests("1.20.0"), ".codex-plugin/plugin.json": '{"version":"1.16.0"}' }, execMap: exec("1.20.0") }))).toEqual([expect.stringMatching(/^FAIL V2 \.codex-plugin/)]);

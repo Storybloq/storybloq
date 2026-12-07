@@ -10,6 +10,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
+import { createHash } from "node:crypto";
 import type { RowResult } from "./contract.js";
 
 export interface ExecResult {
@@ -51,18 +52,26 @@ const tail = (s: string, n = 6) => s.trim().split("\n").slice(-n);
  * higher than the CPU count. Busy is INCOMPLETE unless forced, then disclosed.
  */
 export function rowQuiet(deps: Deps, opts: { forceLoad?: boolean } = {}): RowResult {
-  const count = (pattern: string) => {
-    const r = deps.exec("pgrep", ["-f", pattern]);
-    return r.status === 0 ? r.stdout.trim().split("\n").filter(Boolean).length : 0;
+  // E2: pgrep exits 1 for "no match" and 0 with one pid per line; anything else (missing,
+  // denied, timed out, malformed) is not a count, and the row cannot say the machine is quiet.
+  const count = (pattern: string): number | string => {
+    const r = deps.exec("pgrep", ["-f", pattern], { timeoutMs: 10_000 });
+    if (r.status === 1 && r.stdout.trim() === "") return 0;
+    const lines = r.stdout.trim().split("\n").filter(Boolean);
+    if (r.status === 0 && lines.length > 0 && lines.every((l) => /^\d+$/.test(l.trim()))) return lines.length;
+    return `pgrep -f ${pattern} gave status ${String(r.status)}${r.stderr.trim() ? `: ${r.stderr.trim().split("\n")[0]}` : ""}`;
   };
-  const vitest = count("vitest");
-  const jest = count("jest");
+  const vc = count("vitest");
+  const jc = count("jest");
+  if (typeof vc === "string" || typeof jc === "string") return row("R1", "INCOMPLETE", ...[vc, jc].filter((x): x is string => typeof x === "string"), "the process count could not be taken");
+  const vitest = vc;
+  const jest = jc;
   const load = deps.loadAverage1();
   const cpu = deps.cpuCount();
   const facts = `foreign vitest ${vitest}, jest ${jest}, load ${load.toFixed(2)} on ${cpu} CPUs`;
   const busy = vitest > 0 || jest > 0 || load > cpu;
   if (!busy) return row("R1", "PASS", facts);
-  return opts.forceLoad ? row("R1", "PASS", facts, "BUSY, run forced with --force-load (disclosed)") : row("R1", "INCOMPLETE", facts, "busy: rerun when quiet, or force with --force-load (disclosed)");
+  return opts.forceLoad ? row("R1", "PASS", "FORCED: busy machine, run forced with --force-load (disclosed; this PASS is an overridden INCOMPLETE)", facts) : row("R1", "INCOMPLETE", facts, "busy: rerun when quiet, or force with --force-load (disclosed)");
 }
 
 /** R2 candidate identity: a clean tree, HEAD equal to origin/main; in candidate and registry phases package.json reads the version. */
@@ -90,6 +99,30 @@ export function normaliseDiagnostics(out: string): string[] {
   return [...set].sort();
 }
 
+export const LOCAL_TSC = "node_modules/typescript/bin/tsc";
+export const LOCAL_TSX = "node_modules/tsx/dist/cli.mjs";
+
+/**
+ * E3: a compiler run is usable only when it exited (no timeout or signal),
+ * wrote nothing to stderr, every stdout line is a file diagnostic or its
+ * indented continuation, and a non-zero exit is explained by at least one
+ * diagnostic. A compiler-level error (`error TSnnnn:` with no file, e.g. a bad
+ * tsconfig) is a FAIL; anything else unexplained is INCOMPLETE.
+ */
+export function compilerProblem(r: ExecResult): { status: "FAIL" | "INCOMPLETE"; reason: string } | null {
+  if (r.status === null) return { status: "INCOMPLETE", reason: "the compiler did not exit (timeout or signal)" };
+  if (r.stderr.trim() !== "") return { status: "INCOMPLETE", reason: `unexpected stderr: ${r.stderr.trim().split("\n")[0]}` };
+  const lines = r.stdout.split("\n").filter((l) => l.trim() !== "");
+  const compilerLevel = lines.filter((l) => /^error TS\d+:/.test(l));
+  if (compilerLevel.length > 0) return { status: "FAIL", reason: `compiler-level error: ${compilerLevel[0]}` };
+  const unknown = lines.filter((l) => !/^.+\(\d+,\d+\): error TS\d+:/.test(l) && !/^\s/.test(l));
+  if (unknown.length > 0) return { status: "INCOMPLETE", reason: `unrecognised compiler output: ${unknown[0]!.slice(0, 160)}` };
+  const diagnostics = lines.length - lines.filter((l) => /^\s/.test(l)).length;
+  if (r.status !== 0 && diagnostics === 0) return { status: "INCOMPLETE", reason: `exit ${r.status} with no diagnostic` };
+  if (r.status !== 0 && r.status !== 1 && r.status !== 2) return { status: "INCOMPLETE", reason: `unexpected exit ${r.status}` };
+  return null;
+}
+
 /**
  * R3: tsc-gate.sh (the count against its baseline) AND the normalised
  * diagnostics diffed against scripts/release-gate/tsc-baseline.json: an added
@@ -107,9 +140,15 @@ export function rowTypecheck(deps: Deps): RowResult {
   } catch {
     return row("R3", "INCOMPLETE", "tsc-baseline.json is malformed");
   }
-  const src = deps.exec("npx", ["tsc", "--noEmit", "-p", "."]);
-  const test = deps.exec("npx", ["tsc", "--noEmit", "-p", "tsconfig.test.json"]);
-  const now = normaliseDiagnostics(src.stdout + "\n" + test.stdout);
+  // E5: the installed compiler, run with this node; never npx (which can download).
+  if (deps.mtimeMs(LOCAL_TSC) === null) return row("R3", "INCOMPLETE", `missing prerequisite: ${LOCAL_TSC} (npm ci)`);
+  const results = ["tsconfig.json", "tsconfig.test.json"].map((cfg) => ({ cfg, r: deps.exec(process.execPath, [LOCAL_TSC, "--noEmit", "--pretty", "false", "-p", cfg], { timeoutMs: 900_000 }) }));
+  // E3: each compiler result is validated on its own before any comparison.
+  for (const { cfg, r } of results) {
+    const problem = compilerProblem(r);
+    if (problem !== null) return row("R3", problem.status, `tsc -p ${cfg}: ${problem.reason}`, ...tail(r.stdout + r.stderr, 4));
+  }
+  const now = normaliseDiagnostics(results.map(({ r }) => r.stdout).join("\n"));
   const added = now.filter((d) => !baseline.includes(d));
   const removed = baseline.filter((d) => !now.includes(d));
   const detail = [`${now.length} diagnostics, baseline ${baseline.length}`, ...removed.slice(0, 20).map((d) => `removed: ${d}`)];
@@ -146,7 +185,8 @@ export function rowReference(deps: Deps): RowResult {
 
 /** R8: the plugin skill mirror is byte-identical to its source (compared, never repaired). */
 export function rowSkillMirror(deps: Deps): RowResult {
-  const r = deps.exec("npx", ["tsx", "scripts/sync-plugin-skill.ts", "--check"]);
+  if (deps.mtimeMs(LOCAL_TSX) === null) return row("R8", "INCOMPLETE", `missing prerequisite: ${LOCAL_TSX} (npm ci)`);
+  const r = deps.exec(process.execPath, [LOCAL_TSX, "scripts/sync-plugin-skill.ts", "--check"]);
   return r.status === 0 ? row("R8", "PASS", "sync-plugin-skill --check clean") : row("R8", "FAIL", "the plugin skill mirror differs (not repaired)", ...tail(r.stdout + r.stderr));
 }
 
@@ -161,6 +201,9 @@ export function rowValidate(deps: Deps, bin: string): RowResult {
     errors = null;
   }
   if (errors === null) return row("R10", "INCOMPLETE", "validate output unreadable", ...tail(r.stdout + r.stderr));
+  // E4: zero errors counts only from a run that exited 0.
+  if (r.status === null) return row("R10", "INCOMPLETE", "validate did not exit (timeout or signal)");
+  if (r.status !== 0) return row("R10", "FAIL", `validate exited ${r.status}`, ...tail(r.stderr));
   return errors === 0 ? row("R10", "PASS", "validate: 0 errors") : row("R10", "FAIL", `validate: ${errors} error(s)`);
 }
 
@@ -326,6 +369,8 @@ export interface VersionInputs {
   readonly minSources: readonly { file: string; now: string; previous: string | null }[];
   /** V4: the journey fence probe's lines, or the reason it could not run. */
   readonly journeyFence: () => { ok: boolean; detail: string[] };
+  /** V5: the skill marker after a registration-free skill install in the scenario. */
+  readonly skillMarker: () => { status: "PASS" | "FAIL" | "INCOMPLETE"; detail: string[] };
 }
 
 export function rowVersions(deps: Deps, v: VersionInputs): RowResult {
@@ -361,8 +406,9 @@ export function rowVersions(deps: Deps, v: VersionInputs): RowResult {
   // V4
   const fence = v.journeyFence();
   (fence.ok ? ok : fails).push(...fence.detail.map((d) => `V4 ${d}`));
-  // V5: needs a skill installed by this build; the only installer registers a client (refused), so not run here.
-  incomplete.push("V5 not run: installing the skill registers a client, which the gate never does; owed to the owner's client checks (I.5)");
+  // V5: the skill installed into the scenario HOME with no client binary reachable, so nothing is registered.
+  const marker = v.skillMarker();
+  (marker.status === "PASS" ? ok : marker.status === "FAIL" ? fails : incomplete).push(...marker.detail.map((d) => `V5 ${d}`));
   // V6
   const val = rowValidate(deps, v.bin);
   (val.status === "PASS" ? ok : val.status === "FAIL" ? fails : incomplete).push(`V6 ${val.detail.join("; ")}`);
@@ -373,6 +419,19 @@ export function rowVersions(deps: Deps, v: VersionInputs): RowResult {
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInScenario, type Scenario } from "./isolate.js";
+
+/** Each entry's name, type and (for a file) sha256 of its content, sorted. */
+export function journeySnapshot(dir: string): string {
+  if (!existsSync(dir)) return "";
+  return readdirSync(dir, { withFileTypes: true })
+    .map((e) => {
+      const p = join(dir, e.name);
+      const kind = e.isFile() ? "f" : e.isDirectory() ? "d" : e.isSymbolicLink() ? "l" : "o";
+      return `${kind} ${e.name} ${kind === "f" ? createHash("sha256").update(readFileSync(p)).digest("hex") : ""}`;
+    })
+    .sort()
+    .join("\n");
+}
 
 const nextPatch = (v: string) => {
   const [a, b, c] = v.split(".").map(Number);
@@ -402,7 +461,8 @@ export function liveJourneyFence(s: Scenario, bin: string, version: string): () 
       const c = JSON.parse(readFileSync(cfgPath, "utf-8")) as Record<string, unknown>;
       writeFileSync(cfgPath, JSON.stringify({ ...c, journeyMinCliVersion: v }, null, 2) + "\n");
     };
-    const journeys = () => (existsSync(join(board, ".story", "journeys")) ? readdirSync(join(board, ".story", "journeys")).sort().join(",") : "");
+    // E6: names, entry types AND contents, so a refusal that truncates or rewrites a journey is seen.
+    const journeys = () => journeySnapshot(join(board, ".story", "journeys"));
     let ok = true;
     setFence(version);
     const a = cli("journey", "create", "--title", "Fence at the release", "--scope", "release");
@@ -429,5 +489,32 @@ export function liveJourneyFence(s: Scenario, bin: string, version: string): () 
       detail.push("team config set journeyMinCliVersion 9.9.9: ACCEPTED");
     }
     return { ok, detail };
+  };
+}
+
+/** A PATH with only system directories, checked to hold no client binary (so setup cannot register one). */
+export const NO_CLIENT_PATH = "/usr/bin:/bin";
+
+/**
+ * V5 live: `setup --client claude --skip-hooks` in the scenario with PATH
+ * limited to NO_CLIENT_PATH after checking that no `claude` or `codex` is on
+ * it. setup then installs the skill files and the marker into the scenario
+ * HOME and only prints the manual registration command (measured at 74ee05df:
+ * exit 0, no ~/.claude.json). The marker must read the version; any
+ * registration trace (~/.claude.json) is a FAIL.
+ */
+export function liveSkillMarker(s: Scenario, bin: string, version: string): () => { status: "PASS" | "FAIL" | "INCOMPLETE"; detail: string[] } {
+  return () => {
+    for (const dir of NO_CLIENT_PATH.split(":")) for (const client of ["claude", "codex"]) {
+      if (existsSync(join(dir, client))) return { status: "INCOMPLETE", detail: [`${join(dir, client)} exists, so setup could register a client; not run`] };
+    }
+    const board = mkdtempSync(join(s.root, "skill-board-"));
+    const r = spawnSync(process.execPath, [bin, "setup", "--client", "claude", "--skip-hooks"], { cwd: board, env: { ...s.env, PATH: NO_CLIENT_PATH }, encoding: "utf-8", timeout: 120_000 });
+    if (r.status !== 0) return { status: "FAIL", detail: [`setup exited ${String(r.status)}: ${tail((r.stdout ?? "") + (r.stderr ?? ""), 2).join(" | ")}`] };
+    if (existsSync(join(s.home, ".claude.json"))) return { status: "FAIL", detail: ["setup left a client registration (~/.claude.json) in the scenario"] };
+    const markerPath = join(s.home, ".claude", "skills", "story", ".storybloq-version");
+    const marker = existsSync(markerPath) ? readFileSync(markerPath, "utf-8").trim() : null;
+    if (marker === null) return { status: "FAIL", detail: ["no skill marker after setup"] };
+    return marker === version ? { status: "PASS", detail: [`marker reads ${marker}, no registration`] } : { status: "FAIL", detail: [`marker reads ${marker}, not ${version}`] };
   };
 }

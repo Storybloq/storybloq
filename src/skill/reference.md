@@ -93,8 +93,8 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ruling supersede <id>** (--with?, --text?, --attribution?, --date?, --scope-tag?, --client-task-id?, --branch?, --context?, --alternatives?, --consequences?, --reconsider-when?, --as-question?, --extends?, --unrelated?, --format?, --commit?) - Supersede with an existing ruling (--with) or a new one; --branch records a second successor
 - **ruling propose** (--text, --attribution, --date, --scope-tag?, --for?, --proposes-to-supersede?, --client-task-id?, --context?, --alternatives?, --consequences?, --reconsider-when?, --as-question?, --extends?, --unrelated?, --format?, --commit?) - Propose a ruling; binds nothing until accepted; --for names items cited at accept
 - **ruling accept <id>** (--revision, --attribution, --date, --branch?, --client-task-id?, --format?, --commit?) - Accept a proposal; cites it from each --for item in one transaction. --revision is the reviewed digest, not proof of approval
-- **ruling withdraw <id>** (--reason?, --client-task-id?, --format?, --commit?) - Withdraw a proposal; an accepted ruling is superseded instead
-- **ruling complete <id>** (--reason, --client-task-id?, --format?, --commit?) - End an accepted ruling as spent; it no longer binds
+- **ruling withdraw <id>** (--reason?, --client-task-id?, --format?, --commit?) - Withdraw a proposed ruling; proposed records only, an accepted ruling is superseded instead
+- **ruling complete <id>** (--reason, --client-task-id?, --format?, --commit?) - Record an accepted ruling as spent; it stays accepted but no longer binds
 - **ruling expire <id>** (--reason, --date?, --client-task-id?, --format?, --commit?) - End an accepted ruling as expired (today or --date)
 - **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role, handshake, opens /story. Mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open the handover line; --continue <file> joins one; --recover lists interrupted spawns
 - **arrangement compact <id>** (--client-task-id?, --format?, --commit?) - Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow moves to an archive list. Pen only
@@ -117,10 +117,10 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **session intel-start** (--client?) - Capture the auto-compact setting for the current process era (SessionStart hook)
 - **session intel-prompt** (--client?) - Sample context pressure and emit additionalContext at imperative pressure (UserPromptSubmit hook)
 - **session alert** (--handovers?, --where?, --covered-by?, --imperative-pct?, --imperative-headroom?, --reset-thresholds?, --client-task-id?, --format?) - Session handover rule, cover or threshold override; no flags shows them
-- **session intel** (--session-id?, --transcript?, --caller-model?, --full?, --client-task-id?, --format?) - Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed. --transcript: a .jsonl file under Claude's projects dir
+- **session intel** (--session-id?, --transcript?, --caller-model?, --full?, --client-task-id?, --format?) - Context usage, expected auto-compact point and its source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed. --transcript: <project>/<sessionId>.jsonl in Claude's projects dir, a regular file
 - **setup** (--client?, --skip-hooks?, --skip-skill?, --approve-writes?, --revoke-writes?) - Install Storybloq skill, MCP, and hooks for Claude, Codex, or both
 - **setup-skill** (--skip-hooks?) - Compatibility alias for `storybloq setup --client claude`
-- **update** (--client?) - Install the newest storybloq into the running Node's prefix, re-run client setup, and say when to restart (on Windows it prints the two manual steps)
+- **update** (--client?) - Install the newest storybloq into the running Node's prefix, re-run setup for your AI clients, and say when to restart (on Windows it prints the two manual steps instead)
 - **triage** (--older-than?, --severity?, --component?, --status?, --orphan?, --unphased?, --disposition?, --title-matches?, --resolution-matches?, --ids?, --resolve?, --reason?, --kind?, --set-disposition?, --ref?, --relate?, --set-phase?, --set-resolution-kind?, --apply?, --force?, --format?) - Bulk issue triage: selectors pick open issues for one action; dry run unless --apply (one transaction; over 50 needs --force). Earmarked, in-progress, conflicted, deleted issues protected
 - **reconcile** (--dry-run?, --ci?, --rebalance-ranks?, --format?) - Detect and fix duplicate displayIds across all entity types
 - **conflicts list** (--format?) - List all items with unresolved merge conflicts
@@ -268,7 +268,7 @@ Argument names: `storybloq reference --format json` (? means optional). Types an
 - **storybloq_capability_write** - Capabilities, write side: action add|update. As CLI capability <action>
 - **storybloq_capability_check** - Check every capability against HEAD; stamp re-records the checkpoint, refused for a structural or incomplete finding
 - **storybloq_projection_write** - Regenerate the decisions projection the Mac app reads, with a full freshness check. The status tool never writes it
-- **storybloq_context_brief** - Context brief for a ticket or issue: binding and suggested rulings with reasons, capabilities, terms, lessons, and discovery gaps. Suggestions bind nothing
+- **storybloq_context_brief** - The context brief for a ticket or issue: binding and suggested rulings with reasons, capabilities, terms, lessons, and what discovery could not see. Suggestions bind nothing
 - **storybloq_term_match** - Which glossary terms appear in a piece of text. Whole-word, case-insensitive and advisory: a match suggests a term and changes nothing
 - **storybloq_term_list** - List the glossary, or its bounded names-only digest (core-first over the cap)
 - **storybloq_term_get** - Get one term: definition, distinction, and the capabilities and rulings behind it
@@ -289,7 +289,7 @@ Argument names: `storybloq reference --format json` (? means optional). Types an
 - **storybloq_session_guard** - Session ownership verdict: is anything running, and may I write? Reads only .story/sessions/, no ledger load
 - **storybloq_session_milestone** - Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock or write failures are retryable.
 - **storybloq_session_report** - Structured analysis of an autonomous session (works even if project state is corrupted)
-- **storybloq_session_intel** - Context usage, auto-compact point and source, pressure (ok/advisory/imperative/compact-needed), session facts. No .story/ needed; sessionId or transcript reads another session read-only
+- **storybloq_session_intel** - Context usage, expected auto-compaction point with provenance, pressure state (ok/advisory/imperative/compact-needed) and session facts. Works without .story/; sessionId or transcript inspects another session read-only
 - **storybloq_register_subprocess** - Register a running subprocess so monitors can tell slow builds from hung agents
 - **storybloq_unregister_subprocess** - Unregister a subprocess after it completes (idempotent)
 - **storybloq_bus_send** - Send a task-bound advisory peer message; routes to the sole peer (toRole is deprecated and ignored)

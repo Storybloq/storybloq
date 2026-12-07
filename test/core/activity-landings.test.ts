@@ -57,13 +57,42 @@ describe("receipts first (delta 3, Y1 to Y3)", () => {
     expect(r.rows.map((x) => [x.source, x.key.repoIdentity])).toEqual([["graph", "github.com/Storybloq/workspace"], ["receipt", "github.com/Other/repo"]]);
   });
 
-  it("Y3a: duplicate receipts across items are one row with both items; the earliest time stands and a verified push outranks a pre-push record", () => {
-    const r = collectLandings("this", [
-      receipt("t-5", sha("d"), "2026-12-06T12:00:00Z", { steps: CLOSE }),
-      receipt("i-4", sha("d"), "2026-12-06T12:00:05Z"),
-    ], graph([]), W);
-    expect(r.rows).toHaveLength(1);
-    expect(r.rows[0]).toMatchObject({ at: Date.parse("2026-12-06T12:00:00Z"), landedAtMeaning: "after the push was verified", items: [{ ref: "b1:i-4" }, { ref: "b1:t-5" }] });
+  it("Y3a (D2): duplicate receipts across items are one row; the earliest keeps its own time and meaning, a later verified push is kept apart, and input order never matters", () => {
+    const close = receipt("t-5", sha("d"), "2026-12-06T12:00:00Z", { steps: CLOSE });
+    const pushed = receipt("i-4", sha("d"), "2026-12-06T12:00:05Z");
+    const one = collectLandings("this", [close, pushed], graph([]), W);
+    const two = collectLandings("this", [pushed, close], graph([]), W);
+    expect(one).toEqual(two);
+    expect(one.rows).toHaveLength(1);
+    expect(one.rows[0]).toMatchObject({
+      at: Date.parse("2026-12-06T12:00:00Z"), landedAtMeaning: "recorded before the push (close)",
+      label: "closed via land; landedAt 2026-12-06T12:00:00.000Z was recorded before the push",
+      verifiedAt: Date.parse("2026-12-06T12:00:05Z"), items: [{ ref: "b1:i-4" }, { ref: "b1:t-5" }],
+    });
+    // When the earliest is itself the verified one, no separate verifiedAt is added.
+    const early = collectLandings("this", [receipt("i-4", sha("d"), "2026-12-06T11:00:00Z"), close], graph([]), W);
+    expect(early.rows[0]).toMatchObject({ at: Date.parse("2026-12-06T11:00:00Z"), landedAtMeaning: "after the push was verified" });
+    expect(early.rows[0]!.verifiedAt).toBeUndefined();
+  });
+
+  it("D1: a non-default port is part of the identity: a receipt on :8443 never suppresses the graph row for :9443", () => {
+    expect(repoIdentity("https://host.example:8443/team/repo.git")).toBe("host.example:8443/team/repo");
+    expect(repoIdentity("ssh://git@host.example:22/team/repo.git")).toBe("host.example/team/repo");
+    expect(repoIdentity("git://host.example:9418/team/repo")).toBe("host.example/team/repo");
+    expect(repoIdentity("http://host.example:80/team/repo")).toBe("host.example/team/repo");
+    const r = collectLandings("this",
+      [receipt("t-1", sha("a"), "2026-12-01T10:00:00Z", { url: "https://host.example:8443/team/repo.git" })],
+      graph([{ sha: sha("a"), committedAt: ct("2026-12-06T09:00:00Z") }], "https://host.example:9443/team/repo.git"), W);
+    expect(r.rows.map((x) => [x.source, x.key.repoIdentity])).toEqual([["graph", "host.example:9443/team/repo"]]);
+  });
+
+  it("D3: a receipt whose steps do not establish a push or a close reads unknown, with the neutral label", () => {
+    const legacy = (steps: unknown): ReceiptInput => ({ itemRef: "b1:t-7", displayId: "T-7", node: "this",
+      entry: { sha: sha("7"), remote: "origin", remoteUrl: URL_A, branch: "main", priorTip: sha("0"), landedAt: "2026-12-06T10:00:00Z", ...(steps === undefined ? {} : { steps }) } });
+    for (const steps of [undefined, "garbage", [], [{ step: "secrets", outcome: "held" }], [{ step: "preflight", outcome: "passed" }], [{ step: "secrets", outcome: "passed" }, { step: "push", outcome: "held" }]]) {
+      const r = collectLandings("this", [legacy(steps)], { status: "unknown", reason: "x" }, W);
+      expect(r.rows[0], JSON.stringify(steps)).toMatchObject({ landedAtMeaning: "unknown", label: "recorded landedAt 2026-12-06T10:00:00.000Z" });
+    }
   });
 
   it("Y3b: receipt rows stand when the graph is unknown, and the graph's state is reported apart", () => {

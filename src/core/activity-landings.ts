@@ -21,18 +21,26 @@
  */
 import { inWindow, parseInstant, type ActivityWindow } from "./activity.js";
 
+const DEFAULT_PORT: Record<string, string> = { https: "443", http: "80", ssh: "22", git: "9418" };
+
 /**
  * A remote URL as a repository identity: scheme, credentials, a trailing
  * `.git` and trailing slashes removed, the host lower-cased, and the scp form
- * `user@host:path` read as `host/path`. A local path is kept as given.
+ * `user@host:path` read as `host/path`. A port is kept unless it is the
+ * scheme's default (443 https, 80 http, 22 ssh, 9418 git), so two services on
+ * one host stay two repositories. A local path is kept as given.
  */
 export function repoIdentity(url: string): string {
   let u = url.trim();
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(u);
   const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(u);
-  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = `${scp[1]!.toLowerCase()}/${scp[2]}`;
-  else {
-    const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?(\/.*)?$/i.exec(u);
-    if (m) u = `${m[1]!.toLowerCase()}${m[2] ?? ""}`;
+  if (scp && !scheme) u = `${scp[1]!.toLowerCase()}/${scp[2]}`;
+  else if (scheme) {
+    const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::(\d+))?(\/.*)?$/i.exec(u);
+    if (m) {
+      const port = m[2] !== undefined && m[2] !== DEFAULT_PORT[scheme[1]!.toLowerCase()] ? `:${m[2]}` : "";
+      u = `${m[1]!.toLowerCase()}${port}${m[3] ?? ""}`;
+    }
   }
   return u.replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
 }
@@ -46,7 +54,17 @@ export interface ReceiptInput {
   readonly entry: unknown;
 }
 
-export type LandedAtMeaning = "after the push was verified" | "recorded before the push (close)";
+/**
+ * What a receipt's landedAt means. land writes an entry in exactly two places
+ * (land.ts): after push and verify have passed, and inside a close, before
+ * its push. Nothing else is stored to say which, so:
+ * - "after the push was verified": the steps hold push and verify, passed;
+ * - "recorded before the push (close)": the steps are a well-formed list,
+ *   every step passed, secrets among them, and no push or verify step at all,
+ *   the shape only the close path writes;
+ * - "unknown": anything else (steps missing or malformed, an older receipt).
+ */
+export type LandedAtMeaning = "after the push was verified" | "recorded before the push (close)" | "unknown";
 
 export interface LandingRow {
   readonly key: { readonly repoIdentity: string; readonly sha: string };
@@ -59,6 +77,8 @@ export interface LandingRow {
   readonly label: string;
   readonly timeSource: "landedAt" | "committer time";
   readonly landedAtMeaning?: LandedAtMeaning;
+  /** A duplicate receipt for the same landing recorded a verified push at this time (epoch ms); `at` keeps its own meaning. */
+  readonly verifiedAt?: number;
   readonly subject?: string;
 }
 
@@ -77,16 +97,25 @@ export interface WatchLandingsResult {
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
+function provenance(steps: unknown): LandedAtMeaning {
+  if (!Array.isArray(steps)) return "unknown";
+  const passed = (name: string) => steps.some((x) => isRecord(x) && x.step === name && x.outcome === "passed");
+  if (passed("push") && passed("verify")) return "after the push was verified";
+  const wellFormed = steps.length > 0 && steps.every((x) => isRecord(x) && typeof x.step === "string" && x.outcome === "passed");
+  const pushed = steps.some((x) => isRecord(x) && (x.step === "push" || x.step === "verify"));
+  return wellFormed && passed("secrets") && !pushed ? "recorded before the push (close)" : "unknown";
+}
+
 function readReceipt(entry: unknown): { sha: string; repo: string; at: number; meaning: LandedAtMeaning } | undefined {
   if (!isRecord(entry)) return undefined;
   const { sha, remoteUrl, landedAt, steps } = entry;
   if (typeof sha !== "string" || !SHA.test(sha) || typeof remoteUrl !== "string" || remoteUrl.trim() === "") return undefined;
   const at = parseInstant(landedAt);
   if (at === undefined) return undefined;
-  const passed = (name: string) => Array.isArray(steps) && steps.some((s) => isRecord(s) && s.step === name && s.outcome === "passed");
-  const meaning: LandedAtMeaning = passed("push") && passed("verify") ? "after the push was verified" : "recorded before the push (close)";
-  return { sha, repo: repoIdentity(remoteUrl), at, meaning };
+  return { sha, repo: repoIdentity(remoteUrl), at, meaning: provenance(steps) };
 }
+
+const RANK: Record<LandedAtMeaning, number> = { "after the push was verified": 0, "recorded before the push (close)": 1, unknown: 2 };
 
 const keyOf = (repo: string, sha: string) => `${repo}\u0000${sha}`;
 
@@ -100,20 +129,24 @@ export function compareLandings(a: LandingRow, b: LandingRow): number {
 /** One board's landings in the window: receipts first, the graph as the labelled fallback. */
 export function collectLandings(node: string, receipts: readonly ReceiptInput[], graph: GraphLandingSource, w: ActivityWindow): WatchLandingsResult {
   // Y1: index every valid receipt before any window filter.
-  const byKey = new Map<string, { repo: string; sha: string; at: number; meaning: LandedAtMeaning; items: Map<string, string> }>();
+  const byKey = new Map<string, { repo: string; sha: string; at: number; meaning: LandedAtMeaning; verifiedAt?: number; items: Map<string, string> }>();
   let invalidReceipts = 0;
   for (const r of receipts) {
     const read = readReceipt(r.entry);
     if (!read) { invalidReceipts++; continue; }
     const k = keyOf(read.repo, read.sha);
     const prior = byKey.get(k);
-    if (!prior) byKey.set(k, { repo: read.repo, sha: read.sha, at: read.at, meaning: read.meaning, items: new Map([[r.itemRef, r.displayId]]) });
-    else {
-      prior.items.set(r.itemRef, r.displayId);
-      // Two receipts for one landing: the earliest recorded time stands, and a verified push outranks a pre-push record.
-      if (read.at < prior.at) { prior.at = read.at; prior.meaning = read.meaning; }
-      if (read.meaning === "after the push was verified") prior.meaning = read.meaning;
+    const verified = read.meaning === "after the push was verified" ? read.at : undefined;
+    if (!prior) {
+      byKey.set(k, { repo: read.repo, sha: read.sha, at: read.at, meaning: read.meaning, ...(verified !== undefined ? { verifiedAt: verified } : {}), items: new Map([[r.itemRef, r.displayId]]) });
+      continue;
     }
+    prior.items.set(r.itemRef, r.displayId);
+    // The earliest receipt controls inclusion and keeps its own meaning (a tie
+    // goes to the stronger evidence); a verified push recorded by any of them
+    // is kept apart, at its own time, so the result never depends on order.
+    if (read.at < prior.at || (read.at === prior.at && RANK[read.meaning] < RANK[prior.meaning])) { prior.at = read.at; prior.meaning = read.meaning; }
+    if (verified !== undefined && (prior.verifiedAt === undefined || verified < prior.verifiedAt)) prior.verifiedAt = verified;
   }
   const rows: LandingRow[] = [];
   for (const v of byKey.values()) {
@@ -124,8 +157,11 @@ export function collectLandings(node: string, receipts: readonly ReceiptInput[],
       at: v.at,
       label: v.meaning === "after the push was verified"
         ? `landed ${new Date(v.at).toISOString()} via land`
-        : `closed via land; landedAt ${new Date(v.at).toISOString()} was recorded before the push`,
+        : v.meaning === "recorded before the push (close)"
+          ? `closed via land; landedAt ${new Date(v.at).toISOString()} was recorded before the push`
+          : `recorded landedAt ${new Date(v.at).toISOString()}`,
       timeSource: "landedAt", landedAtMeaning: v.meaning,
+      ...(v.verifiedAt !== undefined && v.meaning !== "after the push was verified" ? { verifiedAt: v.verifiedAt } : {}),
     });
   }
   let graphState: WatchLandingsResult["graph"];

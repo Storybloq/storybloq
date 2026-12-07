@@ -12,6 +12,14 @@ import type { LandToolCall } from "./land-tool.js";
 import { successEnvelope } from "../core/output-formatter.js";
 import { describeBinaryStaleness } from "../autonomous/binary-staleness.js";
 
+
+/** ISS-1427 C1: the repositories this server has already shown the commit hint for (once per process per repository). */
+const COMMIT_HINT_SHOWN = new WeakMap<object, Set<string>>();
+function commitHintShown(server: object): Set<string> {
+  let set = COMMIT_HINT_SHOWN.get(server);
+  if (!set) { set = new Set(); COMMIT_HINT_SHOWN.set(server, set); }
+  return set;
+}
 export { COMMIT_PARAM_DESCRIPTION, MCP_COMMIT_PARAM_DESCRIPTION };
 
 /**
@@ -175,7 +183,7 @@ export function registerWriteTool<InputArgs extends undefined | z.ZodRawShape = 
   const wrapped = async (args: unknown, extra: unknown): Promise<CallToolResult> => {
     const { commit, ...rest } = (args ?? {}) as Record<string, unknown>;
     const { value } = await runWithBoardWriteContext(name, commit === true, async () =>
-      hadSchema ? call(rest, extra) : call(extra));
+      hadSchema ? call(rest, extra) : call(extra), { commitHint: { once: commitHintShown(server) } });
     return value;
   };
   const registered = server.registerTool(name, { ...config, inputSchema }, wrapped as never);

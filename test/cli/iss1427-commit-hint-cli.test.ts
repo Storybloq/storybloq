@@ -1,0 +1,49 @@
+/**
+ * ISS-1427 C1 on the CLI: one process per command, so every uncommitted write
+ * names the commit option, and a --commit write never does. Runs the built
+ * binary (dist/cli.js) with a scratch HOME, like board-git-cli.test.ts.
+ */
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { cleanupTempDirs, gitLines, isolateGit, makeProjectRepo, tempDir } from "../mcp/board-git-fixtures.js";
+import { BOARD_GIT_TEXT } from "../../src/core/board-git-state.js";
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
+const HINT = BOARD_GIT_TEXT.commitHint;
+
+let restoreGit: () => void;
+let home: string;
+beforeAll(() => { if (!existsSync(CLI)) throw new Error(`build first: ${CLI} is missing`); });
+beforeEach(() => { restoreGit = isolateGit(); home = tempDir("home"); });
+afterEach(() => { restoreGit(); cleanupTempDirs(); });
+
+function cli(cwd: string, ...args: string[]): { status: number | null; stdout: string } {
+  const env: Record<string, string> = {
+    HOME: home, STORYBLOQ_GLOBAL_DIR: join(home, "storybloq-global"), PATH: process.env.PATH ?? "/usr/bin:/bin",
+    TMPDIR: process.env.TMPDIR ?? "/tmp", LANG: "en_US.UTF-8", TZ: "UTC", CI: "1",
+  };
+  for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, env, encoding: "utf-8", timeout: 60_000 });
+  return { status: r.status, stdout: r.stdout };
+}
+const ISSUE = ["--title", "Board state", "--severity", "low", "--impact", "none"];
+
+describe("ISS-1427 C1 on the CLI", () => {
+  it("every uncommitted write names the option; a --commit write does not", async () => {
+    const { root } = await makeProjectRepo();
+    const first = cli(root, "issue", "create", ...ISSUE);
+    expect(first.status).toBe(0);
+    expect(gitLines(first.stdout)).toEqual(["Git: .story/issues/ISS-001.json untracked", HINT]);
+    const second = cli(root, "issue", "create", ...ISSUE);
+    expect(gitLines(second.stdout)).toContain(HINT);
+    const committed = cli(root, "issue", "create", ...ISSUE, "--commit");
+    expect(committed.status).toBe(0);
+    expect(gitLines(committed.stdout)).not.toContain(HINT);
+  });
+});

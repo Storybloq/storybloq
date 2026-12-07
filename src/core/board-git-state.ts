@@ -49,6 +49,8 @@ export const BOARD_GIT_TEXT = {
   shaLookupFailed: (detail: string) => `commit created; SHA lookup failed: ${detail}`,
   verificationFailedReason: (reason: string) => `Git: commit verification failed (${reason})`,
   committed: (sha: string) => `Git: committed ${sha}`,
+  /** ISS-1427 C1: named when a write left its file uncommitted and the caller did not ask for a commit. */
+  commitHint: "Git: not committed; commit: true (CLI --commit) commits exactly this call's file(s) locally and never pushes (pen seat).",
   /** T-538: a file the write needs in the same commit (copied evidence) did not make it. */
   incomplete: (list: string) => `Git: commit incomplete (${list} not committed)`,
   /** T-538: copied evidence in another repository than its ticket; nothing is committed. */
@@ -118,6 +120,9 @@ export const COMMIT_VERBS: Readonly<Record<string, string>> = {
   meta: "updated",
   brief: "rebased",
 };
+
+/** ISS-1427 C1: a written file in one of these states is one `commit: true` would have committed. */
+const UNCOMMITTED_STATES: ReadonlySet<string> = new Set(["untracked", "modified"]);
 
 /** Tools that never commit, whatever `commit` says. */
 export const COMMIT_INELIGIBLE_TOOLS: readonly string[] = ["storybloq_snapshot", "snapshot"];
@@ -614,6 +619,15 @@ async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardW
       git.push({ path: target.rel, state });
     }
     lines.push(...commitLines);
+    // ISS-1427 C1: from the states already read, no git call of its own.
+    if (!context.commit && context.commitHint && !COMMIT_INELIGIBLE_TOOLS.includes(context.tool)
+      && group.targets.some((t) => UNCOMMITTED_STATES.has(states.get(t.rel) ?? ""))) {
+      const once = context.commitHint.once;
+      if (!once || !once.has(group.top)) {
+        once?.add(group.top);
+        lines.push(BOARD_GIT_TEXT.commitHint);
+      }
+    }
   }
   return {
     lines,

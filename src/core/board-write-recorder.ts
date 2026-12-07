@@ -34,6 +34,13 @@ export interface BoardWriteContext {
    * process environment, which every caller before ISS-1432 relies on.
    */
   readonly gitEnv?: NodeJS.ProcessEnv;
+  /**
+   * ISS-1427 C1: a surface that offers the commit option asks for the hint
+   * naming it. `once` bounds it to one per repository for the set's lifetime
+   * (the MCP server process); absent `once` means every such write (the CLI).
+   * Absent entirely: no hint (land, setup, proof: no commit option to name).
+   */
+  readonly commitHint?: { readonly once?: Set<string> };
 }
 
 const boardWriteContext = new AsyncLocalStorage<BoardWriteContext>();
@@ -43,9 +50,9 @@ export async function runWithBoardWriteContext<T>(
   tool: string,
   commit: boolean,
   fn: () => Promise<T>,
-  opts: { gitEnv?: NodeJS.ProcessEnv } = {},
+  opts: { gitEnv?: NodeJS.ProcessEnv; commitHint?: BoardWriteContext["commitHint"] } = {},
 ): Promise<{ value: T; context: BoardWriteContext }> {
-  const context: BoardWriteContext = { tool, commit, targets: new Map(), required: new Set(), ...(opts.gitEnv ? { gitEnv: opts.gitEnv } : {}) };
+  const context: BoardWriteContext = { tool, commit, targets: new Map(), required: new Set(), ...(opts.gitEnv ? { gitEnv: opts.gitEnv } : {}), ...(opts.commitHint ? { commitHint: opts.commitHint } : {}) };
   const value = await boardWriteContext.run(context, fn);
   return { value, context };
 }

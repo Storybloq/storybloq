@@ -308,7 +308,7 @@ export async function runBoardWrite<R extends BoardWriteResult>(
   fn: () => Promise<R> | R,
 ): Promise<R> {
   const tool = (argv._ ?? []).map(String).join(" ");
-  const { value: result, context } = await runWithBoardWriteContext(tool, argv.commit === true, async () => fn());
+  const { value: result, context } = await runWithBoardWriteContext(tool, argv.commit === true, async () => fn(), { commitHint: {} });
   if (result.errorCode || result.isError || (result.exitCode !== undefined && result.exitCode !== 0)) return result;
   // ISS-1481: the hygiene report is its own best-effort step, before and
   // independent of the git report; it never changes the outcome.

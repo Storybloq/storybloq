@@ -11,6 +11,9 @@ import {
   isolateGit, makeFederation, makeProjectRepo, porcelain, soleUntracked, tempDir,
 } from "./board-git-fixtures.js";
 import { initProject } from "../../src/core/init.js";
+import { BOARD_GIT_TEXT } from "../../src/core/board-git-state.js";
+
+const HINT = BOARD_GIT_TEXT.commitHint;
 
 let restoreGit: () => void;
 beforeEach(() => { restoreGit = isolateGit(); });
@@ -38,7 +41,8 @@ describe("board write git state (ISS-1107)", () => {
       // Team mode names the file by hash, never by the display id.
       expect(path).toMatch(team ? /^\.story\/issues\/i-[0-9a-z]+\.json$/ : /^\.story\/issues\/ISS-001\.json$/);
       expect(porcelain(root, path)).toEqual([`?? ${path}`]);
-      expect(gitLines(reply.text)).toEqual([`Git: ${path} untracked`]);
+      // ISS-1427 C1: the first uncommitted write on this server names the commit option.
+      expect(gitLines(reply.text)).toEqual([`Git: ${path} untracked`, HINT]);
     });
   }
 
@@ -64,7 +68,7 @@ describe("board write git state (ISS-1107)", () => {
       expect(reply.isError).toBe(false);
       const path = soleUntracked(root, ".story/handovers");
       expect(path.endsWith(".md")).toBe(true);
-      expect(gitLines(reply.text)).toEqual([`Git: ${path} untracked`]);
+      expect(gitLines(reply.text)).toEqual([`Git: ${path} untracked`, HINT]);
 
       const committed = await tools.call("storybloq_handover_create", { content: "# Handover\n\nSecond.\n", slug: "second", commit: true });
       expect(committed.isError).toBe(false);
@@ -215,8 +219,10 @@ describe("board write git state (ISS-1107)", () => {
       tools.call("storybloq_issue_create", { ...ISSUE, title: "first" }),
       tools.call("storybloq_issue_create", { ...ISSUE, title: "second" }),
     ]);
-    const la = gitLines(a.text);
-    const lb = gitLines(b.text);
+    // ISS-1427 C1: once per server and repository, so exactly one of the two carries the hint.
+    expect([a.text, b.text].filter((t) => gitLines(t).includes(HINT))).toHaveLength(1);
+    const la = gitLines(a.text).filter((l) => l !== HINT);
+    const lb = gitLines(b.text).filter((l) => l !== HINT);
     expect(la).toHaveLength(1);
     expect(lb).toHaveLength(1);
     expect(la[0]).not.toBe(lb[0]);
@@ -231,7 +237,9 @@ describe("board write git state (ISS-1107)", () => {
     const tools = captureTools(orch);
     const reply = await tools.call("storybloq_node_init", { node: "api" });
     expect(reply.isError).toBe(false);
-    const lines = gitLines(reply.text);
+    const all = gitLines(reply.text);
+    expect(all.filter((l) => l === HINT)).toHaveLength(1);
+    const lines = all.filter((l) => l !== HINT);
     expect(lines).toContain("Git: .story/config.json untracked");
     expect(lines).toContain("Git: .story/roadmap.json untracked");
     for (const line of lines) expect(line).toMatch(/^Git: \.story\/\S+ untracked$/);

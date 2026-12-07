@@ -107,6 +107,21 @@ afterAll(() => {
   expect(fixtureBuilds).toBeLessThanOrEqual(2);
 });
 
+/**
+ * CLI runs per row, pinned (suite reliability): one per row, so each row pays one cold CLI start; the rows that only
+ * check the fixtures run none. A row that starts spawning more (a cost regression) or none (a dropped scenario) fails.
+ */
+const NO_CLI_ROWS: ReadonlySet<string> = new Set([
+  "the templates were built isolated: every commit in them carries the fixture identity",
+  "a copied fixture is its template: refs, hooks, config (but its own origin URL), HEAD and origin main, for each board kind",
+]);
+let spawns = 0;
+afterEach((ctx) => {
+  const n = spawns;
+  spawns = 0;
+  expect(n, `CLI runs in "${ctx.task.name}"`).toBe(NO_CLI_ROWS.has(ctx.task.name) ? 0 : 1);
+});
+
 function cli(fx: Fx, cwd: string, args: string[], extraEnv: Record<string, string> = {}): Run {
   const env: Record<string, string> = {
     HOME: fx.home,
@@ -118,18 +133,29 @@ function cli(fx: Fx, cwd: string, args: string[], extraEnv: Record<string, strin
     CI: "1",
     ...extraEnv,
   };
+  spawns++;
   const result = spawnSync(process.execPath, [CLI, "land", ...args], { cwd, env, encoding: "utf-8", timeout: 60_000 });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 
-/** Runs the same scenario in text and JSON, each on a fresh fixture. */
-async function both(setup: (fx: Fx) => string[] | Promise<string[]>): Promise<{ text: Run; json: Run; fxText: Fx; fxJson: Fx }> {
-  const fxText = await fixture();
-  const text = cli(fxText, fxText.repo, await setup(fxText));
-  const fxJson = await fixture();
-  const json = cli(fxJson, fxJson.repo, [...(await setup(fxJson)), "--format", "json"]);
-  return { text, json, fxText, fxJson };
+type Setup = (fx: Fx) => string[] | Promise<string[]>;
+/**
+ * Declares the same scenario as two rows, "<name> (text)" and "<name> (json)", each on its own fixture copy with
+ * one CLI run (suite reliability: one cold CLI start per row). Each half holds that format's assertions.
+ */
+function bothRows(name: string, setup: Setup, check: {
+  readonly text: (run: Run, fx: Fx) => void;
+  readonly json: (run: Run, fx: Fx) => void;
+}): void {
+  it(`${name} (text)`, async () => {
+    const fx = await fixture();
+    check.text(cli(fx, fx.repo, await setup(fx)), fx);
+  });
+  it(`${name} (json)`, async () => {
+    const fx = await fixture();
+    check.json(cli(fx, fx.repo, [...(await setup(fx)), "--format", "json"]), fx);
+  });
 }
 
 describe("storybloq land on the CLI (ISS-1432)", () => {
@@ -151,101 +177,131 @@ describe("storybloq land on the CLI (ISS-1432)", () => {
     }
   });
 
-  it("X1: landed, exit 0", async () => {
-    const { text, json, fxJson } = await both((fx) => [commit(fx, { "b.txt": "b\n" })]);
-    expect(text.status).toBe(0);
-    expect(text.stdout).toMatch(/^land: repo /);
-    expect(text.stdout).toMatch(/LANDED [0-9a-f]{40}/);
-    expect(json.status).toBe(0);
-    const d = data(json);
-    expectTyped(d);
-    expect(d.status).toBe("landed");
-    expect(d.receipt.status).toBe("not-requested");
-    expect(remoteTip(fxJson)).toBe(d.sha);
+  bothRows("X1: landed, exit 0", (fx) => [commit(fx, { "b.txt": "b\n" })], {
+    text: (text) => {
+      expect(text.status).toBe(0);
+      expect(text.stdout).toMatch(/^land: repo /);
+      expect(text.stdout).toMatch(/LANDED [0-9a-f]{40}/);
+    },
+    json: (json, fxJson) => {
+      expect(json.status).toBe(0);
+      const d = data(json);
+      expectTyped(d);
+      expect(d.status).toBe("landed");
+      expect(d.receipt.status).toBe("not-requested");
+      expect(remoteTip(fxJson)).toBe(d.sha);
+    },
   });
 
-  it("X1: preflight HELD with --item, exit 1, receipt not-attempted", async () => {
-    const { text, json } = await both((fx) => [commit(fx, { "b.txt": "b\n" }), "--item", fx.ticket.display, "--branch", "a..b"]);
-    expect(text.status).toBe(1);
-    expect(text.stdout).toContain("HELD 0 preflight: invalid branch name a..b");
-    expect(json.status).toBe(1);
-    const d = data(json);
-    expectTyped(d);
-    expect(d.held).toEqual({ step: "preflight", number: 0, reason: "invalid branch name a..b", outcomeUnknown: false });
-    expect(d.receipt).toEqual({ status: "not-attempted", item: expect.any(String), reason: "held at step 0 preflight" });
+  bothRows("X1: preflight HELD with --item, exit 1, receipt not-attempted", (fx) => [commit(fx, { "b.txt": "b\n" }), "--item", fx.ticket.display, "--branch", "a..b"], {
+    text: (text) => {
+      expect(text.status).toBe(1);
+      expect(text.stdout).toContain("HELD 0 preflight: invalid branch name a..b");
+    },
+    json: (json) => {
+      expect(json.status).toBe(1);
+      const d = data(json);
+      expectTyped(d);
+      expect(d.held).toEqual({ step: "preflight", number: 0, reason: "invalid branch name a..b", outcomeUnknown: false });
+      expect(d.receipt).toEqual({ status: "not-attempted", item: expect.any(String), reason: "held at step 0 preflight" });
+    },
   });
 
-  it("X7: a pattern with a comma reaches land whole (arrayOption, comma literal)", async () => {
-    // Split on the comma, x{1 and 3}y would each be refused as invalid patterns at step 0.
-    const { text, json } = await both((fx) => [commit(fx, { "b.txt": "xxy\n" }), "--hygiene-pattern", "q=x{1,3}y"]);
-    expect(text.status).toBe(1);
-    expect(text.stdout).toContain("HELD 3 hygiene: b.txt:1 q");
-    const d = data(json);
-    expectTyped(d);
-    expect(d.held).toEqual({ step: "hygiene", number: 3, reason: "b.txt:1 q", outcomeUnknown: false });
+  // X7: split on the comma, x{1 and 3}y would each be refused as invalid patterns at step 0.
+  bothRows("X7: a pattern with a comma reaches land whole (arrayOption, comma literal)", (fx) => [commit(fx, { "b.txt": "xxy\n" }), "--hygiene-pattern", "q=x{1,3}y"], {
+    text: (text) => {
+      expect(text.status).toBe(1);
+      expect(text.stdout).toContain("HELD 3 hygiene: b.txt:1 q");
+    },
+    json: (json) => {
+      const d = data(json);
+      expectTyped(d);
+      expect(d.held).toEqual({ step: "hygiene", number: 3, reason: "b.txt:1 q", outcomeUnknown: false });
+    },
   });
 
-  it("X8: an empty pattern is kept and refused by name, not dropped", async () => {
-    const t = await both((fx) => [commit(fx, { "b.txt": "b\n" }), "--trailer-pattern", ""]);
-    expect(t.text.status).toBe(1);
-    expect(t.text.stdout).toContain("HELD 0 preflight: invalid pattern trailer-pattern 1: empty");
-    expect(data(t.json).held).toEqual({ step: "preflight", number: 0, reason: "invalid pattern trailer-pattern 1: empty", outcomeUnknown: false });
-    const h = await both((fx) => [commit(fx, { "b.txt": "b\n" }), "--hygiene-pattern", "a=AAA", "--hygiene-pattern", ""]);
-    expect(h.text.status).toBe(1);
-    expect(data(h.json).held).toEqual({ step: "preflight", number: 0, reason: "invalid pattern hygiene-pattern 2: empty", outcomeUnknown: false });
+  bothRows("X8: an empty trailer pattern is kept and refused by name, not dropped", (fx) => [commit(fx, { "b.txt": "b\n" }), "--trailer-pattern", ""], {
+    text: (text) => {
+      expect(text.status).toBe(1);
+      expect(text.stdout).toContain("HELD 0 preflight: invalid pattern trailer-pattern 1: empty");
+    },
+    json: (json) => {
+      expect(data(json).held).toEqual({ step: "preflight", number: 0, reason: "invalid pattern trailer-pattern 1: empty", outcomeUnknown: false });
+    },
   });
 
-  it("X1: post-push HELD with --item, exit 1, receipt not-attempted", async () => {
-    const deny = (fx: Fx) => {
-      const hook = join(fx.origin, "hooks", "pre-receive");
-      writeFileSync(hook, "#!/bin/sh\necho denied >&2\nexit 1\n");
-      spawnSync("chmod", ["755", hook]);
-      return [commit(fx, { "b.txt": "b\n" }), "--item", fx.ticket.display];
-    };
-    const { text, json, fxJson } = await both(deny);
-    expect(text.status).toBe(1);
-    expect(text.stdout).toMatch(/HELD 5 push: rejected .*denied/);
-    expect(json.status).toBe(1);
-    const d = data(json);
-    expectTyped(d);
-    expect(d.held?.number).toBe(5);
-    expect(d.receipt.status).toBe("not-attempted");
-    expect(landingsOf(fxJson.ticket.path)).toBeUndefined();
+  bothRows("X8: an empty hygiene pattern is kept and refused by name, not dropped", (fx) => [commit(fx, { "b.txt": "b\n" }), "--hygiene-pattern", "a=AAA", "--hygiene-pattern", ""], {
+    text: (text) => {
+      expect(text.status).toBe(1);
+    },
+    json: (json) => {
+      expect(data(json).held).toEqual({ step: "preflight", number: 0, reason: "invalid pattern hygiene-pattern 2: empty", outcomeUnknown: false });
+    },
   });
 
-  it("X1: skipped scan, exit 0", async () => {
-    const { text, json } = await both((fx) => [commit(fx, { "b.txt": "b\n" }), "--no-secrets-scan"]);
-    expect(text.status).toBe(0);
-    expect(text.stdout).toContain("4 secrets skipped: --no-secrets-scan");
-    const d = data(json);
-    expectTyped(d);
-    expect(d.steps.find((s) => s.step === "secrets")?.outcome).toBe("skipped");
+  const deny = (fx: Fx) => {
+    const hook = join(fx.origin, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\necho denied >&2\nexit 1\n");
+    spawnSync("chmod", ["755", hook]);
+    return [commit(fx, { "b.txt": "b\n" }), "--item", fx.ticket.display];
+  };
+  bothRows("X1: post-push HELD with --item, exit 1, receipt not-attempted", deny, {
+    text: (text) => {
+      expect(text.status).toBe(1);
+      expect(text.stdout).toMatch(/HELD 5 push: rejected .*denied/);
+    },
+    json: (json, fxJson) => {
+      expect(json.status).toBe(1);
+      const d = data(json);
+      expectTyped(d);
+      expect(d.held?.number).toBe(5);
+      expect(d.receipt.status).toBe("not-attempted");
+      expect(landingsOf(fxJson.ticket.path)).toBeUndefined();
+    },
   });
 
-  it("X1: partial receipt failure, exit 3", async () => {
-    const poison = (fx: Fx) => {
-      const raw = JSON.parse(readFileSync(fx.ticket.path, "utf-8")) as Record<string, unknown>;
-      writeFileSync(fx.ticket.path, JSON.stringify({ ...raw, landings: "x" }, null, 2));
-      return [commit(fx, { "b.txt": "b\n" }), "--item", fx.ticket.display];
-    };
-    const { text, json } = await both(poison);
-    expect(text.status).toBe(3);
-    expect(text.stdout).toMatch(/LANDED [0-9a-f]{40} \(receipt not written: existing landings is not an array\)/);
-    expect(json.status).toBe(3);
-    const d = data(json);
-    expectTyped(d);
-    expect(d.status).toBe("landed");
-    expect(d.receipt).toEqual({ status: "failed", item: expect.any(String), error: "existing landings is not an array" });
+  bothRows("X1: skipped scan, exit 0", (fx) => [commit(fx, { "b.txt": "b\n" }), "--no-secrets-scan"], {
+    text: (text) => {
+      expect(text.status).toBe(0);
+      expect(text.stdout).toContain("4 secrets skipped: --no-secrets-scan");
+    },
+    json: (json) => {
+      const d = data(json);
+      expectTyped(d);
+      expect(d.steps.find((s) => s.step === "secrets")?.outcome).toBe("skipped");
+    },
   });
 
-  it("X1: unresolved remote, exit 1", async () => {
-    const { text, json } = await both((fx) => [commit(fx, { "b.txt": "b\n" }), "--remote", "nosuch"]);
-    expect(text.status).toBe(1);
-    expect(text.stdout).toContain("remote nosuch unresolved");
-    const d = data(json);
-    expectTyped(d);
-    expect(d.remoteUrl).toBeNull();
-    expect(d.held?.reason).toBe("remote nosuch not found");
+  const poison = (fx: Fx) => {
+    const raw = JSON.parse(readFileSync(fx.ticket.path, "utf-8")) as Record<string, unknown>;
+    writeFileSync(fx.ticket.path, JSON.stringify({ ...raw, landings: "x" }, null, 2));
+    return [commit(fx, { "b.txt": "b\n" }), "--item", fx.ticket.display];
+  };
+  bothRows("X1: partial receipt failure, exit 3", poison, {
+    text: (text) => {
+      expect(text.status).toBe(3);
+      expect(text.stdout).toMatch(/LANDED [0-9a-f]{40} \(receipt not written: existing landings is not an array\)/);
+    },
+    json: (json) => {
+      expect(json.status).toBe(3);
+      const d = data(json);
+      expectTyped(d);
+      expect(d.status).toBe("landed");
+      expect(d.receipt).toEqual({ status: "failed", item: expect.any(String), error: "existing landings is not an array" });
+    },
+  });
+
+  bothRows("X1: unresolved remote, exit 1", (fx) => [commit(fx, { "b.txt": "b\n" }), "--remote", "nosuch"], {
+    text: (text) => {
+      expect(text.status).toBe(1);
+      expect(text.stdout).toContain("remote nosuch unresolved");
+    },
+    json: (json) => {
+      const d = data(json);
+      expectTyped(d);
+      expect(d.remoteUrl).toBeNull();
+      expect(d.held?.reason).toBe("remote nosuch not found");
+    },
   });
 
   it("X4: GIT_DIR in the CLI env steers neither land nor the report", async () => {
@@ -307,8 +363,13 @@ describe("storybloq land on the CLI (ISS-1432)", () => {
     const cwd = fx.repo;
     mkdirSync(join(cwd, ".story"), { recursive: true });
     chmodSync(join(cwd, ".story"), 0o000);
-    const sha = commit(fx, { "b.txt": "b\n" });
-    return { fx, cwd, sha, restore: () => chmodSync(join(cwd, ".story"), 0o755) };
+    const restore = (): void => chmodSync(join(cwd, ".story"), 0o755);
+    try {
+      return { fx, cwd, sha: commit(fx, { "b.txt": "b\n" }), restore };
+    } catch (e) {
+      restore(); // a setup error must not leave .story unreadable for teardown
+      throw e;
+    }
   }
 
   it("X9a: an unreadable board in the landed repository is HELD 0 with --item, and nothing is pushed", async () => {

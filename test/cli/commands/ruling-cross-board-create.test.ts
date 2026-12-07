@@ -269,6 +269,59 @@ describe("ISS-1429 commit 3: the root's own items", () => {
   });
 });
 
+describe("Codex Z1: a record the lenient load excluded is never read as absent", () => {
+  const corrupt = (board: string, kind: string, file: string) => writeFile(join(board, ".story", kind, file), "{ not json");
+
+  it("a valid root item and a malformed same-named node item: the bare ref is unverifiable, .:ref still cites the root", async () => {
+    const { root, node } = await federation();
+    await corrupt(node, "tickets", "T-001.json");
+    const res = json(root, "ruling", "create", ...RULE, "--cites", "T-001");
+    expect(res.error?.code).toBe("conflict");
+    expect(res.error.message).toContain("unverifiable");
+    expect(res.error.message).toContain("health (1 ticket record file(s) there could not be loaded");
+    expect(res.error.message).toContain("cite .:T-001");
+    expect(await rulingFiles(root)).toEqual([]);
+    const rid = json(root, "ruling", "create", ...RULE, "--cites", ".:T-001").data.id as string;
+    expect(cites(root, "ticket", "T-001")).toEqual([rid]);
+  });
+
+  it("an excluded record of the other kind does not block a bare ref", async () => {
+    const { root, node } = await federation();
+    await corrupt(node, "issues", "ISS-001.json");
+    for (let i = 0; i < 2; i += 1) ok(root, "ticket", "create", "--title", `Root ${i}`, "--type", "task", "--description", "x");
+    const res = json(root, "ruling", "create", ...RULE, "--cites", "T-003");
+    expect(res.error, JSON.stringify(res.error)).toBeUndefined();
+    expect(cites(root, "ticket", "T-003")).toEqual([res.data.id]);
+  });
+
+  it("a qualified ref resolves when its own item loaded; it is invalid_record when its target is the excluded one", async () => {
+    const { root, node } = await federation();
+    await corrupt(node, "tickets", "T-001.json");
+    expect(json(root, "ruling", "create", ...RULE, "--cites", "health:T-002").data.toCite[0].displayId).toBe("T-002");
+    const bad = json(root, "ruling", "create", ...RULE, "--cites", "health:T-001");
+    expect(bad.error.code).toBe("invalid_record");
+    expect(bad.error.message).toContain("T-001 exists but could not be loaded");
+    expect(await rulingFiles(root)).toHaveLength(1);
+  });
+
+  it("a qualified miss on a node holding an unidentifiable excluded record is refused, not called absent", async () => {
+    const { root, node } = await federation();
+    await corrupt(node, "tickets", "scratch.json");
+    const res = json(root, "ruling", "create", ...RULE, "--cites", "health:T-077");
+    expect(res.error.code).toBe("conflict");
+    expect(res.error.message).toContain("cannot be told apart");
+    expect(res.error.message).toContain(".story/tickets/scratch.json");
+  });
+
+  it("the root's own inventory is not lenient: create refuses a root with an excluded record before any cite is judged", async () => {
+    const { root } = await federation();
+    await corrupt(root, "tickets", "T-005.json");
+    const res = json(root, "ruling", "create", ...RULE, "--cites", "T-005");
+    expect(res.error.code).toBe("project_corrupt");
+    expect(await rulingFiles(root)).toEqual([]);
+  });
+});
+
 describe("ISS-1429 commit 3: MCP parity", () => {
   it("storybloq_ruling_write create with a qualified cite returns toCite; a bare ref on both boards is refused", async () => {
     const { root, node } = await federation();

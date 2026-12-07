@@ -18,6 +18,7 @@ import { readOrchestratorConfig, resolveNodeRoot, ORCHESTRATOR_NODE_SENTINEL } f
 import { resolveOrchestratorRoot } from "../federation/resolver.js";
 import { loadProjectNoRecover } from "./project-loader.js";
 import type { ProjectState } from "./project-state.js";
+import { excludedRecordFor, invalidRecordMessage, unidentifiedSuffix } from "./record-diagnostics.js";
 import { isIssueShapedRef, isTicketShapedRef } from "./review-coverage.js";
 import { shellArg } from "./shell-arg.js";
 
@@ -49,6 +50,20 @@ type Board = { ok: true; root: string; state: ProjectState } | { ok: false; reas
 
 function resolveOn(state: ProjectState, ref: string) {
   return isIssueShapedRef(ref) ? state.resolveIssueRef(ref) : state.resolveTicketRef(ref);
+}
+
+const kindOf = (ref: string): "ticket" | "issue" => (isIssueShapedRef(ref) ? "issue" : "ticket");
+
+/**
+ * Codex Z1: the load is lenient, so a record file that could not be read,
+ * parsed or accepted is excluded rather than thrown. A board with any
+ * excluded record of the ref's kind cannot prove that a bare ref is absent
+ * there: this names why, or returns null when that kind loaded completely.
+ */
+function incompleteFor(state: ProjectState, ref: string): string | null {
+  const kind = kindOf(ref);
+  const excluded = kind === "issue" ? state.excludedIssues : state.excludedTickets;
+  return excluded.length > 0 ? `${excluded.length} ${kind} record file(s) there could not be loaded; run storybloq validate in it` : null;
 }
 
 /**
@@ -105,11 +120,16 @@ export async function preflightCrossBoardCites(root: string, rootState: ProjectS
     if (p.qualifier === null) {
       const matches: string[] = [];
       const unreadable: string[] = [];
+      // The root's state comes from create's own strict load, which refuses a board with any excluded record.
       if (resolveOn(rootState, p.ref).kind !== "missing") matches.push(`.:${p.ref}`);
       for (const name of nodeNames) {
         const b = await board(name);
         if (!b.ok) unreadable.push(`${name} (${b.reason})`);
         else if (resolveOn(b.state, p.ref).kind !== "missing") matches.push(`${name}:${p.ref}`);
+        else {
+          const why = incompleteFor(b.state, p.ref);
+          if (why) unreadable.push(`${name} (${why})`);
+        }
       }
       if (matches.length > 1 || (matches.length === 1 && !matches[0]!.startsWith(".:"))) {
         throw new CliValidationError("conflict", `Cannot cite "${p.ref}": it names an item on more than one board here; qualify it as one of ${matches.join(", ")}`);
@@ -129,11 +149,21 @@ export async function preflightCrossBoardCites(root: string, rootState: ProjectS
       throw new CliValidationError("invalid_input", `Cannot cite "${p.raw}": rulings are cited by tickets and issues only (T- or ISS- form, or a canonical t-/i- id)`);
     }
     const r = resolveOn(b.state, p.ref);
-    if (r.kind === "missing") throw new CliValidationError("not_found", `Cannot cite "${p.raw}": no such item on node ${p.qualifier}`);
+    if (r.kind === "missing") {
+      // A loaded item always wins; only a miss consults the excluded records (Codex Z1).
+      const ex = excludedRecordFor(b.state, kindOf(p.ref), p.ref);
+      if (ex.matches.length > 0) {
+        throw new CliValidationError("invalid_record", `Cannot cite "${p.raw}" on node ${p.qualifier}: ${invalidRecordMessage(kindOf(p.ref), p.ref, ex.matches)}`);
+      }
+      if (ex.unidentified.length > 0) {
+        throw new CliValidationError("conflict", `Cannot cite "${p.raw}": not among node ${p.qualifier}'s loaded items, and it cannot be told apart from a record there that could not be identified${unidentifiedSuffix(ex.unidentified)}`);
+      }
+      throw new CliValidationError("not_found", `Cannot cite "${p.raw}": no such item on node ${p.qualifier}`);
+    }
     if (r.kind === "ambiguous") {
       throw new CliValidationError("conflict", `Cannot cite "${p.raw}": ambiguous on node ${p.qualifier}, matches ${r.matches.map((m) => m.id).join(", ")}`);
     }
-    const kind = isIssueShapedRef(p.ref) ? "issue" : "ticket";
+    const kind = kindOf(p.ref);
     const key = `${p.qualifier}:${kind}:${r.item.id}`;
     if (seen.has(key)) continue;
     seen.add(key);

@@ -6363,7 +6363,7 @@ export function registerSetupCommand(yargs: Argv): Argv {
         .option("approve-writes", {
           type: "boolean",
           default: false,
-          description: "Codex: approve Storybloq's reviewed write tools so runs with approval policy never can write; never land, setup, node or autonomous-guide paths",
+          description: "Codex: approve Storybloq's reviewed write tools so runs with approval policy never can write; never land, setup, node or autonomous-guide paths; prints what else it pre-approves",
         })
         .option("revoke-writes", {
           type: "boolean",

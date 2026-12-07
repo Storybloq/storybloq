@@ -95,4 +95,19 @@ describe("ISS-1489: codex-approvals", () => {
     expect(prof.advice).not.toContain("\u001b");
     expect(prof.advice).toContain("profile ci?[31mred");
   });
+
+  it("residuals: the commit-hook line appears only where writes are pre-approved under never; the push line only for a git-refs team board", async () => {
+    const approved = approvedAll(`approval_policy = "never"\n${REG}`);
+    const plain = await run(approved);
+    expect(plain.status).toBe("ok");
+    expect(plain.message).toContain("Pre-approved Storybloq writes in top level run this repository's git commit hooks when a write asks to commit (whether hooks exist is not checked).");
+    expect(plain.message).not.toContain("pre-push");
+    const team = await checkCodexApprovals(ctxFor(), stubDeps({ files: { [CFG]: approved, "/repo/.story/config.json": JSON.stringify({ team: { enabled: true, idAllocator: "git-refs" } }) } }));
+    expect(team.message).toContain("pushes an id ref to the configured remote, which runs its pre-push hook");
+    const otherAlloc = await checkCodexApprovals(ctxFor(), stubDeps({ files: { [CFG]: approved, "/repo/.story/config.json": JSON.stringify({ team: { enabled: true, idAllocator: "local" } }) } }));
+    expect(otherAlloc.message).not.toContain("pre-push");
+    // Not pre-approved, or no never scope: no residual line.
+    expect((await run(`approval_policy = "never"\n${REG}`)).advice).not.toContain("commit hooks");
+    expect((await run(`approval_policy = "on-request"\n${REG}`)).message).not.toContain("commit hooks");
+  });
 });

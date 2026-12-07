@@ -113,6 +113,29 @@ function unknown(path: string, why: string): HealthCheck {
   };
 }
 
+/** True when THIS board reserves ids by pushing git refs (team mode, git-refs allocator). Unreadable reads as false. */
+function boardPushesIdRefs(ctx: HealthContext, deps: HealthDeps): boolean {
+  if (ctx.ledgerRoot === null) return false;
+  const read = deps.readFile(join(ctx.ledgerRoot, ".story", "config.json"), CODEX_CONFIG_MAX_BYTES);
+  if (read.kind !== "ok") return false;
+  try {
+    const team = (JSON.parse(read.text) as { team?: { enabled?: unknown; idAllocator?: unknown } } | null)?.team;
+    return team?.enabled === true && team.idAllocator === "git-refs";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The residual line for scopes where writes ARE pre-approved under policy
+ * never (R-a always; R-b only when this board pushes id refs). Whether the
+ * repository has commit hooks is not checked, and the line says so.
+ */
+export function residualLine(scopes: readonly string[], pushesIdRefs: boolean): string {
+  const pushes = pushesIdRefs ? " Creating an item also pushes an id ref to the configured remote, which runs its pre-push hook (this board uses git-refs ids)." : "";
+  return `Pre-approved Storybloq writes in ${scopes.join(", ")} run this repository's git commit hooks when a write asks to commit (whether hooks exist is not checked).${pushes}`;
+}
+
 const named = (list: readonly { tool: string; source: Source }[]): string =>
   `${list.slice(0, 3).map((e) => `${e.tool} (${e.source})`).join(", ")}${list.length > 3 ? ", ..." : ""}`;
 
@@ -145,10 +168,12 @@ export async function checkCodexApprovals(ctx: HealthContext, deps: HealthDeps):
   const count = (pick: (v: ScopeVerdict) => number) => Math.max(0, ...verdicts.map(pick));
   const detail = { path, scopes: verdicts.length, missing: count((v) => v.missing.length), explicit: count((v) => v.explicit.length), unrecognised: count((v) => v.unrecognised.length) };
   const refusing = verdicts.filter((v) => v.missing.length + v.explicit.length > 0);
+  const approvedScopes = verdicts.filter((v) => v.missing.length + v.explicit.length + v.unrecognised.length === 0).map((v) => v.scope);
+  const residual = approvedScopes.length > 0 ? ` ${residualLine(approvedScopes, boardPushesIdRefs(ctx, deps))}` : "";
   const unknownOnly = verdicts.filter((v) => v.unrecognised.length > 0);
   if (refusing.length === 0 && unknownOnly.length === 0) {
     const why = verdicts.length === 0 ? "it sets no approval policy of never" : "every Storybloq write tool is approved or excluded in each scope with approval policy never";
-    return okCheck(ID, `The Codex config at ${path} lets Storybloq writes through: ${why}. ${NOT_CHECKED}`, detail);
+    return okCheck(ID, `The Codex config at ${path} lets Storybloq writes through: ${why}.${residual} ${NOT_CHECKED}`, detail);
   }
   if (refusing.length === 0) {
     return {
@@ -167,5 +192,5 @@ export async function checkCodexApprovals(ctx: HealthContext, deps: HealthDeps):
     if (v.unrecognised.length > 0) fixes.push(`${v.unrecognised.length} carry a value Storybloq does not recognise (${named(v.unrecognised)})`);
     return `A Codex run using ${v.scope} will refuse Storybloq writes: approval policy is never and ${n} write tools need approval (${fixes.join("; ")}).`;
   });
-  return adviseCheck(ID, `${parts.join(" ")} ${NOT_CHECKED}`, detail);
+  return adviseCheck(ID, `${parts.join(" ")}${residual} ${NOT_CHECKED}`, detail);
 }

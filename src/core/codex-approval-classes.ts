@@ -7,8 +7,27 @@
  * - Class 1 is `CODEX_READ_ONLY_APPROVAL_TOOLS` (setup-skill.ts), approved by
  *   every `storybloq setup --client codex`.
  * - Class R: reads that are not on the read-only list. Left prompted.
- * - Class 2: writes that `--approve-writes` approves for a headless Codex.
- * - Class 3: never pre-approved by Storybloq, each with its reason.
+ * - Class 2: board and coordination writes that `--approve-writes` approves
+ *   for a headless Codex.
+ * - Class 3: never pre-approved by Storybloq, each with its reason: a tool
+ *   that on its ordinary call runs a project-defined command, pushes work to
+ *   a remote, or changes machine or client configuration.
+ *
+ * Class 2 RESIDUALS, each real but conditional, stated to the user by
+ * `--approve-writes` (CODEX_WRITE_RESIDUALS) rather than hidden:
+ * - R-a: any board write called with `commit: true` (board-write-tools.ts:171)
+ *   reaches board-git-state.ts:469, a `git commit` with no --no-verify, so
+ *   this repository's commit hooks run outside Codex's sandbox. Caller-triggered.
+ * - R-b: in team mode with `idAllocator: "git-refs"`, ticket, issue, note and
+ *   lesson creates (and review_lenses_synthesize, which files issues) reserve
+ *   the display id through remote-refs.ts:45, whose `git push` (line 109) to
+ *   the configured remote runs the pre-push hook.
+ * - R-c: bus_send and bus_redeliver wake the recipient's Codex session
+ *   (wake-runner.ts:263: `codex app-server daemon version`, then turn/start).
+ * - R-d: review_lenses_prepare runs the detect-secrets binary found on PATH
+ *   (secrets-gate.ts:56 and 106) over validated project files.
+ * Neutralising R-a and R-b needs the server to know it is pre-approved; that
+ * is a separate design, not done here.
  *
  * The hidden legacy names of the write families (HIDDEN_LEGACY_TOOLS) are
  * class 2 by family; Codex only discovers listed tools, so no table is ever
@@ -93,3 +112,11 @@ export const CODEX_NEVER_PREAPPROVED_TOOLS: Readonly<Record<string, string>> = O
   // the project's configured test command through a shell (test baseline).
   storybloq_autonomous_guide: "start runs the project's configured test command in a shell and starts a background liveness process",
 });
+
+/** What `--approve-writes` pre-approves beyond Storybloq's own records (the residuals above), in plain words. */
+export const CODEX_WRITE_RESIDUALS: readonly string[] = Object.freeze([
+  "A write that asks to commit makes a git commit, which runs this repository's commit hooks outside Codex's sandbox.",
+  "In team mode with git-refs ids, creating an item pushes an id ref to the configured remote, which runs its pre-push hook.",
+  "Sending or redelivering a bus message can wake another Codex session.",
+  "Lens review preparation runs the detect-secrets program found on PATH over project files.",
+]);

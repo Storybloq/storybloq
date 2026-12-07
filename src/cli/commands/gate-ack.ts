@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { withProjectLock } from "../../core/project-loader.js";
 import { loadArrangementsSafe } from "../../core/arrangement-loader.js";
 import { isArrangementConflicted } from "../../core/arrangement-authority.js";
@@ -46,6 +48,32 @@ function computePlanHashPin(planFile: string): GateAckPin {
     throw new CliValidationError("invalid_input", `Cannot read --plan-file "${planFile}": ${result.reason}`);
   }
   return { kind: "plan-hash", sha256: sha256Bytes(result.bytes) };
+}
+
+/**
+ * ISS-1489: an MCP caller's planFile must live inside the project. It is
+ * resolved against the project root (not the server's working directory),
+ * and its directory's real path must stay under the root's real path, so a
+ * relative climb or a symlinked directory cannot hash a file elsewhere into
+ * the ledger. The final component is already refused if it is a symlink
+ * (readBoundedRegularFile opens with O_NOFOLLOW). The CLI keeps any path:
+ * there the user names the file.
+ */
+export function confinePlanFile(planFile: string, root: string): string {
+  const abs = resolve(root, planFile);
+  let realDir: string;
+  let realRoot: string;
+  try {
+    realDir = realpathSync(dirname(abs));
+    realRoot = realpathSync(root);
+  } catch {
+    throw new CliValidationError("invalid_input", "planFile must be an existing file inside the project");
+  }
+  const rel = relative(realRoot, realDir);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new CliValidationError("invalid_input", "planFile must be inside the project");
+  }
+  return resolve(realDir, abs.slice(dirname(abs).length + 1));
 }
 
 /** v1 constraint, stated not silent: SHA-1 object format only (T-474 R1-FIX 12). */

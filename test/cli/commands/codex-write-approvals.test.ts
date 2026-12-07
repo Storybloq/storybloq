@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { applyCodexWriteApprovals, handleSetup, CODEX_READ_ONLY_APPROVAL_TOOLS } from "../../../src/cli/commands/setup-skill.js";
-import { CODEX_APPROVABLE_WRITE_TOOLS, CODEX_NEVER_PREAPPROVED_TOOLS, CODEX_UNLISTED_READ_TOOLS } from "../../../src/core/codex-approval-classes.js";
+import { CODEX_APPROVABLE_WRITE_TOOLS, CODEX_NEVER_PREAPPROVED_TOOLS, CODEX_UNLISTED_READ_TOOLS, CODEX_WRITE_RESIDUALS } from "../../../src/core/codex-approval-classes.js";
 
 let dir: string;
 let cfg: string;
@@ -42,6 +42,9 @@ describe("ISS-1489: --approve-writes", () => {
     expect(await applyCodexWriteApprovals("approve", cfg)).toBe("exists");
     expect(await readFile(cfg, "utf-8")).toBe(text);
     expect(out.join("")).toContain("Undo with storybloq setup --client codex --revoke-writes.");
+    // The residuals are stated where the user opts in.
+    expect(out.join("")).toContain("What this pre-approves, beyond writing Storybloq's own records:");
+    for (const line of CODEX_WRITE_RESIDUALS) expect(out.join("")).toContain(`    - ${line}\n`);
   });
 
   it("keeps a user's explicit setting and names it", async () => {
@@ -53,6 +56,13 @@ describe("ISS-1489: --approve-writes", () => {
 });
 
 describe("ISS-1489: --revoke-writes", () => {
+  it("revoke and a default read-only setup print no residual block", async () => {
+    await applyCodexWriteApprovals("revoke", cfg);
+    const { ensureCodexToolApprovals } = await import("../../../src/cli/commands/setup-skill.js");
+    await ensureCodexToolApprovals(cfg);
+    expect(out.join("")).not.toContain("What this pre-approves");
+  });
+
   it("removes only class-2 approve; read-only and user-set class-3 approvals and other keys stay", async () => {
     await applyCodexWriteApprovals("approve", cfg);
     const extra = `\n[mcp_servers.storybloq.tools.storybloq_status]\napproval_mode = "approve"\n\n[mcp_servers.storybloq.tools.storybloq_land]\napproval_mode = "approve"\n`;

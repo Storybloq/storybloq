@@ -101,6 +101,24 @@ describe("gate-ack MCP tools (T-474)", () => {
     expect(getResult.content[0]!.text).toContain(id);
   });
 
+  it("ISS-1489: create refuses a planFile outside the project, and resolves a relative one against the project root", async () => {
+    const { root, arrangementId } = await newProjectWithGatedArrangement(["plan-ack"]);
+    const outsideDir = await mkdtemp(join(tmpdir(), "gate-ack-outside-"));
+    try {
+      const outside = join(outsideDir, "plan.md");
+      await writeFile(outside, "# elsewhere");
+      await writeFile(join(root, "plan.md"), "# plan content");
+      const tools = captureTools(root);
+      const refused = await tools.get("storybloq_gate_ack_create")!.handler({ arrangement: arrangementId, gate: "plan-ack", ticket: "T-001", planFile: outside });
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0]!.text).toContain("planFile must be inside the project");
+      const relative = await tools.get("storybloq_gate_ack_create")!.handler({ arrangement: arrangementId, gate: "plan-ack", ticket: "T-001", planFile: "plan.md" });
+      expect(relative.isError).toBeFalsy();
+    } finally {
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
   it("create with fromStaged computes a tree-digest pin against a real git repo", async () => {
     const { root, arrangementId } = await newProjectWithGatedArrangement(["pre-commit-ack"]);
     execFileSync("git", ["init"], { cwd: root });

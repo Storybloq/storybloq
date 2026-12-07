@@ -209,6 +209,7 @@ import {
   handleGateAckGet,
   handleGateAckCreate,
   handleGateAckContest,
+  confinePlanFile,
 } from "../cli/commands/gate-ack.js";
 import {
   handleCheckpointAttach,
@@ -2002,7 +2003,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
         arrangement: args.arrangement,
         gate: args.gate,
         ticket: args.ticket,
-        planFile: args.planFile,
+        // ISS-1489: confined to the project on the MCP path.
+        planFile: args.planFile === undefined ? undefined : confinePlanFile(args.planFile, root),
         fromStaged: args.fromStaged,
         codexSessionId: args.codexSessionId,
         verdict: args.verdict,

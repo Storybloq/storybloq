@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { planApprovalEdit, type ApprovalEditMode } from "../../core/codex-approval-edit.js";
-import { CODEX_APPROVABLE_WRITE_TOOLS } from "../../core/codex-approval-classes.js";
+import { CODEX_APPROVABLE_WRITE_TOOLS, CODEX_WRITE_RESIDUALS } from "../../core/codex-approval-classes.js";
 import { assertNoSelfOverlap, atomicWriteFollowingSymlink, resolveSymlinkTarget } from "../../core/symlink-write.js";
 import { withSettingsWriteLock } from "../../core/settings-write-lock.js";
 import { resolveBundledBridge, type BundledBridge } from "../../core/bridge-resolve.js";
@@ -1968,7 +1968,11 @@ export async function applyCodexWriteApprovals(mode: ApprovalEditMode, configPat
     ? `  Codex write approvals ${verb} for Storybloq's reviewed write tools (${CODEX_APPROVABLE_WRITE_TOOLS.length} listed)`
     : `  Codex write approvals already ${verb}`);
   for (const k of detail.kept) log(`  kept your setting: ${k.tool} approval_mode = "${k.value}"`);
-  if (mode === "approve") log("  Undo with storybloq setup --client codex --revoke-writes.");
+  if (mode === "approve") {
+    log("  What this pre-approves, beyond writing Storybloq's own records:");
+    for (const line of CODEX_WRITE_RESIDUALS) log(`    - ${line}`);
+    log("  Undo with storybloq setup --client codex --revoke-writes.");
+  }
   if (mode === "revoke" && detail.stillApprovedByDefault.length > 0) {
     log(`  Revocation is INCOMPLETE: mcp_servers.storybloq.default_tools_approval_mode = "approve" still approves ${detail.stillApprovedByDefault.length} write tools. Storybloq only removes approvals; to refuse them, remove that default or add for each:`);
     for (const tool of detail.stillApprovedByDefault) log(`    [mcp_servers.storybloq.tools.${tool}]\n    approval_mode = "prompt"`);

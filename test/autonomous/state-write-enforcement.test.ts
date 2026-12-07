@@ -6,12 +6,14 @@
  * a policy; a removed one fails until its key is dropped. The lock contract
  * (tiers, context constructions, lock lifetime, the lock entry) holds on src.
  */
-import { describe, expect, it } from "vitest";
-import ts from "typescript";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { threadId as mainThreadId, Worker } from "node:worker_threads";
+import type { ScanWorkerReply } from "./_state-write-scan-worker.js";
 
-import { scanStateWrites, type ScanResult } from "./_state-write-scanner.js";
+import type { ScanOptions, ScanResult } from "./_state-write-scanner.js";
 import {
   AWAITED_CALLBACK_PRIMITIVES,
   CONTEXT_CONSTRUCTIONS,
@@ -31,14 +33,6 @@ import {
 } from "../../src/autonomous/state-write-policy.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-
-function srcProgram(): ts.Program {
-  const configPath = join(PKG, "tsconfig.json");
-  const read = ts.readConfigFile(configPath, ts.sys.readFile);
-  if (read.error) throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, "\n"));
-  const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, PKG);
-  return ts.createProgram(parsed.fileNames, { ...parsed.options, noEmit: true });
-}
 
 /**
  * Plan 1b: the functions holding a catch or handler a state write reaches, by
@@ -106,42 +100,90 @@ const REVIEWED_SITES: Readonly<Record<string, string>> = {
     "an empty default-library Map with explicit type arguments. stages.set is not a generic call, so rule I never sees it. Reviewed: its only writer is registerStage in this file, and its only callers are the registrations in stages/index.ts, each a new stage instance. Nothing reaches the writer through it.",
 };
 
-let cached: ScanResult | undefined;
-function scan(): ScanResult {
-  cached ??= scanStateWrites(srcProgram(), {
-    base: PKG,
-    rootFile: "src/autonomous/session.ts",
-    rootName: "writeSessionSync",
-    lockName: "withSessionLock",
-    // T2: the session lock is taken by proper-lockfile's lock, and by nothing else.
-    lockAcquisitions: { "src/autonomous/session.ts#withSessionLock": { module: "proper-lockfile", name: "lock" } },
-    registry: {
-      catches: STATE_WRITE_CATCHES,
-      edges: STATE_WRITE_EDGES,
-      lockHeldByContract: LOCK_HELD_BY_CONTRACT,
-      sinks: SINK_ALLOWLIST,
-      results: RESULT_ALLOWLIST,
-      testOnlyExports: TEST_ONLY_EXPORTS,
-      unresolved: STATE_WRITE_UNRESOLVED,
-      lockHeldViaCaller: LOCK_HELD_VIA_CALLER,
-      contextConstructions: CONTEXT_CONSTRUCTIONS,
-      lockEntries: LOCK_ENTRIES,
-      awaitedCallbackPrimitives: AWAITED_CALLBACK_PRIMITIVES,
-      injectedCallbackSlots: INJECTED_CALLBACK_SLOTS,
-      contextParams: CONTEXT_PARAMS,
-      testSeamSlots: TEST_SEAM_SLOTS,
-      unfollowedSinkChains: UNFOLLOWED_SINK_CHAINS,
-      reviewedSites: REVIEWED_SITES,
-    },
-    lockContext: { file: "src/autonomous/stages/types.ts", className: "StageContext", stageInterface: "WorkflowStage" },
-    checkRefIndex: true,
+/** The scan run on a worker thread: its result, the thread it ran on, and the timer ticks this thread saw meanwhile. */
+interface WorkerScan { readonly result: ScanResult; readonly threadId: number; readonly ticks: number }
+const TSX_ESM_API = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
+const SCAN_WORKER = new URL("./_state-write-scan-worker.ts", import.meta.url).href;
+/** The worker's bootstrap: tsx's scoped tsImport loads the TypeScript entry (a rejection surfaces as the worker's error). */
+const BOOTSTRAP = `import(${JSON.stringify(TSX_ESM_API)}).then((m) => m.tsImport(${JSON.stringify(SCAN_WORKER)}, ${JSON.stringify(SCAN_WORKER)}));`;
+/**
+ * Runs the scan on a worker thread (_state-write-scan-worker.ts, loaded through tsx's tsImport: engines allows
+ * Node 20, which cannot strip types itself). A 10 ms timer counts ticks on this thread while the worker scans: a scan that blocked
+ * this thread would leave it at zero. Rejects with the worker's own message when the scan throws, and when the
+ * worker errors or exits without a reply.
+ */
+function scanInWorker(opts: ScanOptions): Promise<WorkerScan> {
+  return new Promise((resolve, reject) => {
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 10);
+    let settled = false;
+    const done = (f: () => void): void => { if (settled) return; settled = true; clearInterval(timer); f(); };
+    const worker = new Worker(BOOTSTRAP, { eval: true, workerData: { pkg: PKG, opts } });
+    worker.once("message", (reply: ScanWorkerReply) => {
+      done(() => reply.ok
+        ? resolve({ result: reply.result, threadId: reply.threadId, ticks })
+        : reject(new Error(`the state-write scan failed in its worker thread: ${reply.message}`)));
+      void worker.terminate();
+    });
+    worker.once("error", (e) => done(() => reject(new Error(`the state-write scan worker errored: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`))));
+    worker.once("exit", (code) => done(() => reject(new Error(`the state-write scan worker exited with code ${code} before replying`))));
   });
-  return cached;
 }
+
+let cached: WorkerScan | undefined;
+function scan(): ScanResult {
+  if (cached === undefined) throw new Error("the state-write scan did not run: its beforeAll failed (see the hook error)");
+  return cached.result;
+}
+const SCAN_OPTIONS: ScanOptions = {
+  base: PKG,
+  rootFile: "src/autonomous/session.ts",
+  rootName: "writeSessionSync",
+  lockName: "withSessionLock",
+  // T2: the session lock is taken by proper-lockfile's lock, and by nothing else.
+  lockAcquisitions: { "src/autonomous/session.ts#withSessionLock": { module: "proper-lockfile", name: "lock" } },
+  registry: {
+    catches: STATE_WRITE_CATCHES,
+    edges: STATE_WRITE_EDGES,
+    lockHeldByContract: LOCK_HELD_BY_CONTRACT,
+    sinks: SINK_ALLOWLIST,
+    results: RESULT_ALLOWLIST,
+    testOnlyExports: TEST_ONLY_EXPORTS,
+    unresolved: STATE_WRITE_UNRESOLVED,
+    lockHeldViaCaller: LOCK_HELD_VIA_CALLER,
+    contextConstructions: CONTEXT_CONSTRUCTIONS,
+    lockEntries: LOCK_ENTRIES,
+    awaitedCallbackPrimitives: AWAITED_CALLBACK_PRIMITIVES,
+    injectedCallbackSlots: INJECTED_CALLBACK_SLOTS,
+    contextParams: CONTEXT_PARAMS,
+    testSeamSlots: TEST_SEAM_SLOTS,
+    unfollowedSinkChains: UNFOLLOWED_SINK_CHAINS,
+    reviewedSites: REVIEWED_SITES,
+  },
+  lockContext: { file: "src/autonomous/stages/types.ts", className: "StageContext", stageInterface: "WorkflowStage" },
+  checkRefIndex: true,
+};
 
 const fnOf = (key: string) => key.split("#").slice(0, 2).join("#");
 
 describe("ISS-958 state-write enforcement over src", () => {
+  beforeAll(async () => {
+    cached = await scanInWorker(SCAN_OPTIONS);
+  }, 120_000);
+
+  it("the scan runs off this thread: on a worker thread, while this thread's timers keep firing", () => {
+    if (cached === undefined) scan();
+    expect(cached!.threadId).not.toBe(mainThreadId);
+    // The scan takes seconds; a 10 ms timer on a free thread fires many times. On a blocked thread it never would.
+    expect(cached!.ticks).toBeGreaterThan(10);
+  });
+
+  it("a scanner failure inside the worker fails with the scanner's own message, never a silent pass", async () => {
+    await expect(scanInWorker({ ...SCAN_OPTIONS, rootFile: "src/autonomous/no-such-root.ts" })).rejects.toThrow(
+      /failed in its worker thread: Error: scanner: root file src\/autonomous\/no-such-root\.ts not in the program/,
+    );
+  }, 60_000);
+
   it("the refsTo index is exact for every binding the scan resolved, and bounds the checker lookups by the references", () => {
     const { refIndex } = scan();
     expect(refIndex.bindings).toBeGreaterThan(0);

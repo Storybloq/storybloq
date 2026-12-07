@@ -247,6 +247,9 @@ describe("T-572 A review: B1 to B6", () => {
     const md = (await handleJourneyRead(root, {}, "md")).output;
     expect(Buffer.byteLength(md)).toBeLessThanOrEqual(JOURNEY_READ_LIMITS.bytes);
     expect(md).toMatch(/- \d+ more journeys not shown \(of 150; output limit\)/);
+    const tight = (await handleJourneyRead(root, {}, "md", { ...JOURNEY_READ_LIMITS, bytes: 4096 })).output;
+    expect(Buffer.byteLength(tight)).toBeLessThanOrEqual(4096);
+    expect(tight).toMatch(/- \d+ more journeys not shown \(of 150; output limit\)/);
     const one = (await handleJourneyRead(root, { ref: J(1) }, "md")).output;
     expect(one).toContain("Tickets (200): ");
     expect(one).toContain("150 more not shown");

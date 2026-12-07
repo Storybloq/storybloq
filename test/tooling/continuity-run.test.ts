@@ -1,4 +1,6 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it as vitestIt } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync as dirExists } from "node:fs";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, readdirSync, chmodSync, lstatSync } from "node:fs";
@@ -27,40 +29,74 @@ import { processGroupSeams } from "../../src/core/process-group.js";
 
 const PKG = resolve(__dirname, "../..");
 const FIXTURE = resolve(__dirname, "../fixtures/continuity");
-const tmp = (p: string): string => { const d = mkdtempSync(join(tmpdir(), p)); made.push(d); return d; };
-// ISS-1497: every directory this file makes is tracked and removed when the file ends, pass or fail.
-const made: string[] = [];
+// ISS-1497: every directory this file makes is tracked and removed, pass or fail.
+// Suite reliability (G1): a directory belongs to the row whose invocation made it, by async context, not by when it
+// was made. Each row's body runs in rowScope with its own id; a row's directories go at its end if it passed, or are
+// parked for afterAll if it did not (its child may still be writing). A row that has ended and still allocates (a
+// timed-out chain resuming during a later row) has the directory parked, never put in the later row's list.
+// Directories made outside any row (file level, such as CODEX_VERSION_ONLY's) stay until afterAll.
+const rowScope = new AsyncLocalStorage<number>();
+const byRow = new Map<number, string[]>();
+const ended = new Set<number>();
+const fileLevelDirs: string[] = [];
+const parked: string[] = [];
+let currentRow = 0;
+let rowsNotPassed = 0;
+const tmp = (p: string): string => {
+  const d = mkdtempSync(join(tmpdir(), p));
+  const owner = rowScope.getStore();
+  if (owner === undefined) fileLevelDirs.push(d);
+  else if (ended.has(owner)) parked.push(d);
+  else { const l = byRow.get(owner); if (l) l.push(d); else byRow.set(owner, [d]); }
+  return d;
+};
+type Body = (...args: never[]) => unknown;
+const inRow = <F extends Body>(fn: F): F => ((...args: never[]) => rowScope.run(currentRow, () => fn(...args))) as F;
+/** vitest's it, with every body run in its row's scope (and it.each the same). */
+const it = Object.assign(
+  (name: string, fn: Body, timeout?: number) => (vitestIt as unknown as (n: string, f: Body, t?: number) => void)(name, inRow(fn), timeout),
+  { each: ((cases: readonly unknown[]) => (name: string, fn: Body, timeout?: number) =>
+    (vitestIt.each(cases as unknown[]) as unknown as (n: string, f: Body, t?: number) => void)(name, inRow(fn), timeout)) as unknown as typeof vitestIt.each },
+) as unknown as typeof vitestIt;
 /** Removes `roots` and the work folders kept under them (a kept work folder goes first, then its root). */
 function removeRoots(roots: string[]): void {
   removeKeptWorkdirs(roots);
   for (const d of roots) rmSync(d, { recursive: true, force: true });
 }
-// Suite reliability: each row's directories go at its end, so afterAll no longer removes the whole file's at once
-// (that one hook ran past its 10 s budget under load). A row that did not pass (a failure or a timeout, whose child
-// may still be writing) has its directories parked and removed in afterAll instead, which then asserts none is left.
-// Directories made at file level (before the first row, such as CODEX_VERSION_ONLY's) are shared by every row and
-// stay until afterAll.
-const parked: string[] = [];
-let fileLevel: number | null = null;
-let rowStart = 0;
-let rowsNotPassed = 0;
-beforeEach(() => {
-  fileLevel ??= made.length;
-  rowStart = made.length;
-});
+beforeEach(() => { currentRow++; });
 afterEach((ctx) => {
-  const mine = made.splice(rowStart);
+  ended.add(currentRow);
+  const mine = byRow.get(currentRow) ?? [];
+  byRow.delete(currentRow);
   if (ctx.task.result?.state === "pass") removeRoots(mine);
   else { rowsNotPassed++; parked.push(...mine); }
 });
 afterAll(() => {
-  // Only a row that did not pass parks its directories; when every row passed, each row's went at its own end.
+  // Only a row that did not pass parks directories; when every row passed, each row's went at its own end.
   if (rowsNotPassed === 0) expect(parked, "directories parked although every row passed").toEqual([]);
+  expect([...byRow.keys()], "a row's directories outlived its afterEach").toEqual([]);
   removeRoots(parked.splice(0));
-  const left = made.splice(0);
-  removeRoots(left);
-  // Only the file-level directories were left for afterAll; every row's went at its end or was parked.
-  expect(left.length).toBe(fileLevel ?? 0);
+  removeRoots(fileLevelDirs.splice(0));
+});
+
+describe("G1: a directory belongs to the row that made it", () => {
+  let gate!: () => void;
+  let late: Promise<string> | null = null;
+  it("a row leaves a chain that allocates after the row has ended", () => {
+    const opened = new Promise<void>((ok) => { gate = ok; });
+    late = (async () => { await opened; return tmp("cont-late-"); })();
+  });
+  it("the late allocation during the next row is parked, not this row's", async () => {
+    gate();
+    const dir = await late!;
+    expect(byRow.get(currentRow) ?? []).not.toContain(dir);
+    expect(parked).toContain(dir);
+    parked.splice(parked.indexOf(dir), 1); // this row's own check is the point; afterAll's "nothing parked" pin stays honest
+    rmSync(dir, { recursive: true, force: true });
+    const own = tmp("cont-own-");
+    expect(byRow.get(currentRow)).toEqual([own]);
+    expect(dirExists(own)).toBe(true);
+  });
 });
 
 

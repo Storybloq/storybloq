@@ -5,7 +5,8 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it as vitestIt, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   acknowledgeBusMessage,
   busDoctor,
@@ -36,7 +37,19 @@ import { writeReceipt } from "../../src/bus/idempotency.js";
 import { BusStatePayloadSchema, BusThreadRecordSchema, type BusMessagePayload } from "../../src/bus/schemas.js";
 import { createBusFixture, createIssue, resolveIssue, type BusFixture } from "./helpers.js";
 
-const fixtures: BusFixture[] = [];
+/**
+ * G1: a fixture belongs to the row whose invocation made it, by async context, not by when it was made. Each row's
+ * body runs in rowScope with its own id. A row that has ended and still makes a fixture (a timed-out chain resuming
+ * during a later row) has its root parked for afterAll, never put in the later row's list.
+ */
+const rowScope = new AsyncLocalStorage<number>();
+const byRow = new Map<number, string[]>();
+const ended = new Set<number>();
+let currentRow = 0;
+type Body = (...args: never[]) => unknown;
+const it = ((name: string, fn: Body, timeout?: number) =>
+  (vitestIt as unknown as (n: string, f: Body, t?: number) => void)(name, (...args: never[]) => rowScope.run(currentRow, () => fn(...args)), timeout)) as unknown as typeof vitestIt;
+beforeEach(() => { currentRow++; });
 const exec = promisify(execFile);
 
 /**
@@ -60,7 +73,10 @@ async function drainParked(): Promise<number> {
   return roots.length;
 }
 afterEach(async (ctx) => {
-  await teardownRoots(fixtures.splice(0).map((fixture) => fixture.root), ctx.task.result?.state);
+  ended.add(currentRow);
+  const mine = byRow.get(currentRow) ?? [];
+  byRow.delete(currentRow);
+  await teardownRoots(mine, ctx.task.result?.state);
 });
 afterAll(async () => { await drainParked(); });
 
@@ -98,10 +114,29 @@ describe("teardown of a failed row's fixtures", () => {
 });
 
 async function fixture(): Promise<BusFixture> {
+  const owner = rowScope.getStore();
   const value = await createBusFixture();
-  fixtures.push(value);
+  if (owner === undefined || ended.has(owner)) parked.push(value.root);
+  else { const l = byRow.get(owner); if (l) l.push(value.root); else byRow.set(owner, [value.root]); }
   return value;
 }
+
+describe("G1: a fixture belongs to the row that made it", () => {
+  let gate!: () => void;
+  let late: Promise<BusFixture> | null = null;
+  it("a row leaves a chain that makes a fixture after the row has ended", () => {
+    const opened = new Promise<void>((ok) => { gate = ok; });
+    late = (async () => { await opened; return fixture(); })();
+  });
+  it("the late fixture made during the next row is parked, not this row's", async () => {
+    gate();
+    const { root } = await late!;
+    expect(byRow.get(currentRow) ?? []).not.toContain(root);
+    expect(parked).toContain(root);
+    const own = await fixture();
+    expect(byRow.get(currentRow)).toEqual([own.root]);
+  });
+});
 
 function reviewSend(value: BusFixture, overrides: Record<string, unknown> = {}) {
   return sendBusMessage(value.root, {

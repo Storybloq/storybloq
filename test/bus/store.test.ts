@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   acknowledgeBusMessage,
   busDoctor,
@@ -37,8 +39,62 @@ import { createBusFixture, createIssue, resolveIssue, type BusFixture } from "./
 const fixtures: BusFixture[] = [];
 const exec = promisify(execFile);
 
-afterEach(async () => {
-  await Promise.all(fixtures.splice(0).map((fixture) => rm(fixture.root, { recursive: true, force: true })));
+/**
+ * A row that failed or timed out may still be writing under its fixture roots: vitest moves on while the row's
+ * awaited chain keeps running, and removing the roots under it raced (ENOTEMPTY on rmdir, reported as a second error
+ * on the row). So only a passed row's roots are removed at once; a failed row's are parked and removed in afterAll,
+ * after every row has settled.
+ */
+const parked: string[] = [];
+async function teardownRoots(roots: readonly string[], state: string | undefined): Promise<{ readonly removed: number; readonly parked: number }> {
+  if (state !== "pass") {
+    parked.push(...roots);
+    return { removed: 0, parked: roots.length };
+  }
+  await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+  return { removed: roots.length, parked: 0 };
+}
+async function drainParked(): Promise<number> {
+  const roots = parked.splice(0);
+  await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+  return roots.length;
+}
+afterEach(async (ctx) => {
+  await teardownRoots(fixtures.splice(0).map((fixture) => fixture.root), ctx.task.result?.state);
+});
+afterAll(async () => { await drainParked(); });
+
+describe("teardown of a failed row's fixtures", () => {
+  it("a failed row's root is parked, not removed, while its writer keeps going; afterAll's drain removes it once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bus-teardown-"));
+    let writes = 0;
+    let errors = 0;
+    let stop = false;
+    const writer = (async () => {
+      while (!stop) {
+        try { await writeFile(join(root, `w${writes % 20}`), String(writes)); writes++; } catch { errors++; }
+        await new Promise((r) => setTimeout(r, 1));
+      }
+    })();
+    try {
+      expect(await teardownRoots([root], "fail")).toEqual({ removed: 0, parked: 1 });
+      const at = writes;
+      while (writes < at + 20) await new Promise((r) => setTimeout(r, 2));
+      expect(errors).toBe(0);
+      expect(existsSync(root)).toBe(true);
+    } finally {
+      stop = true;
+      await writer;
+    }
+    expect(await drainParked()).toBe(1);
+    expect(existsSync(root)).toBe(false);
+    expect(await drainParked()).toBe(0);
+  });
+  it("a passed row's root is removed at once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bus-teardown-"));
+    expect(await teardownRoots([root], "pass")).toEqual({ removed: 1, parked: 0 });
+    expect(existsSync(root)).toBe(false);
+  });
 });
 
 async function fixture(): Promise<BusFixture> {

@@ -27,6 +27,7 @@ import { localDateOf } from "./local-date.js";
 import { ownerLineProblem } from "./owner-fields.js";
 import { atomicCreate, atomicWrite, guardPath, serializeJSON, withProjectLock } from "./project-loader.js";
 import { currentCliVersion, isTeamModeConfig, meetsVersionMinimum } from "./team-capabilities.js";
+import { JOURNEY_CANONICAL_ID_REGEX } from "../models/types.js";
 import { MERGE_DRIVER_V6_NAME, gitRead, hasJourneyGitattributes, mergeDriverRegistration, type GitRead } from "./team-setup.js";
 import { ticketRefNormalizer } from "./ticket-counts.js";
 
@@ -65,7 +66,12 @@ export function journeyFenceProblem(value: unknown, running: string | null | und
  * The journey write guard. Off team mode it does nothing. On a team board it
  * refuses unless every check passes, naming each gap and its fix.
  */
-export function assertJourneyWrite(root: string, config: Config, deps: JourneyWriteDeps = {}): void {
+/**
+ * `journeyId` is the journey about to be written: its own path is what git is
+ * asked about (one check-attr plus one config read), so a per-file or
+ * `j-*.json` rule that would text-merge it is caught.
+ */
+export function assertJourneyWrite(root: string, config: Config, deps: JourneyWriteDeps, journeyId: string): void {
   if (!isTeamModeConfig(config)) return;
   const gaps: string[] = [];
   const running = deps.running === undefined ? currentCliVersion() : deps.running;
@@ -74,7 +80,8 @@ export function assertJourneyWrite(root: string, config: Config, deps: JourneyWr
   if (!hasJourneyGitattributes(join(root, ".story"))) {
     gaps.push("the tracked .story/.gitattributes has no journey block (journeys/*.json merge=binary); run storybloq team setup");
   }
-  const reg = mergeDriverRegistration(root, ".story/journeys/probe.json", [MERGE_DRIVER_V6_NAME], deps.git ?? gitRead);
+  if (!JOURNEY_CANONICAL_ID_REGEX.test(journeyId)) refuse(`not a journey id: ${JSON.stringify(journeyId)}`);
+  const reg = mergeDriverRegistration(root, `.story/journeys/${journeyId}.json`, [MERGE_DRIVER_V6_NAME], deps.git ?? gitRead);
   if (!reg.ok) gaps.push(reg.message);
   if (gaps.length > 0) refuse(`journey writes are not ready on this team board: ${gaps.join("; ")}`);
 }
@@ -173,7 +180,11 @@ export interface JourneyWriteGate {
  * writes under .story/journeys.
  */
 export async function writeJourneyChecked(gate: JourneyWriteGate, next: Record<string, unknown>, prev: Journey | null): Promise<Journey> {
-  assertJourneyWrite(gate.root, gate.config, gate.deps);
+  // Identity first: an existing journey is rewritten only at its own id (the scan already
+  // guarantees its file name equals that id), never moved onto another journey's file.
+  if (prev !== null && next.id !== prev.id) refuse(`a journey's id cannot change (${prev.id} -> ${JSON.stringify(next.id)}); nothing written`);
+  if (typeof next.id !== "string") refuse("the journey has no id; nothing written");
+  assertJourneyWrite(gate.root, gate.config, gate.deps, next.id as string);
   const children = next.children;
   if (!Array.isArray(children) || !children.every((c) => typeof c === "string")) refuse("the journey has no children list of ticket ids; nothing written");
   if ((children as string[]).length > JOURNEY_CHILDREN_MAX) refuse(`a journey holds at most ${JOURNEY_CHILDREN_MAX} children`);

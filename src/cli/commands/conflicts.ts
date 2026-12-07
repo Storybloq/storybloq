@@ -669,8 +669,15 @@ export async function handleResolve(
       label = target.entity.id;
     } else if (target.kind === "journey") {
       // T-572 B: field resolution for a journey's scalar keys (the merge never conflicts on children).
+      // A journey's id is its identity and its file name: never a field to resolve.
+      if (options.field !== undefined && String(options.field).replace(/^\//, "") === "id") {
+        throw new Error(`a journey's id cannot be resolved (${target.entity.id}); it is its identity and file name. Nothing written.`);
+      }
       const mutable = { ...target.entity } as Record<string, unknown>;
       result = resolveConflicts(mutable as never, resolveOptions);
+      if (mutable.id !== target.entity.id) {
+        throw new Error(`resolving ${target.entity.id} would change its id to ${JSON.stringify(mutable.id)}; a journey's id cannot change. Nothing written.`);
+      }
       const { writeResolvedJourney } = await import("../../core/journey-write.js");
       await writeResolvedJourney(root, state.config, target.entity as never, mutable, options.journeyDeps ?? {});
       label = target.entity.id;

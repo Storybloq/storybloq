@@ -23,6 +23,10 @@ import { handleConflictsList, handleResolve } from "../../src/cli/commands/confl
 import { runBoardWrite } from "../../src/cli/run.js";
 
 type Raw = Record<string, unknown>;
+/** Every file-write primitive the structural row recognises. */
+const WRITE_PRIMITIVE_SRC = String.raw`\b(atomicWrite|atomicCreate|writeFileSync|writeFile|appendFileSync|appendFile|renameSync|rename|copyFileSync|copyFile|createWriteStream)\(`;
+const WRITE_PRIMITIVE = new RegExp(WRITE_PRIMITIVE_SRC);
+const WRITE_PRIMITIVE_G = new RegExp(WRITE_PRIMITIVE_SRC, "g");
 const RUN = { running: "1.20.0" } as const;
 const H = (n: number) => `t-${String(n).padStart(16, "0")}`;
 const ticket = (id: string, extra: Raw = {}): Raw => ({
@@ -177,12 +181,12 @@ describe("the journey write guard on a team board", () => {
     await teamSetup(root);
     const info = join(top, fixtureGit(top, ["rev-parse", "--git-path", "info/attributes"]));
     writeFileSync(info, readFileSync(info, "utf-8").split("\n").filter((l) => !l.includes(MERGE_DRIVER_V6_NAME)).join("\n"));
-    await expect(createJourney(root, { title: "Iota", scope: "release" }, RUN)).rejects.toThrow(/git merges \.story\/journeys\/probe\.json with binary/);
+    await expect(createJourney(root, { title: "Iota", scope: "release" }, RUN)).rejects.toThrow(/git merges \.story\/journeys\/j-[0-9a-z]{16}\.json with binary/);
     expect(loadJourneys(root).journeys).toEqual([]);
   });
 
   it("the guard reads nothing off team mode", () => {
-    expect(() => assertJourneyWrite("/nonexistent", { version: 2, project: "p", type: "x", language: "ts", features: {} } as never, { running: "0.0.1" })).not.toThrow();
+    expect(() => assertJourneyWrite("/nonexistent", { version: 2, project: "p", type: "x", language: "ts", features: {} } as never, { running: "0.0.1" }, "j-0000000000000001")).not.toThrow();
   });
 });
 
@@ -342,6 +346,42 @@ describe("T-572 B review: one gate for every journey writer", () => {
     expect(readFileSync(journeyFile(root, j.id), "utf-8")).toBe(before);
   });
 
+  it("G1: a resolve that would change the id (onto another journey) is refused; --field id is refused; both files byte-identical", async () => {
+    const root = await plain();
+    const a = await createJourney(root, { title: "Alef", scope: "release" });
+    const b = await createJourney(root, { title: "Bet", scope: "release" });
+    holdConflict(root, a.id, [{ fieldPath: "/id", field: "id", kind: "field", base: a.id, ours: a.id, theirs: b.id }]);
+    const fa = readFileSync(journeyFile(root, a.id), "utf-8");
+    const fb = readFileSync(journeyFile(root, b.id), "utf-8");
+    await expect(handleResolve(a.id, root, { use: "theirs", format: "json" } as never)).rejects.toThrow(/would change its id/);
+    await expect(handleResolve(a.id, root, { field: "id", use: "theirs", format: "json" } as never)).rejects.toThrow(/id cannot be resolved/);
+    expect(readFileSync(journeyFile(root, a.id), "utf-8")).toBe(fa);
+    expect(readFileSync(journeyFile(root, b.id), "utf-8")).toBe(fb);
+  });
+
+  it("G1: the shared writer refuses an id change itself, before any path is computed", async () => {
+    const root = await plain();
+    const a = await createJourney(root, { title: "Gimel", scope: "release" });
+    const b = await createJourney(root, { title: "Dalet", scope: "release" });
+    const { writeJourneyChecked, journeyWriteScan } = await import("../../src/core/journey-write.js");
+    const { state } = await loadProject(root);
+    const fb = readFileSync(journeyFile(root, b.id), "utf-8");
+    await expect(writeJourneyChecked({ root, config: state.config, deps: {}, scan: journeyWriteScan(root) }, { ...a, id: b.id, title: "Gimel" }, a)).rejects.toThrow(/id cannot change/);
+    expect(readFileSync(journeyFile(root, b.id), "utf-8")).toBe(fb);
+  });
+
+  it("G2: the guard asks git about the real journey path: an override that text-merges one journey refuses its write, bytes unchanged", async () => {
+    const { root, top } = await team();
+    const j = await createJourney(root, { title: "He", scope: "release" }, RUN);
+    const info = join(top, fixtureGit(top, ["rev-parse", "--git-path", "info/attributes"]));
+    writeFileSync(info, readFileSync(info, "utf-8") + `.story/journeys/${j.id}.json merge=text\n`);
+    const before = readFileSync(journeyFile(root, j.id), "utf-8");
+    await expect(updateJourney(root, j.id, { scope: "after" }, RUN)).rejects.toThrow(new RegExp(`git merges \\.story/journeys/${j.id}\\.json with text`));
+    expect(readFileSync(journeyFile(root, j.id), "utf-8")).toBe(before);
+    // Another journey (and so a probe path) is unaffected.
+    await expect(createJourney(root, { title: "Vav", scope: "release" }, RUN)).resolves.toMatchObject({ title: "Vav" });
+  });
+
   it("F2: conflicts list under an unreadable journeys directory is not a clean result (md and json); show is indeterminate", async () => {
     const root = await plain();
     const { rmSync, symlinkSync, mkdirSync } = await import("node:fs");
@@ -427,11 +467,22 @@ describe("T-572 B review: one gate for every journey writer", () => {
       "core/team-setup.ts": "writes .gitattributes text naming journeys/*.json, never a journey file",
       "cli/commands/merge-driver.ts": "writes git's %A temp file for a journey merge (protocol 6), never a ledger path",
     };
-    const writers = files.filter((f) => /["'`/]journeys["'`/]/.test(readFileSync(f, "utf-8")) && /\b(atomicWrite|atomicCreate|writeFileSync|writeFile|appendFile|appendFileSync|renameSync|rename)\(/.test(readFileSync(f, "utf-8")));
+    const writers = files.filter((f) => /["'`/]journeys["'`/]/.test(readFileSync(f, "utf-8")) && WRITE_PRIMITIVE.test(readFileSync(f, "utf-8")));
     expect(writers.map((f) => f.slice(src.length + 1)).sort()).toEqual(Object.keys(ALLOWED).sort());
-    // Inside the journey writer, the board write primitives appear only in writeJourneyChecked.
-    const w = readFileSync(join(src, "core", "journey-write.ts"), "utf-8");
-    const body = w.slice(w.indexOf("export async function writeJourneyChecked"), w.indexOf("export interface JourneyCreateInput"));
-    expect((w.match(/\batomic(Write|Create)\(/g) ?? []).length).toBe((body.match(/\batomic(Write|Create)\(/g) ?? []).length);
+    // Inside the journey writer, EVERY write primitive the outer scan recognises appears only in writeJourneyChecked.
+    const outOfGate = (source: string): string[] => {
+      const start = source.indexOf("export async function writeJourneyChecked");
+      const end = source.indexOf("\nexport ", start + 1);
+      if (start < 0 || end < 0) return ["writeJourneyChecked not found"];
+      const outside = source.slice(0, start) + source.slice(end);
+      return [...outside.matchAll(WRITE_PRIMITIVE_G)].map((m) => m[0]);
+    };
+    expect(outOfGate(readFileSync(join(src, "core", "journey-write.ts"), "utf-8"))).toEqual([]);
+    // Negative fixture: a helper writing outside the gate is caught, for each primitive.
+    const gate = "export async function writeJourneyChecked() {\n  await atomicWrite(t, c);\n}\nexport const after = 1;\n";
+    for (const call of ["writeFileSync(p, c)", "atomicCreate(p, c)", "appendFile(p, c)", "renameSync(a, b)", "writeFile(p, c)"]) {
+      expect(outOfGate(`function sneak() { ${call}; }\n${gate}`), call).not.toEqual([]);
+    }
+    expect(outOfGate(gate)).toEqual([]);
   });
 });

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { buildEnv, createScenario, disposeScenario, fileHashes, isRedirecting, runInScenario, verifyDecoys, type Scenario } from "../../scripts/release-gate/isolate.js";
 import { readRunnerErrors, renderRunnerError } from "../../scripts/release-gate/runner-errors-reporter.js";
 import {
-  journeySnapshot, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, NPM_OFFLINE, LOCAL_TSC, normaliseDiagnostics, rowIdentity, rowSkillMirror, rowValidate, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
+  didNotExit, exitProblem, liveDeps, journeySnapshot, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, NPM_OFFLINE, LOCAL_TSC, normaliseDiagnostics, rowIdentity, rowSkillMirror, rowValidate, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
   type Deps, type ExecResult, type VersionInputs, type VitestRun,
 } from "../../scripts/release-gate/rows.js";
 import type { ExceptionContext } from "../../scripts/release-gate/exceptions.js";
@@ -392,6 +392,11 @@ describe("R12 version checks", () => {
     expect(journeySnapshot(d)).toBe(before);
   });
 
+  it("H1 V1: the right version, exit 0, but ETIMEDOUT is INCOMPLETE", () => {
+    const r = rowVersions(deps({ files: manifests("1.20.0"), execMap: (cmd, args) => (args.includes("--version") ? { status: 0, stdout: "1.20.0\n", stderr: "", error: "ETIMEDOUT: x" } : exec("1.20.0")(cmd, args)) }), { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence(), skillMarker: marker() });
+    expect(r.status).toBe("INCOMPLETE");
+  });
+
   it("F2 V1: the right version printed and then a failure is FAIL; then a timeout is INCOMPLETE", () => {
     const run = (status: number | null) => rowVersions(deps({ files: manifests("1.20.0"), execMap: (cmd, args) => (args.includes("--version") ? { status, stdout: "1.20.0\n", stderr: "" } : exec("1.20.0")(cmd, args)) }), { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence(), skillMarker: marker() });
     expect(run(1).status).toBe("FAIL");
@@ -426,6 +431,46 @@ describe("R12 version checks", () => {
     expect(r).toMatchObject({ ok: false, incomplete: true });
     expect(r.detail.at(-1)).toBe("create at 1.20.1 did not exit (timeout, signal or spawn failure)");
   });
+
+  it("H1 V4: the last fence step times out but traps SIGTERM and exits 143 (ETIMEDOUT with a numeric status): INCOMPLETE, never a refusal", () => {
+    const s = scenario();
+    const cli = join(s.root, "fence-cli-term.js");
+    writeFileSync(cli, [
+      'const fs=require("fs"),p=require("path"),a=process.argv.slice(2),c=p.join(process.cwd(),".story","config.json");',
+      'if(a[0]==="init"){fs.mkdirSync(p.dirname(c),{recursive:true});fs.writeFileSync(c,"{}");process.exit(0)}',
+      'if(a[0]==="team"&&a[1]==="init")process.exit(0);',
+      'if(a[0]==="journey"){if(JSON.parse(fs.readFileSync(c,"utf-8")).journeyMinCliVersion==="1.20.0")process.exit(0);console.error("below 1.20.1");process.exit(1)}',
+      'process.on("SIGTERM",()=>process.exit(143));setInterval(()=>{},1000);',
+    ].join("\n"));
+    const r = liveJourneyFence(s, cli, "1.20.0", 1_500)();
+    expect(r).toMatchObject({ ok: false, incomplete: true });
+    expect(r.detail.at(-1)).toMatch(/^team config set journeyMinCliVersion 9\.9\.9 did not exit/);
+  }, 60_000);
+
+  it("H1 ordinary row: liveDeps keeps both ETIMEDOUT and status 143; exitProblem, R4 and V1 read it as INCOMPLETE", () => {
+    const dir = mkdtempSync(join(tmpdir(), "release-gate-term-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "term.js"), 'process.on("SIGTERM",()=>process.exit(143));setInterval(()=>{},1000);\n');
+    const live = liveDeps(dir, { PATH: process.env.PATH ?? "" }).exec(process.execPath, ["term.js"], { timeoutMs: 1_000 });
+    expect(live.status).toBe(143);
+    expect(live.error).toMatch(/^ETIMEDOUT/);
+    expect(didNotExit(live)).toBe(true);
+    expect(exitProblem("x", live)?.status).toBe("INCOMPLETE");
+    expect(rowBuild(deps({ exec: () => live })).status).toBe("INCOMPLETE");
+    const timedOutButZero = { status: 0, stdout: "1.20.0\n", stderr: "", error: "ETIMEDOUT: spawnSync node ETIMEDOUT" };
+    expect(exitProblem("x", timedOutButZero)?.status).toBe("INCOMPLETE");
+    expect(rowValidate(deps({ exec: () => ({ ...timedOutButZero, stdout: JSON.stringify({ data: { errorCount: 0 } }) }) }), "/x").status).toBe("INCOMPLETE");
+    expect(rowSkillMirror(deps({ exec: () => timedOutButZero })).status).toBe("INCOMPLETE");
+    expect(rowQuiet(deps({ exec: () => ({ status: 1, stdout: "", stderr: "", error: "ETIMEDOUT: x" }) })).status).toBe("INCOMPLETE");
+    expect(rowTypecheck(deps({ files: { "scripts/release-gate/tsc-baseline.json": JSON.stringify({ diagnostics: [] }) }, exec: (cmd) => (cmd === "bash" ? ok() : { status: 0, stdout: "", stderr: "", error: "ETIMEDOUT: tsc" }) })).status).toBe("INCOMPLETE");
+  }, 60_000);
+
+  it("H1 V5: a setup that times out, traps SIGTERM and exits 143 is INCOMPLETE", () => {
+    const s = scenario();
+    const term = join(s.root, "term-setup.js");
+    writeFileSync(term, 'process.on("SIGTERM",()=>process.exit(143));setInterval(()=>{},1000);\n');
+    expect(liveSkillMarker(s, term, "1.20.0", 1_000)().status).toBe("INCOMPLETE");
+  }, 60_000);
 
   it("F2 V5: a setup killed by a signal is INCOMPLETE", () => {
     const s = scenario();

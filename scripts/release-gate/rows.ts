@@ -17,6 +17,18 @@ export interface ExecResult {
   readonly status: number | null;
   readonly stdout: string;
   readonly stderr: string;
+  /** The spawn error, when there was one (ETIMEDOUT, ENOENT, a signal kill): present means "did not exit cleanly", whatever status says. */
+  readonly error?: string;
+}
+
+/**
+ * H1: the single "did this process finish on its own" test. spawnSync reports
+ * a timeout as `error` (ETIMEDOUT) and can STILL carry a numeric status: a
+ * child that handles SIGTERM and exits gives status 143 with error set. So a
+ * present error OR a null status means it did not exit, for every row.
+ */
+export function didNotExit(r: { readonly status: number | null; readonly error?: unknown }): boolean {
+  return r.status === null || (r.error !== undefined && r.error !== null);
 }
 
 export interface Deps {
@@ -33,7 +45,7 @@ export function liveDeps(pkgDir: string, env: Record<string, string>): Deps {
   return {
     exec: (cmd, args, opts = {}) => {
       const r = spawnSync(cmd, [...args], { cwd: pkgDir, env: { ...env, ...(opts.env ?? {}) }, encoding: "utf-8", timeout: opts.timeoutMs ?? 600_000, maxBuffer: 512 * 1024 * 1024 });
-      return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr: (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "") };
+      return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.error ? { error: `${(r.error as NodeJS.ErrnoException).code ?? r.error.name}: ${r.error.message}` } : {}) };
     },
     readText: (rel) => (existsSync(abs(rel)) ? readFileSync(abs(rel), "utf-8") : null),
     mtimeMs: (rel) => (existsSync(abs(rel)) ? statSync(abs(rel)).mtimeMs : null),
@@ -50,7 +62,7 @@ const row = (id: string, status: RowResult["status"], ...detail: string[]): RowR
  * is FAIL; only exit 0 lets the row read the output as a result.
  */
 export function exitProblem(what: string, r: ExecResult): { status: "FAIL" | "INCOMPLETE"; reason: string } | null {
-  if (r.status === null) return { status: "INCOMPLETE", reason: `${what} did not exit (timeout, signal or spawn failure)` };
+  if (didNotExit(r)) return { status: "INCOMPLETE", reason: `${what} did not exit (timeout, signal or spawn failure)${r.error ? `: ${r.error}` : ""}` };
   if (r.status !== 0) return { status: "FAIL", reason: `${what} exited ${r.status}` };
   return null;
 }
@@ -77,6 +89,7 @@ export function rowQuiet(deps: Deps, opts: { forceLoad?: boolean } = {}): RowRes
   // denied, timed out, malformed) is not a count, and the row cannot say the machine is quiet.
   const count = (pattern: string): number | string => {
     const r = deps.exec("pgrep", ["-f", pattern], { timeoutMs: 10_000 });
+    if (didNotExit(r)) return `pgrep -f ${pattern} did not exit${r.error ? `: ${r.error}` : ""}`;
     if (r.status === 1 && r.stdout.trim() === "") return 0;
     const lines = r.stdout.trim().split("\n").filter(Boolean);
     if (r.status === 0 && lines.length > 0 && lines.every((l) => /^\d+$/.test(l.trim()))) return lines.length;
@@ -137,7 +150,7 @@ export const LOCAL_TSX = "node_modules/tsx/dist/cli.mjs";
  * tsconfig) is a FAIL; anything else unexplained is INCOMPLETE.
  */
 export function compilerProblem(r: ExecResult): { status: "FAIL" | "INCOMPLETE"; reason: string } | null {
-  if (r.status === null) return { status: "INCOMPLETE", reason: "the compiler did not exit (timeout or signal)" };
+  if (didNotExit(r)) return { status: "INCOMPLETE", reason: `the compiler did not exit (timeout or signal)${r.error ? `: ${r.error}` : ""}` };
   if (r.stderr.trim() !== "") return { status: "INCOMPLETE", reason: `unexpected stderr: ${r.stderr.trim().split("\n")[0]}` };
   const lines = r.stdout.split("\n").filter((l) => l.trim() !== "");
   const compilerLevel = lines.filter((l) => /^error TS\d+:/.test(l));
@@ -218,7 +231,7 @@ export function rowReference(deps: Deps): RowResult {
 export function rowSkillMirror(deps: Deps): RowResult {
   if (deps.mtimeMs(LOCAL_TSX) === null) return row("R8", "INCOMPLETE", `missing prerequisite: ${LOCAL_TSX} (npm ci)`);
   const r = deps.exec(process.execPath, [LOCAL_TSX, "scripts/sync-plugin-skill.ts", "--check"]);
-  if (r.status === null) return row("R8", "INCOMPLETE", "sync-plugin-skill --check did not exit (timeout, signal or spawn failure)");
+  if (didNotExit(r)) return row("R8", "INCOMPLETE", `sync-plugin-skill --check did not exit (timeout, signal or spawn failure)${r.error ? `: ${r.error}` : ""}`);
   return r.status === 0 ? row("R8", "PASS", "sync-plugin-skill --check clean") : row("R8", "FAIL", `the plugin skill mirror differs, or the check failed (exit ${r.status}; not repaired)`, ...tail(r.stdout + r.stderr));
 }
 
@@ -234,7 +247,7 @@ export function rowValidate(deps: Deps, bin: string): RowResult {
   }
   if (errors === null) return row("R10", "INCOMPLETE", "validate output unreadable", ...tail(r.stdout + r.stderr));
   // E4: zero errors counts only from a run that exited 0.
-  if (r.status === null) return row("R10", "INCOMPLETE", "validate did not exit (timeout or signal)");
+  if (didNotExit(r)) return row("R10", "INCOMPLETE", `validate did not exit (timeout, signal or spawn failure)${r.error ? `: ${r.error}` : ""}`);
   if (r.status !== 0) return row("R10", "FAIL", `validate exited ${r.status}`, ...tail(r.stderr));
   return errors === 0 ? row("R10", "PASS", "validate: 0 errors") : row("R10", "FAIL", `validate: ${errors} error(s)`);
 }
@@ -482,16 +495,16 @@ const nextPatch = (v: string) => {
  * naming the fix and no journey file changes; `team config set
  * journeyMinCliVersion 9.9.9` is rejected by the running CLI.
  */
-export function liveJourneyFence(s: Scenario, bin: string, version: string): () => { ok: boolean; detail: string[]; incomplete?: boolean } {
+export function liveJourneyFence(s: Scenario, bin: string, version: string, stepTimeoutMs = 120_000): () => { ok: boolean; detail: string[]; incomplete?: boolean } {
   return () => {
     const detail: string[] = [];
     // F2: a step that did not exit proves nothing either way (neither success nor refusal).
-    const noExit = (what: string, r: { status: number | null }) => (r.status === null ? { ok: false, incomplete: true, detail: [...detail, `${what} did not exit (timeout, signal or spawn failure)`] } : null);
+    const noExit = (what: string, r: { status: number | null; error?: unknown }) => (didNotExit(r) ? { ok: false, incomplete: true, detail: [...detail, `${what} did not exit (timeout, signal or spawn failure)`] } : null);
     const board = mkdtempSync(join(s.root, "fence-board-"));
     const git = (...args: string[]) => spawnSync("git", args, { cwd: board, env: { ...s.env }, encoding: "utf-8" });
-    const cli = (...args: string[]) => runInScenario(s, bin, args, { cwd: board });
+    const cli = (...args: string[]) => runInScenario(s, bin, args, { cwd: board, timeoutMs: stepTimeoutMs });
     const gi = git("init", "-q");
-    if (gi.status === null || gi.error) return { ok: false, incomplete: true, detail: [`git init did not run: ${String(gi.error?.message ?? "no exit")}`] };
+    if (didNotExit(gi)) return { ok: false, incomplete: true, detail: [`git init did not run: ${String(gi.error?.message ?? "no exit")}`] };
     if (gi.status !== 0) return { ok: false, detail: [`git init exited ${gi.status}: ${tail((gi.stdout ?? "") + (gi.stderr ?? ""), 2).join(" | ")}`] };
     for (const step of [["init", "--name", "fence"], ["team", "init"]]) {
       const r = cli(...step);
@@ -552,14 +565,14 @@ export const NO_CLIENT_PATH = "/usr/bin:/bin";
  * exit 0, no ~/.claude.json). The marker must read the version; any
  * registration trace (~/.claude.json) is a FAIL.
  */
-export function liveSkillMarker(s: Scenario, bin: string, version: string): () => { status: "PASS" | "FAIL" | "INCOMPLETE"; detail: string[] } {
+export function liveSkillMarker(s: Scenario, bin: string, version: string, timeoutMs = 120_000): () => { status: "PASS" | "FAIL" | "INCOMPLETE"; detail: string[] } {
   return () => {
     for (const dir of NO_CLIENT_PATH.split(":")) for (const client of ["claude", "codex"]) {
       if (existsSync(join(dir, client))) return { status: "INCOMPLETE", detail: [`${join(dir, client)} exists, so setup could register a client; not run`] };
     }
     const board = mkdtempSync(join(s.root, "skill-board-"));
-    const r = spawnSync(process.execPath, [bin, "setup", "--client", "claude", "--skip-hooks"], { cwd: board, env: { ...s.env, PATH: NO_CLIENT_PATH }, encoding: "utf-8", timeout: 120_000 });
-    if (r.status === null || r.error) return { status: "INCOMPLETE", detail: [`setup did not exit (timeout, signal or spawn failure): ${String(r.error?.message ?? "")}`] };
+    const r = spawnSync(process.execPath, [bin, "setup", "--client", "claude", "--skip-hooks"], { cwd: board, env: { ...s.env, PATH: NO_CLIENT_PATH }, encoding: "utf-8", timeout: timeoutMs });
+    if (didNotExit(r)) return { status: "INCOMPLETE", detail: [`setup did not exit (timeout, signal or spawn failure): ${String(r.error?.message ?? "")}`] };
     if (r.status !== 0) return { status: "FAIL", detail: [`setup exited ${String(r.status)}: ${tail((r.stdout ?? "") + (r.stderr ?? ""), 2).join(" | ")}`] };
     if (existsSync(join(s.home, ".claude.json"))) return { status: "FAIL", detail: ["setup left a client registration (~/.claude.json) in the scenario"] };
     const markerPath = join(s.home, ".claude", "skills", "story", ".storybloq-version");

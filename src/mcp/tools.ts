@@ -991,7 +991,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
     description: "Session diff -- changes since last snapshot + suggested next actions.",
   }, () => runMcpReadTool(pinnedRoot, handleRecap));
 
-  // ISS-1434: read-only; reads every board without loading or recovering it.
+  // ISS-1434: read-only; reads every board without loading or recovering it, and writes nothing.
   server.registerTool("storybloq_watch", {
     description: "What changed in a window: records, landings, silent seats, owner-owed. Read-only; a partial board says so.",
     inputSchema: {
@@ -1001,7 +1001,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       format: z.enum(["json", "md"]).optional().describe("Output format (default md)"),
     },
   }, async (args) => {
-    try { touchMcpLiveness(pinnedRoot); } catch { /* best-effort */ }
+    // A pure read: no liveness stamp either (pen ruling, ISS-1434 Z1).
     const { runWatch, renderWatch } = await import("../cli/commands/watch.js");
     const out = renderWatch(await runWatch(pinnedRoot, { since: args.since, until: args.until, node: args.node }), args.format ?? "md");
     return { content: [{ type: "text" as const, text: out.text }], ...(out.isError ? { isError: true } : {}) };

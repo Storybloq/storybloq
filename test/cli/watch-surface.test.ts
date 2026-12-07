@@ -22,6 +22,9 @@ import { CHECKPOINT_SCHEMA_VERSION } from "../../src/core/errors.js";
 import { registerWatchCommand } from "../../src/cli/register.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { git } from "../helpers/git-fixture.js";
+import { createSession, sessionDir } from "../../src/autonomous/session.js";
+import { deriveWorkspaceId } from "../../src/autonomous/session-types.js";
+import { readLastMcpCall } from "../../src/autonomous/liveness.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -86,14 +89,14 @@ async function cli(cwd: string, args: string[]): Promise<{ code: number; stdout:
   }
 }
 
-async function mcp(pinned: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+async function mcp(pinned: string, args: Record<string, unknown>, tool = "storybloq_watch"): Promise<{ text: string; isError: boolean }> {
   const server = new McpServer({ name: "storybloq", version: "0.0.0" });
   registerAllTools(server, pinned);
   const client = new Client({ name: "watch-test", version: "0.0.0" });
   const [c, s] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(s), client.connect(c)]);
   try {
-    const r = await client.callTool({ name: "storybloq_watch", arguments: args }) as { content: { text: string }[]; isError?: boolean };
+    const r = await client.callTool({ name: tool, arguments: args }) as { content: { text: string }[]; isError?: boolean };
     return { text: r.content[0]!.text, isError: r.isError === true };
   } finally { await client.close(); }
 }
@@ -155,6 +158,21 @@ describe("watch surface (ISS-1434 D2)", () => {
     expect(await tree(root)).toEqual(before);
   });
 
+  it("Z1: with an active autonomous session, valid and invalid MCP watch calls write nothing, not even the liveness stamp", async () => {
+    const since = await silentFixture(root);
+    const session = createSession(root, "coding", deriveWorkspaceId(root));
+    const before = await tree(root);
+    expect((await mcp(root, { since, format: "json" })).isError).toBe(false);
+    expect((await mcp(root, { since })).isError).toBe(false);
+    expect((await mcp(root, { since: "yesterday" })).isError).toBe(true);
+    expect((await mcp(root, { since, node: "nope" })).isError).toBe(true);
+    expect(await tree(root)).toEqual(before);
+    expect(readLastMcpCall(sessionDir(root, session.sessionId))).toBeNull();
+    // Control: the fixture is live, so another read tool does stamp it.
+    await mcp(root, {}, "storybloq_recap");
+    expect(readLastMcpCall(sessionDir(root, session.sessionId))).not.toBeNull();
+  });
+
   it("errors: a bad window, an unknown node and --node all off an orchestrator are refused on both surfaces", async () => {
     for (const [args, code] of [[["--since", "yesterday"], "invalid_input"], [["--since", "1d", "--node", "nope"], "not_found"], [["--since", "1d", "--node", "all"], "invalid_input"]] as const) {
       const c = await cli(root, [...args, "--format", "json"]);
@@ -204,6 +222,9 @@ describe("watch surface (ISS-1434 D2)", () => {
     expect(d.ownerOwed.map((o: any) => o.ref)).toEqual([`this:${cp.id}`]);
     const md = (await cli(root, ["--since", since])).stdout;
     expect(md).toContain("[T-002]");
+    // The records themselves, and the board's counts (Z3).
+    expect(md).toMatch(/^  - \S+ ticket this:T-002 \(T-002\) created$/m);
+    expect(md).toMatch(/^- this \(whole\): tickets 4 \(active 4, delivered 0, withdrawn 0\); checkpoints pending 1, approved 0, retired 0$/m);
     expect(md).toMatch(/## Owner-owed: 1 pending/);
   });
 
@@ -234,16 +255,24 @@ describe("watch surface (ISS-1434 D2)", () => {
     expect([await tree(root), await tree(alpha)]).toEqual(before);
     // With a scan cache: its totals, its timestamp, the cache itself untouched.
     const at = "2026-12-06T01:02:03.000Z";
+    const summary = (t: number, o: number, c: number) => ({ reachable: true, countingContract: 2, ticketCount: t, openTickets: o, completeTickets: c, deliveredTickets: c, withdrawnTickets: 0, issueCount: 0, openIssues: 0 });
     await writeFile(join(root, ".story", "federation-cache.json"), JSON.stringify({ lastScanTimestamp: at, nodes: {
-      alpha: { reachable: true, countingContract: 2, ticketCount: 3, openTickets: 2, completeTickets: 1, deliveredTickets: 0, withdrawnTickets: 0, issueCount: 0, openIssues: 0 },
-      ghost: { reachable: false, unreachableReason: "path missing at scan" },
+      alpha: summary(3, 2, 1),
+      // Readable at the last scan, failing now (Z2): none of these may count.
+      // A legacy entry (old counting contract) that fails now is unavailable, not legacy.
+      broken: { reachable: true, ticketCount: 50, openTickets: 50, completeTickets: 0 },
+      ghost: summary(70, 70, 0),
+      gone: summary(900, 900, 0),
     } }, null, 2));
     const cached = await tree(root);
     const f = data((await cli(root, ["--since", since, "--node", "all", "--format", "json"])).stdout).federation;
     expect(f.asOf).toBe(at);
     expect(f.totals, JSON.stringify(f)).not.toBeNull();
     expect(f.totals, JSON.stringify(f.totals)).toMatchObject({ totalTickets: 3, totalOpenTickets: 2, totalCompleteTickets: 1 });
+    const fmd = (await cli(root, ["--since", since, "--node", "all"])).stdout;
+    expect(fmd).toMatch(/^- totals \(readable nodes on the current counting contract\): tickets 3 \(open 2, complete 1, delivered 1, withdrawn 0\); issues 0 \(open 0\)$/m);
     expect(f.nodesUnavailable.map((x: any) => x.node)).toEqual(["broken", "ghost"]);
+    expect(f.nodesLegacy).toEqual([]);
     expect(await tree(root)).toEqual(cached);
   });
 
@@ -270,7 +299,7 @@ describe("watch surface (ISS-1434 D2)", () => {
     const ms = performance.now() - t0;
     expect(r.code).toBe(0);
     expect(data(r.stdout).activity.rows.ticket).toBe(1000);
-    expect(data(r.stdout).counts[0].tickets.total ?? 1000).toBeGreaterThanOrEqual(1000);
+    expect(data(r.stdout).counts[0].tickets.leaf).toBe(1000);
     console.log(`WATCH_MS ${Math.round(ms)}`);
     // Asserted loosely (the acceptance says one second; a loaded CI box gets slack).
     expect(ms).toBeLessThan(5_000);

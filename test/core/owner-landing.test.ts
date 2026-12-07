@@ -13,6 +13,7 @@ import { clearAttributionCache } from "../../src/core/git-facts/attribution.js";
 import { graphCache } from "../../src/core/git-facts/cache.js";
 import { snapshotSeams } from "../../src/core/git-facts/snapshot.js";
 import { handleStateRender } from "../../src/cli/commands/state.js";
+import { gitBudget, runGitFacts, type GitBudget } from "../../src/core/git-facts/runner.js";
 import { LANDING_TEXT, landingBasis, openLandedOrReleased, pathLanding, pathLandingLine, readLanding } from "../../src/core/owner-landing.js";
 import { renderOwnerView } from "../../src/core/owner-view.js";
 import { makeTicket } from "./test-factories.js";
@@ -232,6 +233,65 @@ describe("ISS-1433 S1: failure isolation and budget (D3, D4)", () => {
     }
     const again = await readLanding(local.root, await state(local.root));
     expect(again.calls).toBe(b.calls);
+  });
+});
+
+describe("ISS-1433 S1 E1: the budget lives in the async context of the shared runner", () => {
+  const sh = (script: string) => runGitFacts({ cwd: tmpdir(), args: ["-c", script], command: "/bin/sh" });
+  const budget = (ms: number): GitBudget => ({ deadlineAt: Date.now() + ms, calls: 0, exceeded: false });
+
+  it("two overlapping contexts and an unbudgeted caller run concurrently with independent counts and outcomes", async () => {
+    const a = budget(10_000);
+    const spent = budget(0);
+    const runA = gitBudget.run(a, async () => {
+      const out: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const r = await sh("sleep 0.05; echo a");
+        out.push(r.kind === "ok" ? r.stdout.toString().trim() : r.reason);
+      }
+      return out;
+    });
+    const runSpent = gitBudget.run(spent, async () => {
+      const out: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        await new Promise((r) => setTimeout(r, 30));
+        const r = await sh("echo spent");
+        out.push(r.kind === "ok" ? "ok" : r.detail);
+      }
+      return out;
+    });
+    const runFree = (async () => {
+      const out: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        const r = await sh("echo free");
+        out.push(r.kind === "ok" ? r.stdout.toString().trim() : r.reason);
+      }
+      return out;
+    })();
+    const [outA, outSpent, outFree] = await Promise.all([runA, runSpent, runFree]);
+    expect(outA).toEqual(["a", "a", "a"]);
+    expect(a).toMatchObject({ calls: 3, exceeded: false });
+    expect(outSpent).toEqual(["time budget", "time budget"]);
+    expect(spent).toMatchObject({ calls: 0, exceeded: true });
+    // No budget leaks to the unbudgeted caller: every call ran and none was counted anywhere.
+    expect(outFree).toEqual(["free", "free", "free"]);
+    expect(gitBudget.getStore()).toBeUndefined();
+  });
+
+  it("a subprocess that outlives the remaining budget is cut to the time left, and no later command is spawned", async () => {
+    const b = budget(300);
+    const started = Date.now();
+    const [first, second] = await gitBudget.run(b, async () => {
+      const r1 = await sh("exec sleep 5");
+      const r2 = await sh("echo never");
+      return [r1, r2] as const;
+    });
+    const elapsed = Date.now() - started;
+    expect(first).toMatchObject({ kind: "failed", reason: "timeout" });
+    expect(elapsed).toBeLessThan(2_500);
+    expect(second).toEqual({ kind: "failed", reason: "timeout", detail: "time budget" });
+    expect(b).toMatchObject({ calls: 1, exceeded: true });
   });
 });
 

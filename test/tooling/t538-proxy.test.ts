@@ -2,7 +2,7 @@
 // The same behaviours through a real container are in t538-container.docker.test.ts.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -696,7 +696,8 @@ describe("staging the build context", { timeout: 90_000 }, () => {
     mkdirSync(e, { recursive: true });
     cpSync(stageFile, join(e, "stage-context.mjs"));
     for (const n of NAMES) writeFileSync(join(e, n), n);
-    writeFileSync(join(root, "scripts", "build-eval.mjs"), 'import fs from "node:fs"; fs.mkdirSync(".eval-dist", { recursive: true }); fs.writeFileSync(".eval-dist/x", "built");');
+    // The real layout (suite reliability): .eval-dist is a link to a generation beside it.
+    writeFileSync(join(root, "scripts", "build-eval.mjs"), 'import fs from "node:fs"; fs.mkdirSync(".eval-gen-x", { recursive: true }); fs.writeFileSync(".eval-gen-x/x", "built"); if (!fs.existsSync(".eval-dist")) fs.symlinkSync(".eval-gen-x", ".eval-dist", "dir");');
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "fake-pkg", version: "1.0.0", files: ["scripts"] }));
     writeFileSync(join(root, "package-lock.json"), "{}");
     return root;
@@ -705,6 +706,8 @@ describe("staging the build context", { timeout: 90_000 }, () => {
   const expectStaged = (ctx: string): void => {
     expect(readdirSync(ctx).sort()).toEqual([...NAMES, "pkg"].sort());
     expect(readFileSync(join(ctx, "pkg", "package-lock.json"), "utf8")).toBe("{}");
+    // Copied as a directory: a copied link would point at a generation the context does not hold.
+    expect(lstatSync(join(ctx, "pkg", ".eval-dist")).isDirectory()).toBe(true);
     expect(readFileSync(join(ctx, "pkg", ".eval-dist", "x"), "utf8")).toBe("built");
     expect(JSON.parse(readFileSync(join(ctx, "pkg", "package.json"), "utf8")).name).toBe("fake-pkg");
   };

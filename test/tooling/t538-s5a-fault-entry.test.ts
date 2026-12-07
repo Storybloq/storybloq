@@ -28,13 +28,15 @@ import { handleSetupApply } from "../../src/cli/commands/setup-apply.js";
 import { collector, ledgerSnapshot } from "../../scripts/eval-fault-mcp.js";
 import { processOutcome, sandboxSettings } from "../../scripts/onboarding-eval-host.js";
 import { TOOL_SETS_FILE } from "../../scripts/onboarding-eval-run.js";
+// Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
+import { evalEntryPath } from "../../scripts/build-eval.mjs";
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 300_000 });
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST = join(PKG, "dist");
-const EVAL_CLI = join(PKG, ".eval-dist", "eval-cli.js");
-const EVAL_MCP = join(PKG, ".eval-dist", "eval-mcp.js");
+const EVAL_CLI = evalEntryPath(PKG, "eval-cli.js");
+const EVAL_MCP = evalEntryPath(PKG, "eval-mcp.js");
 const SID = "SS-0123abcd";
 const VARS = ["STORYBLOQ_EVAL_FAULT", "STORYBLOQ_EVAL_EVENTS", "eval-fault"];
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");

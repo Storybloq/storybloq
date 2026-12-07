@@ -8,10 +8,19 @@ export declare const EVAL_INPUTS: readonly string[];
 export declare function evalInputDigest(root: string): string;
 export declare function builtDigest(root: string): string | null;
 export declare const EVAL_GEN: string;
-export declare const EVAL_PRUNE_AGE_MS: number;
-export declare function pruneGenerations(root: string, current: string, now?: number, ageMs?: number): string[];
-/** No lock: immutable generations under EVAL_GEN, EVAL_DIST an atomically swapped symlink. `build` and `now` are test seams. */
+export declare const EVAL_PRUNE_HINT_AT: number;
+export declare function pruneHint(n: number): string;
+export declare function listGenerations(root: string): string[];
+/** Explicit only: removes every generation except the link's current target; nothing without a valid link. */
+export declare function pruneGenerations(root: string): string[];
+/** A bundle entry's real path, resolved through .eval-dist once (the link path if it does not resolve). */
+export declare function evalEntryPath(root: string, file: string): string;
+/** No lock: immutable generations beside .eval-dist, an atomically swapped symlink. `build` and `fsOps` are test seams. */
 export declare function buildEval(
   root: string,
-  options?: { force?: boolean; build?: (root: string, outDir: string) => Promise<void>; now?: () => number },
-): Promise<{ digest: string; built: boolean }>;
+  options?: {
+    force?: boolean;
+    build?: (root: string, outDir: string) => Promise<void>;
+    fsOps?: { symlink?: (target: string, path: string, type: "dir") => void; rename?: (from: string, to: string) => void };
+  },
+): Promise<{ digest: string; built: boolean; generations: number }>;

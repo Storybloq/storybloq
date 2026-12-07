@@ -11,9 +11,11 @@ import { spawnSync } from "node:child_process";
 import { folderHashes, pinWrites, provisionClientHome } from "../../scripts/onboarding-eval-client-home.js";
 import { configProblems, credentialLinkEntry, treeEntries, type Manifest } from "../../scripts/onboarding-eval-config.js";
 import { envFor, type EnvInputs } from "../../scripts/onboarding-eval-host.js";
+// Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
+import { evalEntryPath } from "../../scripts/build-eval.mjs";
 
 const PKG = join(__dirname, "..", "..");
-const CLI = join(PKG, ".eval-dist", "eval-cli.js");
+const CLI = evalEntryPath(PKG, "eval-cli.js");
 const VERSION = (JSON.parse(readFileSync(join(PKG, "package.json"), "utf-8")) as { version: string }).version;
 const SKILL = join(PKG, "src", "skill");
 const MARKER_WRITER = { command: join(PKG, "node_modules", ".bin", "tsx"), args: [join(PKG, "scripts", "onboarding-eval-skill-marker.ts")] };

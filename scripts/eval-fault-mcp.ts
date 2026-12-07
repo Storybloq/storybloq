@@ -35,7 +35,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setAfterWriteFault, type FaultInfo } from "../src/core/setup-apply.js";
 import { parseSelector, pointMatches } from "./onboarding-eval-schedule.js";
@@ -320,12 +320,21 @@ async function start(): Promise<void> {
   else await import("../src/cli/index.js");
 }
 
-// Started only as the entry itself (the bundle), never when a test imports the module. Both sides are resolved
-// through symlinks: .eval-dist is a link to the current generation (suite reliability), and node resolves the
-// main module's real path, so an unresolved argv would silently skip the start.
+// Started only as the entry itself (the bundle), never when a test imports the module. A launcher started through
+// .eval-dist (a link to a generation beside it) may see the link move to another generation after node loaded this
+// file, so a second resolution of argv[1] can name a different file: accept by name and place instead (the same
+// file name, one directory below the same package root, while this file sits in a generation directory).
 function isEntry(argv1: string | undefined): boolean {
-  if (argv1 === undefined || !existsSync(argv1)) return false;
-  return realpathSync(resolve(argv1)) === realpathSync(fileURLToPath(import.meta.url));
+  if (argv1 === undefined) return false;
+  const self = fileURLToPath(import.meta.url);
+  const started = resolve(argv1);
+  if (started === self) return true;
+  try {
+    if (basename(dirname(self)).startsWith(".eval-gen-") && basename(started) === basename(self) && realpathSync(dirname(dirname(started))) === realpathSync(dirname(dirname(self)))) return true;
+    return realpathSync(started) === realpathSync(self);
+  } catch {
+    return false;
+  }
 }
 if (isEntry(process.argv[1])) {
   start().catch((err: unknown) => {

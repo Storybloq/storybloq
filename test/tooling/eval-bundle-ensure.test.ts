@@ -8,20 +8,41 @@
  *
  * The concurrency rows use temp roots, separate processes and a fake builder,
  * never the package's own .eval-dist, which other files read while this one runs.
+ * Every child process is stopped and awaited before its directory is removed.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { buildEval, EVAL_DIST, EVAL_GEN, EVAL_METAFILE, pruneGenerations } from "../../scripts/build-eval.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildEval, EVAL_DIST, EVAL_GEN, EVAL_METAFILE, EVAL_PRUNE_HINT_AT, evalEntryPath, listGenerations, pruneGenerations, pruneHint } from "../../scripts/build-eval.mjs";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const BUILD_EVAL = join(PKG, "scripts", "build-eval.mjs");
 const FILES = ["eval-mcp.js", "eval-cli.js", "eval-helper.js", EVAL_METAFILE];
+
+type Done = { status: number | null; signal: NodeJS.Signals | null; out: string; err: string };
+type Child = { proc: ChildProcess; done: Promise<Done> };
 const roots: string[] = [];
-afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
+const children: Child[] = [];
+const cleanups: (() => void)[] = [];
+
+/** Asks a child to stop (by its stop file), waits up to 3 s, then kills it; always awaits its exit. */
+async function stop(c: Child, stopFile?: string): Promise<Done> {
+  if (c.proc.exitCode === null && c.proc.signalCode === null) {
+    if (stopFile !== undefined) { try { writeFileSync(stopFile, ""); } catch { /* its directory is gone */ } }
+    const timer = setTimeout(() => c.proc.kill("SIGKILL"), 3_000);
+    try { return await c.done; } finally { clearTimeout(timer); }
+  }
+  return c.done;
+}
+afterEach(async () => {
+  for (const c of children.splice(0)) await stop(c);
+  for (const f of cleanups.splice(0)) f();
+  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+});
+
 /** A temp root with one input under src/, so its digest changes when that file does. */
 const root = (): string => {
   const r = mkdtempSync(join(tmpdir(), "eval-ensure-"));
@@ -31,7 +52,7 @@ const root = (): string => {
   return r;
 };
 /** Generation names (without the prefix), temp builds excluded. */
-const gens = (r: string) => readdirSync(r).filter((n) => n.startsWith(EVAL_GEN) && !n.startsWith(`${EVAL_GEN}tmp-`)).map((n) => n.slice(EVAL_GEN.length)).sort();
+const gens = (r: string) => listGenerations(r).filter((n) => !n.startsWith("tmp-"));
 const stray = (r: string) => readdirSync(r).filter((n) => n.startsWith(`${EVAL_DIST}.`) || n.startsWith(`${EVAL_GEN}tmp-`));
 
 /**
@@ -52,20 +73,32 @@ const build = async (_root, out) => {
 };
 await buildEval(process.argv[2], { build });
 `;
-function child(code: string, args: string[]): Promise<{ status: number | null; out: string; err: string }> {
-  return new Promise((done) => {
-    const c = spawn(process.execPath, ["--input-type=module", "-e", code, BUILD_EVAL, ...args], { stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    c.stdout.on("data", (d) => { out += String(d); });
-    c.stderr.on("data", (d) => { err += String(d); });
-    c.on("close", (status) => done({ status, out, err }));
-  });
+/** Starts a node child running `code` (an ES module) with build-eval.mjs as argv[1]; tracked for cleanup. */
+function start(code: string, args: string[], nodeArgs: string[] = [], env?: NodeJS.ProcessEnv): Child {
+  const proc = spawn(process.execPath, [...nodeArgs, "--input-type=module", "-e", code, BUILD_EVAL, ...args], { stdio: ["ignore", "pipe", "pipe"], env: env ?? process.env });
+  let out = "";
+  let err = "";
+  proc.stdout!.on("data", (d) => { out += String(d); });
+  proc.stderr!.on("data", (d) => { err += String(d); });
+  const done = new Promise<Done>((ok) => proc.on("close", (status, signal) => ok({ status, signal, out, err })));
+  const c = { proc, done };
+  children.push(c);
+  return c;
+}
+const child = (code: string, args: string[]) => start(code, args).done;
+/** Waits for `file` to exist, at most `ms`. */
+async function ready(file: string, ms = 10_000): Promise<void> {
+  const until = Date.now() + ms;
+  while (!existsSync(file)) {
+    if (Date.now() > until) throw new Error(`child not ready after ${ms} ms: ${file}`);
+    await new Promise((res) => setTimeout(res, 5));
+  }
 }
 const slow = (content: string) => async (_root: string, out: string): Promise<void> => {
   mkdirSync(out, { recursive: true });
   for (const f of FILES) writeFileSync(join(out, f), content);
 };
+const fail = (code: string) => Object.assign(new Error(`injected ${code}`), { code });
 
 describe("immutable generations behind an atomically swapped link (no lock)", () => {
   it("two separate processes building at once from clean both exit 0; one generation; the link resolves to it, whole", async () => {
@@ -84,31 +117,35 @@ describe("immutable generations behind an atomically swapped link (no lock)", ()
     const r = root();
     expect((await child(BUILDER, [r])).status).toBe(0);
     const READER = `
-      import { readFileSync, realpathSync } from "node:fs";
+      import { readFileSync, realpathSync, writeFileSync, existsSync } from "node:fs";
       import { execFileSync } from "node:child_process";
       import { join } from "node:path";
       const dist = join(process.argv[2], ${JSON.stringify(EVAL_DIST)});
-      const bad = []; let reads = 0; let launches = 0;
-      const until = Date.now() + Number(process.argv[3]);
-      while (Date.now() < until) {
+      const stopFile = join(process.argv[2], "stop");
+      writeFileSync(join(process.argv[2], "reading"), "");
+      const bad = []; let launches = 0;
+      while (!existsSync(stopFile)) {
         try {
           const gen = realpathSync(dist);
           const marks = new Set(${JSON.stringify(FILES.filter((f) => f !== "eval-mcp.js"))}.map((f) => readFileSync(join(gen, f), "utf-8")));
-          const launched = execFileSync(process.execPath, [join(gen, "eval-mcp.js")], { encoding: "utf-8" });
-          marks.add(launched);
+          marks.add(execFileSync(process.execPath, [join(gen, "eval-mcp.js")], { encoding: "utf-8" }));
           if (marks.size !== 1) bad.push("mixed " + [...marks].join("|"));
-          reads++; launches++;
+          launches++;
         } catch (e) { bad.push("missing " + (e.code ?? e.message)); }
       }
-      process.stdout.write(JSON.stringify({ bad, reads, launches }));
+      process.stdout.write(JSON.stringify({ bad, launches }));
     `;
-    const reader = child(READER, [r, "2500"]);
-    for (let i = 1; i <= 5; i++) {
-      writeFileSync(join(r, "src", "x.ts"), `v${i}`);
-      expect((await child(BUILDER, [r])).status).toBe(0);
+    const reader = start(READER, [r]);
+    let seen: { bad: string[]; launches: number };
+    try {
+      await ready(join(r, "reading"));
+      for (let i = 1; i <= 5; i++) {
+        writeFileSync(join(r, "src", "x.ts"), `v${i}`);
+        expect((await child(BUILDER, [r])).status).toBe(0);
+      }
+    } finally {
+      seen = JSON.parse((await stop(reader, join(r, "stop"))).out || '{"bad":["no report"],"launches":0}') as typeof seen;
     }
-    const res = await reader;
-    const seen = JSON.parse(res.out) as { bad: string[]; reads: number; launches: number };
     expect(seen.bad.slice(0, 3)).toEqual([]);
     expect(seen.bad).toHaveLength(0);
     expect(seen.launches).toBeGreaterThan(5);
@@ -122,20 +159,23 @@ describe("immutable generations behind an atomically swapped link (no lock)", ()
       import { lstatSync, writeFileSync, existsSync } from "node:fs";
       import { join } from "node:path";
       const dist = join(process.argv[2], ${JSON.stringify(EVAL_DIST)});
-      const stop = join(process.argv[2], "stop");
+      const stopFile = join(process.argv[2], "stop");
       writeFileSync(join(process.argv[2], "spinning"), "");
       let checks = 0; let missing = 0;
-      while (!existsSync(stop)) { for (let i = 0; i < 200; i++) { checks++; try { lstatSync(dist); } catch { missing++; } } }
+      while (!existsSync(stopFile)) { for (let i = 0; i < 200; i++) { checks++; try { lstatSync(dist); } catch { missing++; } } }
       process.stdout.write(JSON.stringify({ checks, missing }));
     `;
-    const spinner = child(SPIN, [r]);
-    while (!existsSync(join(r, "spinning"))) await new Promise((res) => setTimeout(res, 5));
-    for (let i = 1; i <= 300; i++) {
-      writeFileSync(join(r, "src", "x.ts"), `s${i}`);
-      await buildEval(r, { build: slow(`s${i}`), now: () => 0 });
+    const spinner = start(SPIN, [r]);
+    let seen: { checks: number; missing: number };
+    try {
+      await ready(join(r, "spinning"));
+      for (let i = 1; i <= 300; i++) {
+        writeFileSync(join(r, "src", "x.ts"), `s${i}`);
+        await buildEval(r, { build: slow(`s${i}`) });
+      }
+    } finally {
+      seen = JSON.parse((await stop(spinner, join(r, "stop"))).out || '{"checks":0,"missing":-1}') as typeof seen;
     }
-    writeFileSync(join(r, "stop"), "");
-    const seen = JSON.parse((await spinner).out) as { checks: number; missing: number };
     expect(seen.checks).toBeGreaterThan(1000);
     expect(seen.missing).toBe(0);
   }, 30_000);
@@ -176,6 +216,38 @@ describe("immutable generations behind an atomically swapped link (no lock)", ()
     expect(stray(r)).toEqual([]);
   });
 
+  it("nothing is pruned on the build path: every generation stays, and the count is reported", async () => {
+    const r = root();
+    for (let i = 0; i < 4; i++) {
+      writeFileSync(join(r, "src", "x.ts"), `p${i}`);
+      expect((await buildEval(r, { build: slow(`p${i}`) })).generations).toBe(i + 1);
+    }
+    expect(gens(r)).toHaveLength(4);
+    expect(pruneHint(EVAL_PRUNE_HINT_AT + 1)).toContain("node scripts/build-eval.mjs --prune");
+    expect(pruneHint(EVAL_PRUNE_HINT_AT + 1)).toContain("when no test run is active");
+  });
+
+  it("--prune keeps the link's current target and removes the rest; with no valid link it removes nothing", async () => {
+    const r = root();
+    for (const v of ["a", "b", "c"]) {
+      writeFileSync(join(r, "src", "x.ts"), v);
+      await buildEval(r, { build: slow(v) });
+    }
+    // The link is moved back to the OLDEST generation (as a republish of a cached one would): it must survive.
+    writeFileSync(join(r, "src", "x.ts"), "a");
+    await buildEval(r, { build: slow("a") });
+    const current = readlinkSync(join(r, EVAL_DIST)).slice(EVAL_GEN.length);
+    mkdirSync(join(r, `${EVAL_GEN}tmp-abandoned`));
+    expect(pruneGenerations(r)).toHaveLength(3);
+    expect(listGenerations(r)).toEqual([current]);
+    for (const f of FILES) expect(readFileSync(join(r, EVAL_DIST, f), "utf-8")).toBe("a");
+    // The CLI form, on a root whose link is missing: nothing removed.
+    const r2 = root();
+    mkdirSync(join(r2, `${EVAL_GEN}x`));
+    expect(pruneGenerations(r2)).toEqual([]);
+    expect(listGenerations(r2)).toEqual(["x"]);
+  });
+
   it("migrates a real .eval-dist directory from an older checkout: kept as a generation, then the link installed", async () => {
     const r = root();
     mkdirSync(join(r, EVAL_DIST));
@@ -186,34 +258,129 @@ describe("immutable generations behind an atomically swapped link (no lock)", ()
     const legacy = gens(r).filter((g) => g.startsWith("legacy-"));
     expect(legacy).toHaveLength(1);
     expect(readFileSync(join(r, `${EVAL_GEN}${legacy[0]!}`, "eval-mcp.js"), "utf-8")).toBe("old");
+    expect(stray(r)).toEqual([]);
   });
 
-  it("pruning keeps the current and the previous generation, and removes older ones only past an hour", () => {
+  it("migration: if the link cannot be created, the real directory is never moved", async () => {
     const r = root();
-    const now = Date.now();
-    const make = (name: string, ageMs: number) => {
-      mkdirSync(join(r, `${EVAL_GEN}${name}`), { recursive: true });
-      const t = (now - ageMs) / 1000;
-      utimesSync(join(r, `${EVAL_GEN}${name}`), t, t);
+    mkdirSync(join(r, EVAL_DIST));
+    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
+    await expect(buildEval(r, { build: slow("new"), fsOps: { symlink: () => { throw fail("EPERM"); } } })).rejects.toThrow("injected EPERM");
+    expect(lstatSync(join(r, EVAL_DIST)).isDirectory()).toBe(true);
+    expect(readFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "utf-8")).toBe("old");
+    expect(gens(r).filter((g) => g.startsWith("legacy-"))).toEqual([]);
+    expect(stray(r)).toEqual([]);
+  });
+
+  it("migration: if the link cannot be renamed into place, the real directory is moved back", async () => {
+    const r = root();
+    mkdirSync(join(r, EVAL_DIST));
+    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
+    const rename = (from: string, to: string): void => {
+      if (from.includes(`${EVAL_DIST}.link-`)) throw fail("EIO");
+      renameSync(from, to);
     };
-    make("current", 3 * 3600_000);
-    make("previous", 2 * 3600_000);
-    make("old-but-young", 30 * 60_000);
-    make("old", 4 * 3600_000);
-    make("older", 5 * 3600_000);
-    make("tmp-abandoned", 2 * 3600_000);
-    make("previous-candidate-older", 6 * 3600_000);
-    // previous = the newest generation other than the current: old-but-young; it stays.
-    expect(pruneGenerations(r, "current", now).sort()).toEqual(["tmp-abandoned", "old", "older", "previous", "previous-candidate-older"].sort());
-    expect(readdirSync(r).filter((n) => n.startsWith(EVAL_GEN)).sort()).toEqual([`${EVAL_GEN}current`, `${EVAL_GEN}old-but-young`]);
-    // With nothing young, the newest non-current one is kept as previous whatever its age.
-    const r2 = root();
-    mkdirSync(join(r2, `${EVAL_GEN}cur`));
-    for (const [n, h] of [["p", 2], ["q", 3]] as const) {
-      mkdirSync(join(r2, `${EVAL_GEN}${n}`));
-      utimesSync(join(r2, `${EVAL_GEN}${n}`), (now - h * 3600_000) / 1000, (now - h * 3600_000) / 1000);
-    }
-    expect(pruneGenerations(r2, "cur", now)).toEqual(["q"]);
+    await expect(buildEval(r, { build: slow("new"), fsOps: { rename } })).rejects.toThrow("injected EIO");
+    expect(lstatSync(join(r, EVAL_DIST)).isDirectory()).toBe(true);
+    expect(readFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "utf-8")).toBe("old");
+    expect(gens(r).filter((g) => g.startsWith("legacy-"))).toEqual([]);
+    expect(stray(r)).toEqual([]);
+  });
+
+  it("migration: the move back never overwrites another publisher's link that arrived meanwhile", async () => {
+    const r = root();
+    mkdirSync(join(r, EVAL_DIST));
+    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
+    mkdirSync(join(r, `${EVAL_GEN}theirs`));
+    writeFileSync(join(r, `${EVAL_GEN}theirs`, "eval-mcp.js"), "theirs");
+    // Another publisher installs its link after this one moved the directory aside, then this one's rename fails.
+    const rename = (from: string, to: string): void => {
+      if (from.includes(`${EVAL_DIST}.link-`)) {
+        symlinkSync(`${EVAL_GEN}theirs`, join(r, EVAL_DIST), "dir");
+        throw fail("EIO");
+      }
+      renameSync(from, to);
+    };
+    await expect(buildEval(r, { build: slow("new"), fsOps: { rename } })).rejects.toThrow("injected EIO");
+    expect(readlinkSync(join(r, EVAL_DIST))).toBe(`${EVAL_GEN}theirs`);
+    const legacy = gens(r).filter((g) => g.startsWith("legacy-"));
+    expect(legacy).toHaveLength(1);
+    expect(readFileSync(join(r, `${EVAL_GEN}${legacy[0]!}`, "eval-mcp.js"), "utf-8")).toBe("old");
+  });
+
+  it("migration: a concurrent migrator that moved the directory first is tolerated (ENOENT, state read again)", async () => {
+    const r = root();
+    mkdirSync(join(r, EVAL_DIST));
+    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
+    // Simulates the other migrator winning between this one's lstat and its rename.
+    const rename = (from: string, to: string): void => {
+      if (from === join(r, EVAL_DIST) && existsSync(from) && !lstatSync(from).isSymbolicLink()) {
+        renameSync(from, join(r, `${EVAL_GEN}legacy-other`));
+        throw fail("ENOENT");
+      }
+      renameSync(from, to);
+    };
+    await buildEval(r, { build: slow("new"), fsOps: { rename } });
+    expect(readFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "utf-8")).toBe("new");
+    expect(gens(r).filter((g) => g.startsWith("legacy-"))).toEqual(["legacy-other"]);
+    expect(stray(r)).toEqual([]);
+  });
+
+  it("migration: two separate migrator processes from one real directory both exit 0; the link is valid and the old files kept once", async () => {
+    const r = root();
+    mkdirSync(join(r, EVAL_DIST));
+    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
+    const [a, b] = await Promise.all([child(BUILDER, [r]), child(BUILDER, [r])]);
+    expect([a.status, b.status], a.err + b.err).toEqual([0, 0]);
+    expect(lstatSync(join(r, EVAL_DIST)).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(r, EVAL_DIST, "eval-cli.js"), "utf-8")).not.toBe("old");
+    const legacy = gens(r).filter((g) => g.startsWith("legacy-"));
+    expect(legacy).toHaveLength(1);
+    expect(readFileSync(join(r, `${EVAL_GEN}${legacy[0]!}`, "eval-mcp.js"), "utf-8")).toBe("old");
+    expect(stray(r)).toEqual([]);
+  });
+
+  it("a bundle entry started through the link still starts when the link moves between module load and the entry check", () => {
+    // Two copies of the real generation beside the package's own (the bundle finds the package from its real path),
+    // and a private link to the first. A loader hook swaps that link to the second right after node resolved and
+    // read the entry, before it runs: a second resolution of argv[1] would now name the other generation.
+    const tag = `${process.pid}-${Date.now().toString(36)}`;
+    const genA = join(PKG, `${EVAL_GEN}l2-a-${tag}`);
+    const genB = join(PKG, `${EVAL_GEN}l2-b-${tag}`);
+    const link = join(PKG, `.eval-l2-${tag}`);
+    cleanups.push(() => { for (const p of [genA, genB, link, `${link}.swap`]) rmSync(p, { recursive: true, force: true }); });
+    const real = realpathSync(join(PKG, EVAL_DIST));
+    cpSync(real, genA, { recursive: true });
+    cpSync(real, genB, { recursive: true });
+    symlinkSync(genA, link, "dir");
+    const hooks = root();
+    writeFileSync(join(hooks, "hooks.mjs"), `
+      import { renameSync, symlinkSync } from "node:fs";
+      let swapped = false;
+      export async function load(url, context, next) {
+        if (!swapped && url.endsWith("/eval-cli.js")) {
+          swapped = true;
+          symlinkSync(process.env.L2_TO, process.env.L2_LINK + ".swap", "dir");
+          renameSync(process.env.L2_LINK + ".swap", process.env.L2_LINK);
+        }
+        return next(url, context);
+      }
+    `);
+    writeFileSync(join(hooks, "register.mjs"), `import { register } from "node:module"; register(${JSON.stringify(pathToFileURL(join(hooks, "hooks.mjs")).href)});`);
+    const env = { PATH: process.env.PATH ?? "", L2_LINK: link, L2_TO: genB };
+    const r = spawnSync(process.execPath, ["--import", pathToFileURL(join(hooks, "register.mjs")).href, join(link, "eval-cli.js"), "--entry", "cli", "--version"], { env, encoding: "utf-8", timeout: 60_000 });
+    // The swap happened, so a re-resolution names generation B while the running module is A's.
+    expect(realpathSync(link)).toBe(realpathSync(genB));
+    // Started: the fault entry refuses without its events log (exit 2). Skipped silently: exit 0, no output.
+    expect({ status: r.status, err: r.stderr.trim() }).toEqual({ status: 2, err: "eval-fault-mcp: STORYBLOQ_EVAL_EVENTS is required" });
+  }, 60_000);
+
+  it("evalEntryPath resolves the link once to a file inside one generation, and falls back to the link path when unbuilt", () => {
+    const p = evalEntryPath(PKG, "eval-cli.js");
+    expect(p).toBe(join(realpathSync(join(PKG, EVAL_DIST)), "eval-cli.js"));
+    expect(relative(realpathSync(PKG), p).startsWith(EVAL_GEN)).toBe(true);
+    const r = root();
+    expect(evalEntryPath(r, "eval-cli.js")).toBe(join(r, EVAL_DIST, "eval-cli.js"));
   });
 
   it("the package's own bundle is a link into a whole generation (the global setup ran)", () => {
@@ -245,11 +412,14 @@ describe("the shared step is the only way the suite gets the bundle", () => {
       const rel = relative(PKG, file);
       if (rel === "test/tooling/eval-bundle-ensure.test.ts" || rel === "test/eval-bundle.global.ts") continue;
       const text = readFileSync(file, "utf-8");
-      if (/\.eval-dist|EVAL_DIST|EVAL_MCP_BUNDLE|eval-(mcp|cli|helper)\.js|buildEval/.test(text)) readers.push(rel);
+      if (/\.eval-dist|EVAL_DIST|EVAL_MCP_BUNDLE|eval-(mcp|cli|helper)\.js|buildEval|evalEntryPath/.test(text)) readers.push(rel);
       // Nothing may rebuild the package's bundle by force, delete it, or spawn tsup into it behind the lock.
       expect(text, rel).not.toMatch(/buildEval\([^)]*force:\s*true/);
       expect(text, rel).not.toMatch(/rmSync\([^)]*\.eval-dist/);
       expect(text, rel).not.toMatch(/--tsup-only/);
+      // A test that names a bundle entry to spawn resolves it once through evalEntryPath, never by joining the link
+      // path (a launcher text that records the link path, as continuity-run's does, is an assertion, not a spawn).
+      expect(text, rel).not.toMatch(/=\s*join\([^)]*(\.eval-dist"|EVAL_DIST)\s*,\s*["`]eval-(mcp|cli|helper)\.js/);
     }
     // A new reader must be added here on purpose: it relies on the global setup, never on another file.
     expect(readers.sort()).toEqual([

@@ -76,8 +76,6 @@ const BUNDLE_FILES = ["eval-mcp.js", "eval-cli.js", "eval-helper.js", EVAL_METAF
  * EVAL_DIST is a symlink to the current one.
  */
 export const EVAL_GEN = ".eval-gen-";
-/** Generations other than the current and the previous one are removed only once older than this. */
-export const EVAL_PRUNE_AGE_MS = 60 * 60 * 1000;
 
 function complete(dir, digest) {
   if (!BUNDLE_FILES.every((f) => existsSync(join(dir, f)))) return false;
@@ -107,49 +105,66 @@ async function tsupBuild(root, outDir) {
 
 const tag = () => `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+/** Above this many generations the build prints one line naming the prune command. */
+export const EVAL_PRUNE_HINT_AT = 10;
+export const pruneHint = (n) =>
+  `${n} evaluation bundle generations are kept beside ${EVAL_DIST} (about 12 MB each); remove all but the current one with node scripts/build-eval.mjs --prune when no test run is active`;
+
 /**
- * Points EVAL_DIST at `name` (a generation under EVAL_GEN) in one atomic step: a new symlink under a temp name is
- * renamed over EVAL_DIST, so a reader resolving EVAL_DIST always finds one whole generation, never nothing.
- * One-time migration: an EVAL_DIST that is a real directory (an older checkout) is first renamed aside into
- * EVAL_GEN; between that rename and the link's rename, and only then, EVAL_DIST is briefly absent.
+ * Points EVAL_DIST at `name` (a generation beside it). The new link is prepared under a temp name FIRST, then
+ * renamed over EVAL_DIST in one atomic step, so a reader resolving EVAL_DIST always finds one whole generation.
+ *
+ * One-time migration: an EVAL_DIST that is a real directory (an older checkout) is renamed aside to a legacy
+ * generation only once the link exists, and moved back if the link cannot be put in its place (only when the path
+ * is still absent: another publisher's result is never overwritten). A concurrent migrator that moved it first
+ * shows up as ENOENT and the state is read again. Between the move aside and the link's rename, and only then,
+ * EVAL_DIST is briefly absent.
  */
-function pointAt(root, name) {
+function pointAt(root, name, ops) {
   const dist = join(root, EVAL_DIST);
-  let st = null;
-  try { st = lstatSync(dist); } catch { /* absent */ }
-  if (st && !st.isSymbolicLink()) {
-    if (!st.isDirectory()) throw new Error(`eval build: ${EVAL_DIST} is neither a directory nor a symlink`);
-    renameSync(dist, join(root, `${EVAL_GEN}legacy-${tag()}`));
-  }
   const link = join(root, `${EVAL_DIST}.link-${tag()}`);
   try {
-    symlinkSync(`${EVAL_GEN}${name}`, link, "dir");
+    ops.symlink(`${EVAL_GEN}${name}`, link, "dir");
   } catch (e) {
     if (process.platform === "win32") throw new Error(`eval build: creating the ${EVAL_DIST} symlink failed on Windows (${e?.code ?? e}); it needs Developer Mode or the symlink privilege. The suite is not run on Windows today.`);
     throw e;
   }
   try {
-    renameSync(link, dist);
-  } catch (e) {
+    for (let attempt = 0; ; attempt++) {
+      let st = null;
+      try { st = lstatSync(dist); } catch { /* absent */ }
+      let legacy = null;
+      if (st && !st.isSymbolicLink()) {
+        if (!st.isDirectory()) throw new Error(`eval build: ${EVAL_DIST} is neither a directory nor a symlink`);
+        legacy = join(root, `${EVAL_GEN}legacy-${tag()}`);
+        try {
+          ops.rename(dist, legacy);
+        } catch (e) {
+          // A concurrent migrator moved it first: read the state again.
+          if (e?.code === "ENOENT" && attempt < 3) continue;
+          throw e;
+        }
+      }
+      try {
+        ops.rename(link, dist);
+        return;
+      } catch (e) {
+        if (legacy !== null) {
+          let absent = false;
+          try { lstatSync(dist); } catch { absent = true; }
+          if (absent) {
+            try { renameSync(legacy, dist); } catch { /* the legacy generation stays beside it, intact */ }
+          }
+        }
+        throw e;
+      }
+    }
+  } finally {
     rmSync(link, { force: true });
-    throw e;
   }
 }
 
-/** Keeps the current and the previous generation; removes others (and abandoned temp builds) only once older than an hour. Names are without the EVAL_GEN prefix. */
-export function pruneGenerations(root, current, now = Date.now(), ageMs = EVAL_PRUNE_AGE_MS) {
-  const entries = readdirSync(root).filter((n) => n.startsWith(EVAL_GEN)).map((n) => ({ name: n.slice(EVAL_GEN.length), mtime: lstatSync(join(root, n)).mtimeMs }));
-  const previous = entries.filter((e) => e.name !== current && !e.name.startsWith("tmp-")).sort((a, b) => b.mtime - a.mtime)[0]?.name;
-  const removed = [];
-  for (const e of entries) {
-    if (e.name === current || e.name === previous) continue;
-    if (now - e.mtime < ageMs) continue;
-    rmSync(join(root, `${EVAL_GEN}${e.name}`), { recursive: true, force: true });
-    removed.push(e.name);
-  }
-  return removed;
-}
-
+/** The name (without the EVAL_GEN prefix) of the generation EVAL_DIST points at, or null. */
 function currentName(root) {
   try {
     const target = readlinkSync(join(root, EVAL_DIST));
@@ -159,23 +174,62 @@ function currentName(root) {
   }
 }
 
+/** Generation directories beside EVAL_DIST (temp builds included), as names without the EVAL_GEN prefix. */
+export function listGenerations(root) {
+  return readdirSync(root).filter((n) => n.startsWith(EVAL_GEN)).map((n) => n.slice(EVAL_GEN.length)).sort();
+}
+
 /**
- * Builds when the current generation's digest differs (or `force`); returns the digest and whether it built.
+ * Explicit only (`node scripts/build-eval.mjs --prune`), never on the build path: removes every generation except
+ * the one EVAL_DIST points at now. Run it when no test run is active; a running reader may hold an older one.
+ * With no valid link it removes nothing.
+ */
+export function pruneGenerations(root) {
+  const current = currentName(root);
+  if (current === null || !existsSync(join(root, `${EVAL_GEN}${current}`))) return [];
+  const removed = [];
+  for (const name of listGenerations(root)) {
+    if (name === current) continue;
+    rmSync(join(root, `${EVAL_GEN}${name}`), { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
+}
+
+/**
+ * The real path of a bundle entry, resolved through EVAL_DIST once. A launcher passes this to node, so the process
+ * runs one immutable generation even if the link moves while it starts. Falls back to the link path when it does
+ * not resolve, so a missing bundle still reports as missing.
+ */
+export function evalEntryPath(root, file) {
+  const viaLink = join(root, EVAL_DIST, file);
+  try {
+    return realpathSync(viaLink);
+  } catch {
+    return viaLink;
+  }
+}
+
+const FS_OPS = { symlink: symlinkSync, rename: renameSync };
+
+/**
+ * Builds when the current generation's digest differs (or `force`); returns the digest, whether it built, and how
+ * many generations sit beside EVAL_DIST.
  *
- * No lock. Each build goes to a private temp directory and is renamed to EVAL_GEN/<digest>. A generation is never
+ * No lock. Each build goes to a private temp directory and is renamed to EVAL_GEN<digest>. A generation is never
  * modified after it appears; if the name already exists another builder won, and this build is discarded. Two
  * concurrent builders of one digest both build (about 0.7 s) and one rename wins. EVAL_DIST is then swapped to the
- * generation atomically. A failed build touches neither EVAL_DIST nor any generation.
+ * generation atomically. A failed build touches neither EVAL_DIST nor any generation. Nothing is pruned here.
  *
  * Residual: a reader that opens two files by the EVAL_DIST path across a swap can see two generations. A swap
  * happens only when the inputs changed, which does not happen within one run after the global setup; a reader
- * that resolves EVAL_DIST once (realpath) and reads under the result always sees one generation.
+ * that resolves EVAL_DIST once (evalEntryPath, realpath) and reads under the result always sees one generation.
  */
-export async function buildEval(root, { force = false, build = tsupBuild, now = Date.now } = {}) {
+export async function buildEval(root, { force = false, build = tsupBuild, fsOps = {} } = {}) {
   const digest = evalInputDigest(root);
   const name = force ? `${digest}-f${tag()}` : digest;
   const gen = join(root, `${EVAL_GEN}${name}`);
-  if (!force && currentName(root) === name && complete(join(root, EVAL_DIST), digest)) return { digest, built: false };
+  if (!force && currentName(root) === name && complete(join(root, EVAL_DIST), digest)) return { digest, built: false, generations: listGenerations(root).length };
   let built = false;
   if (!complete(gen, digest)) {
     const tmp = join(root, `${EVAL_GEN}tmp-${tag()}`);
@@ -193,9 +247,8 @@ export async function buildEval(root, { force = false, build = tsupBuild, now = 
       rmSync(tmp, { recursive: true, force: true });
     }
   }
-  pointAt(root, name);
-  pruneGenerations(root, name, now());
-  return { digest, built };
+  pointAt(root, name, { ...FS_OPS, ...fsOps });
+  return { digest, built, generations: listGenerations(root).length };
 }
 
 // The script's own path, as a file path (a URL's pathname keeps a space percent-encoded), with symlinks resolved on
@@ -216,8 +269,12 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     });
   } else if (process.argv.includes("--digest")) {
     console.log(evalInputDigest(root));
+  } else if (process.argv.includes("--prune")) {
+    const removed = pruneGenerations(root);
+    console.log(`pruned ${removed.length} generation(s); kept ${currentName(root) ?? "none (no valid link, nothing removed)"}`);
   } else {
-    const { digest, built } = await buildEval(root, { force: process.argv.includes("--force") });
+    const { digest, built, generations } = await buildEval(root, { force: process.argv.includes("--force") });
     console.log(`${built ? "built" : "up to date"} ${EVAL_DIST} ${digest}`);
+    if (generations > EVAL_PRUNE_HINT_AT) console.error(pruneHint(generations));
   }
 }

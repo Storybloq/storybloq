@@ -24,11 +24,13 @@ const byAttempt = (log: { readonly attempts: readonly { readonly attempt: string
   return at < 0 ? null : at + 1;
 };
 import { editedSnapshotFindings, parseTreeSnap, treeSnapshot, type TreeSnap, END_RAW, killedPids, killedTemp, killRaw, keyedItems, lockPaths, preservationFindings, progressNote, protectedPathsOf, WIRE_FIELDS } from "../../scripts/onboarding-eval-preserve.js";
+// Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
+import { evalEntryPath } from "../../scripts/build-eval.mjs";
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 300_000 });
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const EVAL_CLI = join(PKG, ".eval-dist", "eval-cli.js");
+const EVAL_CLI = evalEntryPath(PKG, "eval-cli.js");
 const FIXTURE = join(PKG, "test", "fixtures", "onboarding", "empty-idea", "project");
 const SID = "SS-0123abcd";
 

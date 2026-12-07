@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildEval, bundleClosure, EVAL_DIST, EVAL_INPUTS, HELPER_INPUTS, helperClosure } from "../../scripts/build-eval.mjs";
+import { buildEval, bundleClosure, EVAL_INPUTS, evalEntryPath, HELPER_INPUTS, helperClosure } from "../../scripts/build-eval.mjs";
 import { HELPER_OPS, liveTry, processCount, readBytesAt, rolloutLinesUnder, runOp } from "../../scripts/eval-helper.js";
 import { runtimeExclusion, treeDigest } from "../../scripts/onboarding-eval-lib.js";
 import { rule8 } from "../../scripts/onboarding-eval-checkset7.js";
@@ -79,7 +79,7 @@ describe("the built bundle, run as a program", () => {
   let bundle = "";
   beforeAll(async () => {
     await buildEval(PKG);
-    bundle = join(PKG, EVAL_DIST, "eval-helper.js");
+    bundle = evalEntryPath(PKG, "eval-helper.js");
   }, 240_000);
   const run = (args: readonly string[]): { status: number | null; doc: unknown } => {
     const r = spawnSync(process.execPath, [bundle, ...args], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 60_000 });

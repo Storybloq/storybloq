@@ -35,6 +35,8 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PRE_CAPABILITY, requireOldDists } from "./old-dists.js";
+// Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
+import { evalEntryPath } from "../../scripts/build-eval.mjs";
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 300_000 });
 
@@ -43,7 +45,7 @@ const OLD_BIN = dists[0] ? dirname(dists[0].bin) : "";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const NEW_CLI = join(PKG, "dist", "cli.js");
-const EVAL_CLI = join(PKG, ".eval-dist", "eval-cli.js");
+const EVAL_CLI = evalEntryPath(PKG, "eval-cli.js");
 const SID = "SS-0123abcd";
 const BARE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
 const FENCE = /exceeds max supported 3/;

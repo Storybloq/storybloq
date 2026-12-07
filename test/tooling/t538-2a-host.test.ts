@@ -24,9 +24,11 @@ import { parseEventsLog } from "../../scripts/onboarding-eval-checkset7-events.j
 import { claudeToolSets, isolationProblems, TOOL_SETS_FILE, turnInfraFailure, type TurnFailureFacts } from "../../scripts/onboarding-eval-run.js";
 import { codexSandboxArgs, codexSandboxProblems, turnArgs } from "../../scripts/onboarding-eval-lib.js";
 import { attemptBase, configProblems, fileEntry } from "../../scripts/onboarding-eval-config.js";
+// Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
+import { evalEntryPath } from "../../scripts/build-eval.mjs";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const EVAL_MCP = join(PKG, ".eval-dist", "eval-mcp.js");
+const EVAL_MCP = evalEntryPath(PKG, "eval-mcp.js");
 const REAL = process.env.STORYBLOQ_REAL_CODEX === "1";
 const CODEX = process.env.STORYBLOQ_REAL_CODEX_BIN ?? "";
 

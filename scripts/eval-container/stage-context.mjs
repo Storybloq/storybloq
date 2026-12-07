@@ -25,5 +25,6 @@ const tarball = readdirSync(ctx).find((n) => n.endsWith(".tgz"));
 run("tar", ["-xzf", join(ctx, tarball), "-C", join(ctx, "pkg"), "--strip-components", "1"], ctx);
 unlinkSync(join(ctx, tarball));
 cpSync(join(root, "package-lock.json"), join(ctx, "pkg", "package-lock.json"));
-cpSync(join(root, ".eval-dist"), join(ctx, "pkg", ".eval-dist"), { recursive: true });
+// .eval-dist is a link to a generation beside it: copy the generation it points at, as a directory.
+cpSync(join(root, ".eval-dist"), join(ctx, "pkg", ".eval-dist"), { recursive: true, dereference: true });
 for (const name of ["Dockerfile", "proxy.Dockerfile", "proxy.mjs", "relay.mjs", "sup.mjs", "envelope.mjs", "pack.sh", "storybloq-launcher"]) cpSync(join(here, name), join(ctx, name));

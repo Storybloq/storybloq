@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync as makeTempDir, rmSync as removeDir } from "node:fs";
+import { mkdtempSync as makeTempDir, rmSync as removeDir, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir as osTmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { runDoctor, registerDoctorCheck, defaultChecks, checkStaleClaims, checkLocalIdAllocator, isClaimBranchGone, listRemoteBranchNames, parseRemoteBranches, type DoctorContext, type DoctorCheck } from "../../src/core/team-doctor.js";
+import { git } from "../helpers/git-fixture.js";
 import { makeTicket, makeIssue, makeState, makeRoadmap, makePhase, minimalConfig } from "./test-factories.js";
 import type { Config } from "../../src/models/config.js";
 
@@ -315,16 +316,58 @@ describe("checkLocalIdAllocator (ISS-734)", () => {
     expect(result.warningCount).toBe(2);
   });
 
-  it("treats an absent idAllocator as local (the runtime default)", () => {
+  it("treats an absent idAllocator as local (the runtime default)", async () => {
     const s = state({ config: { ...teamConfig, team: { enabled: true } } });
-    const findings = checkLocalIdAllocator(s, teamCtx());
+    const findings = await checkLocalIdAllocator(s, teamCtx());
     expect(findings).toHaveLength(1);
     expect(findings[0]!.code).toBe("local_id_allocator");
   });
 
-  it("emits nothing for a git-refs team", () => {
+  it("emits nothing for a git-refs team", async () => {
     const s = state({ config: { ...teamConfig, team: { enabled: true, idAllocator: "git-refs" } } });
-    expect(checkLocalIdAllocator(s, teamCtx())).toHaveLength(0);
+    expect(await checkLocalIdAllocator(s, teamCtx())).toHaveLength(0);
+  });
+
+  describe("ISS-1427 C5: it warns when more than one author wrote the ledger in the last 30 days", () => {
+    const local = () => state({ config: { ...teamConfig, team: { enabled: true } } });
+    function repo(commits: { email: string; daysAgo: number; file?: string }[]): string {
+      const root = makeTempDir(joinPath(osTmpdir(), "c5-"));
+      git(root, ["init", "-q", "-b", "main"]);
+      mkdirSync(joinPath(root, ".story"), { recursive: true });
+      for (const [i, c] of commits.entries()) {
+        const f = c.file ?? `.story/n-${i}.json`;
+        mkdirSync(joinPath(root, f, ".."), { recursive: true });
+        writeFileSync(joinPath(root, f), `${i}`);
+        const date = new Date(Date.now() - c.daysAgo * 86_400_000).toISOString();
+        const env = { GIT_AUTHOR_NAME: c.email, GIT_AUTHOR_EMAIL: c.email, GIT_COMMITTER_NAME: c.email, GIT_COMMITTER_EMAIL: c.email, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+        git(root, ["add", "-A"], { env });
+        git(root, ["commit", "-q", "-m", `c${i}`], { env });
+      }
+      return root;
+    }
+    const finding = async (root: string) => {
+      try { return (await checkLocalIdAllocator(local(), teamCtx({ root })))[0]!; } finally { removeDir(root, { recursive: true, force: true }); }
+    };
+
+    it("two authors on .story/ inside the window: a warning naming the count and the remedy", async () => {
+      const f = await finding(repo([{ email: "a@x.test", daysAgo: 2 }, { email: "B@x.test", daysAgo: 1 }]));
+      expect(f.severity).toBe("warning");
+      expect(f.message).toContain("with 2 authors on .story/ in the last 30 days");
+      expect(f.message).toContain("storybloq team init && storybloq team config set idAllocator git-refs");
+    });
+    it("one author, the same email in two cases: info", async () => {
+      expect((await finding(repo([{ email: "a@x.test", daysAgo: 2 }, { email: "A@X.test", daysAgo: 1 }]))).severity).toBe("info");
+    });
+    it("the second author only outside the window: info", async () => {
+      expect((await finding(repo([{ email: "a@x.test", daysAgo: 40 }, { email: "b@x.test", daysAgo: 1 }]))).severity).toBe("info");
+    });
+    it("the second author only outside .story/: info", async () => {
+      expect((await finding(repo([{ email: "a@x.test", daysAgo: 2 }, { email: "b@x.test", daysAgo: 1, file: "src/x.ts" }]))).severity).toBe("info");
+    });
+    it("no repository: info, never a failure", async () => {
+      const root = makeTempDir(joinPath(osTmpdir(), "c5-nogit-"));
+      expect((await finding(root)).severity).toBe("info");
+    });
   });
 
   it("does not fire on non-team projects (runDoctor early-returns)", async () => {

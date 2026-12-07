@@ -792,12 +792,37 @@ export async function checkCheckpointMergeBinary(state: ProjectState, ctx: Docto
   }];
 }
 
-export function checkLocalIdAllocator(state: ProjectState, _ctx: DoctorContext): DoctorFinding[] {
+/** ISS-1427 C5: how far back the ledger's authors are counted. */
+export const LEDGER_AUTHOR_WINDOW = "30.days.ago";
+
+/**
+ * The distinct author emails on `.story/` commits in the window: one git
+ * call, 5 s, best effort. Null when git cannot answer (no repository, no
+ * git, a timeout), so the finding falls back to info and never fails.
+ */
+export async function ledgerAuthors(root: string): Promise<number | null> {
+  try {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const { stdout } = await promisify(execFile)("git", ["log", `--since=${LEDGER_AUTHOR_WINDOW}`, "--format=%ae", "--", ".story"], { cwd: root, timeout: 5000, maxBuffer: 16 * 1024 * 1024 });
+    return new Set(stdout.split("\n").map((x) => x.trim().toLowerCase()).filter((x) => x.length > 0)).size;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkLocalIdAllocator(state: ProjectState, ctx: DoctorContext): Promise<DoctorFinding[]> {
   if (state.config.team?.idAllocator === "git-refs") return [];
+  const base = `divergent branches can mint duplicate display ids. Run storybloq reconcile after merges (or gate merges with storybloq reconcile --ci). ${ENABLE_GIT_REFS_REMEDY}`;
+  // ISS-1427 C5 (N-148 b): with more than one writer on the ledger lately, the collision class is live, so it warns.
+  const authors = await ledgerAuthors(ctx.root);
+  if (authors !== null && authors > 1) {
+    return [{ severity: "warning", code: "local_id_allocator", message: `Local id allocator with ${authors} authors on .story/ in the last 30 days: ${base}`, entity: null, repair: null }];
+  }
   return [{
     severity: "info",
     code: "local_id_allocator",
-    message: `Local id allocator in use: divergent branches can mint duplicate display ids. Run storybloq reconcile after merges (or gate merges with storybloq reconcile --ci). ${ENABLE_GIT_REFS_REMEDY}`,
+    message: `Local id allocator in use: ${base}`,
     entity: null,
     repair: null,
   }];

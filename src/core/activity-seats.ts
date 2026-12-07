@@ -16,14 +16,15 @@
  *   worker seat, and only when ALL hold: (a) the record is not a successor;
  *   (b) an uncompacted assignment overlapping the window whose stored
  *   assignee is the current worker; (c) every assignment overlapping the
- *   window, of any assignee, has a readable events array whose inspected
- *   entries are well formed with a readable time, and every receipt is
- *   readable; (d) the scan complete and the evidence read not cut; (e) no
+ *   window, of any assignee, and every inspected receipt, event, archived
+ *   entry, rebind and checkpoint pen parses under its stored schema; (d) the scan complete and the evidence read not cut; (e) no
  *   positive evidence.
  * - unknown: anything else, with the reason.
  * Every party, receipt, assignment, event, archived entry and the rebind is
  * charged to the event budget; a cut read leaves every seat unknown.
  */
+import { ArchivedAssignmentSchema, CheckpointAssignmentSchema, CommunicationReceiptSchema, DuetAssignmentSchema, DuetIdentitySchema } from "../models/duet.js";
+import { ArrangementRebindSchema } from "../models/arrangement.js";
 import { inWindow, takeEvent, parseInstant, writerString, type ActivityWindow, type EventBudget, type RecordInput } from "./activity.js";
 
 export type SeatState = "active" | "silent" | "unknown";
@@ -54,6 +55,15 @@ export interface SeatResult {
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+/**
+ * "Readable" means the entry parses under the schema its writer stores it
+ * with. The event entry schema is taken from the assignment schema itself,
+ * so a field added there is enforced here with no second copy. An
+ * assignment is parsed with its events replaced by none (each event is then
+ * parsed one at a time under the budget), which both assignment shapes
+ * accept.
+ */
+const EventEntrySchema = DuetAssignmentSchema.shape.events.element;
 const WORKER_KINDS = new Set(["progress", "question", "report"]);
 
 interface Flags { cut: boolean; compacted: boolean; unreadable: boolean; doubt: boolean; successor: boolean; covered: boolean }
@@ -112,8 +122,12 @@ export function classifySeats(
     if (!f.cut && rb) {
       if (!takeEvent(budget)) f.cut = true;
       else {
-        rbAt = parseInstant(rb.at);
-        if (inW(rbAt)) note(writerString(rb.recordedBy), "a rebind it recorded");
+        const parsed = ArrangementRebindSchema.safeParse(rb);
+        if (!parsed.success) f.unreadable = true;
+        else {
+          rbAt = parseInstant(parsed.data.at);
+          if (inW(rbAt)) note(writerString(parsed.data.recordedBy), "a rebind it recorded");
+        }
       }
     }
     const own = (t: number): boolean => !f.successor || (rbAt !== undefined && t >= rbAt);
@@ -121,36 +135,39 @@ export function classifySeats(
     if (receipts === null) f.unreadable = true;
     for (let i = 0; !f.cut && receipts && i < receipts.length; i++) {
       if (!takeEvent(budget)) { f.cut = true; break; }
-      const r = receipts[i];
-      const t = isRecord(r) ? parseInstant(r.observedAt) : undefined;
-      if (t === undefined) { f.unreadable = true; continue; }
+      const parsed = CommunicationReceiptSchema.safeParse(receipts[i]);
+      const t = parsed.success ? parseInstant(parsed.data.observedAt) : undefined;
+      if (!parsed.success || t === undefined) { f.unreadable = true; continue; }
       if (!inW(t)) continue;
-      note(writerString((r as Record<string, unknown>).source), "a communication receipt it sent");
-      note(writerString((r as Record<string, unknown>).recorder), "a communication receipt it recorded");
+      note(writerString(parsed.data.source), "a communication receipt it sent");
+      note(writerString(parsed.data.recorder), "a communication receipt it recorded");
     }
     const cp = isRecord(rec.coordinationCheckpoint) ? rec.coordinationCheckpoint : undefined;
-    const penId = cp ? writerString(cp.pen) : null;
+    const penParsed = cp ? DuetIdentitySchema.safeParse(cp.pen) : undefined;
+    if (penParsed && !penParsed.success) f.unreadable = true;
+    const penId = penParsed?.success ? writerString(penParsed.data) : null;
     const assignments = cp === undefined ? [] : Array.isArray(cp.assignments) ? cp.assignments : null;
     if (assignments === null) f.unreadable = true;
     for (let i = 0; !f.cut && assignments && i < assignments.length; i++) {
       if (!takeEvent(budget)) { f.cut = true; break; }
-      const as = assignments[i];
-      const created = isRecord(as) ? parseInstant(as.createdAt) : undefined;
-      if (!isRecord(as) || created === undefined) { f.unreadable = true; continue; }
+      const raw = assignments[i];
+      const shell = isRecord(raw) ? CheckpointAssignmentSchema.safeParse({ ...raw, events: [] }) : undefined;
+      const created = shell?.success ? parseInstant(shell.data.createdAt) : undefined;
+      if (!shell?.success || created === undefined) { f.unreadable = true; continue; }
+      const as = shell.data;
       const assignee = writerString(as.assignee);
-      const events = Array.isArray(as.events) ? as.events : null;
+      const events = Array.isArray((raw as Record<string, unknown>).events) ? (raw as Record<string, unknown>).events as unknown[] : null;
       let readable = events !== null;
       let lastEvent: number | undefined;
       for (let j = 0; events && j < events.length; j++) {
         if (!takeEvent(budget)) { f.cut = true; break; }
-        const e = events[j];
-        const t = isRecord(e) ? parseInstant(e.recordedAt) : undefined;
-        if (t === undefined || !isRecord((e as Record<string, unknown>).input)) { readable = false; continue; }
+        const e = EventEntrySchema.safeParse(events[j]);
+        const t = e.success ? parseInstant(e.data.recordedAt) : undefined;
+        if (!e.success || t === undefined) { readable = false; continue; }
         if (lastEvent === undefined || t > lastEvent) lastEvent = t;
         if (!inW(t)) continue;
         if (!own(t)) { f.doubt = true; continue; }
-        const input = (e as Record<string, unknown>).input as Record<string, unknown>;
-        const kind = typeof input.kind === "string" ? input.kind : "";
+        const kind = e.data.input.kind;
         note(penId, "a duet event it recorded");
         if (WORKER_KINDS.has(kind)) note(assignee, `a duet ${kind} event`);
       }
@@ -161,16 +178,17 @@ export function classifySeats(
       const overlaps = created < w.until && (as.status !== "resolved" || ended >= w.since || !readable);
       if (!overlaps) continue;
       if (!readable) f.unreadable = true;
-      else if (as.compacted === true) f.compacted = true;
+      else if ("compacted" in as && as.compacted === true) f.compacted = true;
       else if (assignee !== null && workerIds.has(assignee)) f.covered = true;
     }
     const archived = cp && cp.compactedAssignments !== undefined ? (Array.isArray(cp.compactedAssignments) ? cp.compactedAssignments : null) : [];
     if (archived === null) f.unreadable = true;
     for (let i = 0; !f.cut && archived && i < archived.length; i++) {
       if (!takeEvent(budget)) { f.cut = true; break; }
-      const x = archived[i];
-      const t = isRecord(x) ? parseInstant(x.resolvedAt) : undefined;
-      if (t === undefined || t >= w.since) f.compacted = true;
+      const x = ArchivedAssignmentSchema.safeParse(archived[i]);
+      const t = x.success ? parseInstant(x.data.resolvedAt) : undefined;
+      if (t === undefined) f.unreadable = true;
+      else if (t >= w.since) f.compacted = true;
     }
     // A cut inside the parties list: the parties not read are named as one unknown entry, never dropped.
     if (parties.length + skippedParties < raw.length) out.push({ arrangementRef: a.ref, node: a.node, role: UNREAD_PARTIES, identity: "", state: "unknown", reason: SEAT_REASONS.partial });

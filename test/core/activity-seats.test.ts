@@ -126,7 +126,7 @@ describe("silent seats (section 3.3, option (a))", () => {
   it("S7: compacted assignment events overlapping the window read unknown, as does an archived assignment resolved in it", () => {
     const base = { id, lifecycle: "active", parties: [{ role: "pen", client: "codex", identityAnchor: "pen-task" }, { role: "worker", client: "codex", identityAnchor: "worker-task" }] };
     const at = new Date().toISOString();
-    const compacted = { ...base, coordinationCheckpoint: { pen, worker, assignments: [{ id: "w", compacted: true, status: "resolved", assignee: worker, createdAt: at, lastWorkerActivityAt: at, events: [] }] } };
+    const compacted = { ...base, coordinationCheckpoint: { pen, worker, assignments: [{ id: "w", compacted: true, status: "resolved", dispatchSessionId: randomUUID(), assignee: worker, createdAt: at, lastWorkerActivityAt: at, events: [] }] } };
     const archived = { ...base, coordinationCheckpoint: { pen, worker, assignments: [], compactedAssignments: [{ id: "w", resolvedAt: at }] } };
     for (const rec of [compacted, archived]) {
       const out = classifySeats([{ kind: "arrangement", rec, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(), new Set(), true);
@@ -200,8 +200,9 @@ describe("silent seats (section 3.3, option (a))", () => {
     const pred = { kind: "arrangement" as const, rec: { id: "a-pred000000000000", lifecycle: "closed", continuedBy: id }, ref: "this:a-pred000000000000", displayId: "a-pred000000000000", node: "this" };
     const named = classifySeats([pred, base], from(after), budget(), new Set(), true);
     expect(seat(named, "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.successor });
+    // A rebind without its time does not parse: never silent, and the reason says the evidence is unreadable.
     const noTime = { ...base, rec: { ...base.rec, rebind: { role: "pen", recordedBy: { client: "claude", id: "owner-task" } } } };
-    expect(seat(classifySeats([noTime], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.successor });
+    expect(seat(classifySeats([noTime], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
   });
 
   it("E1b: coverage needs an assignment of the current worker: a retained assignment of a former worker covers nothing", async () => {
@@ -224,6 +225,9 @@ describe("silent seats (section 3.3, option (a))", () => {
       withEvents([{ ...ok, recordedAt: "2026-01-02T00:00:00" }]),
       { ...base, rec: { ...base.rec, communicationReceipts: [...(base.rec.communicationReceipts as any[]), { observedAt: "never" }] } },
       { ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments: "x" } } },
+      // An assignment whose stored shape does not parse (a malformed assignee), and an archived entry with a field its schema forbids.
+      { ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments: cp.assignments.map((x: any) => ({ ...x, assignee: { client: "codex" } })) } } },
+      { ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, compactedAssignments: [{ id: "old", resolvedAt: "2026-01-02T00:00:00.000Z", note: "x" }] } } },
     ]) {
       expect(seat(classifySeats([r], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
     }
@@ -245,10 +249,41 @@ describe("silent seats (section 3.3, option (a))", () => {
     expect(out.every((x) => x.state === "unknown")).toBe(true);
     // The rebind read is charged too: a budget that covers only the parties cuts before it.
     const rebound = { id, lifecycle: "active", parties: [{ role: "pen", client: "codex", identityAnchor: "pen-task" }, { role: "worker", client: "codex", identityAnchor: "worker-task" }],
-      rebind: { role: "pen", recordedBy: { client: "codex", id: "pen-task" }, at: new Date().toISOString() } };
+      rebind: { role: "pen", from: { client: "codex", identityAnchor: "old-pen" }, to: { client: "codex", identityAnchor: "pen-task" }, evidence: "owner ruled", recordedBy: { client: "codex", id: "pen-task" }, penLiveness: "not-observed-locally", at: new Date().toISOString() } };
     const r2 = classifySeats([{ kind: "arrangement", rec: rebound, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(2), new Set(), true);
     expect(r2.map((x) => [x.role, x.state, x.reason])).toEqual([["pen", "unknown", SEAT_REASONS.partial], ["worker", "unknown", SEAT_REASONS.partial]]);
     expect(seat(classifySeats([{ kind: "arrangement", rec: rebound, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(3), new Set(), true), "pen")).toMatchObject({ state: "active", evidence: "a rebind it recorded" });
+  });
+
+  it("F1/F2: an entry that does not parse under its stored schema makes the evidence unreadable; valid evidence elsewhere still shows a seat active", async () => {
+    const { after } = await dispatched();
+    const base = records().find((x) => x.ref === `this:${id}`)!;
+    const cp = base.rec.coordinationCheckpoint as any;
+    const now = new Date(Date.now() + 1000).toISOString();
+    const withEvent = (input: unknown) => ({ ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments: cp.assignments.map((x: any) => ({ ...x, events: [{ input, recordedAt: now }] })) } } });
+    const good = (base.rec.communicationReceipts as any[])[0];
+    const withReceipt = (r: Record<string, unknown>) => ({ ...base, rec: { ...base.rec, communicationReceipts: [{ ...good, observedAt: now, ...r }] } });
+    const { recorder: _r, ...noRecorder } = good;
+    const { source: _s, ...noSource } = good;
+    const cases: [string, RecordInput][] = [
+      ["event input without kind", withEvent({ id: "e1" })],
+      ["event with a non-string kind", withEvent({ id: "e1", kind: 7 })],
+      ["receipt without source", { ...base, rec: { ...base.rec, communicationReceipts: [{ ...noSource, observedAt: now }] } }],
+      ["receipt with a malformed source", withReceipt({ source: { client: "codex" } })],
+      ["receipt without recorder", { ...base, rec: { ...base.rec, communicationReceipts: [{ ...noRecorder, observedAt: now }] } }],
+    ];
+    for (const [name, r] of cases) {
+      const out = classifySeats([r], from(after), budget(), new Set(), true);
+      expect(seat(out, "worker"), name).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+      expect(seat(out, "pen"), name).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    }
+    // Premise: the same shapes made valid show the parties active.
+    expect(seat(classifySeats([withEvent({ id: "e1", kind: "progress" })], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "active", evidence: "a duet progress event" });
+    expect(seat(classifySeats([withReceipt({})], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "active", evidence: "a communication receipt it sent" });
+    // Valid positive evidence from another entry still counts beside an unreadable one.
+    const mixed = { ...withEvent({ id: "e1" }), rec: { ...withEvent({ id: "e1" }).rec, communicationReceipts: [{ ...good, observedAt: now }] } };
+    const m = classifySeats([mixed], from(after), budget(), new Set(), true);
+    expect(seat(m, "worker")).toMatchObject({ state: "active", evidence: "a communication receipt it sent" });
   });
 
   it("S10: a closed arrangement has no seats", () => {

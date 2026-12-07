@@ -81,7 +81,7 @@ describe("journey create and update (no team: the guard does not apply)", () => 
       [{ title: "A", scope: "release", children: ["T-020"] }, /"T-020" is not exactly one ticket/],
       [{ title: "Uses T-001 inside", scope: "release" }, /item reference/],
       [{ title: "A — B", scope: "release" }, /em dash/],
-      [{ title: "  checkout ", scope: "release" }, new RegExp(`already has this title \\(${first.id}\\)`)],
+      [{ title: "  checkout ", scope: "release" }, new RegExp(`already has or may get this title \\(${first.id}\\)`)],
       [{ title: "A", scope: "soon" }, /scope must be one of/],
       [{ title: "A", scope: "release", notes: "x".repeat(2001) }, /notes are over 2000 bytes/],
     ];
@@ -106,10 +106,10 @@ describe("journey create and update (no team: the guard does not apply)", () => 
     const root = await plain();
     const a = await createJourney(root, { title: "Alpha", scope: "release" });
     const b = await createJourney(root, { title: "Beta", scope: "release" });
-    await expect(updateJourney(root, b.id, { title: "ALPHA" })).rejects.toThrow(/already has this title/);
+    await expect(updateJourney(root, b.id, { title: "ALPHA" })).rejects.toThrow(/already has or may get this title/);
     await updateJourney(root, a.id, { lifecycle: "archived" });
     await updateJourney(root, b.id, { title: "Alpha" });
-    await expect(updateJourney(root, a.id, { lifecycle: "active" })).rejects.toThrow(/already has this title/);
+    await expect(updateJourney(root, a.id, { lifecycle: "active" })).rejects.toThrow(/already has or may get this title/);
   });
 
   it("a journey with recorded merge conflicts is refused for update, naming storybloq resolve", async () => {
@@ -283,5 +283,155 @@ describe("journeys in storybloq conflicts and resolve", () => {
 
   it("the fence problem text names the fix command", () => {
     expect(journeyFenceProblem(undefined, "1.20.0")).toContain("storybloq team config set journeyMinCliVersion <version>");
+  });
+});
+
+describe("T-572 B review: one gate for every journey writer", () => {
+  const titleConflict = (ours: string, theirs: string) => [{ fieldPath: "/title", field: "title", kind: "field", base: ours, ours, theirs }];
+  const notesConflict = [{ fieldPath: "/notes", field: "notes", kind: "field", base: "a", ours: "b", theirs: "c" }];
+  const holdConflict = (root: string, id: string, conflicts: unknown[]) => writeFileSync(journeyFile(root, id), JSON.stringify({ ...readJson(journeyFile(root, id)), _conflicts: conflicts }, null, 2));
+
+  it("F1: resolve on a team board passes the same guard; each refusal leaves the file bytes unchanged", async () => {
+    const { root, top } = await team();
+    const j = await createJourney(root, { title: "Omicron", scope: "release" }, RUN);
+    holdConflict(root, j.id, titleConflict("Omicron", "Omicron two"));
+    const bytes = () => readFileSync(journeyFile(root, j.id), "utf-8");
+    const before = bytes();
+    const resolveTheirs = (deps = RUN as { running?: string }) => handleResolve(j.id, root, { field: "title", use: "theirs", format: "json", journeyDeps: deps } as never);
+    // The running version below the fence.
+    await expect(resolveTheirs({ running: "1.16.0" })).rejects.toThrow(/older than journeyMinCliVersion/);
+    // A missing fence.
+    const cfg = configOf(root);
+    writeConfig(root, { ...cfg, journeyMinCliVersion: undefined });
+    await expect(resolveTheirs()).rejects.toThrow(/journeyMinCliVersion is not set/);
+    writeConfig(root, cfg);
+    // A wrong driver command.
+    fixtureGit(top, ["config", "--local", `merge.${MERGE_DRIVER_V6_NAME}.driver`, "x %O %A %B %P"]);
+    await expect(resolveTheirs()).rejects.toThrow(/merge\.storybloq-json-v6\.driver/);
+    await teamSetup(root);
+    // A missing tracked block.
+    const attrs = join(root, ".story", ".gitattributes");
+    const text = readFileSync(attrs, "utf-8");
+    writeFileSync(attrs, text.slice(0, text.indexOf(JOURNEY_BLOCK_BEGIN)) + text.slice(text.indexOf(JOURNEY_BLOCK_END) + JOURNEY_BLOCK_END.length));
+    await expect(resolveTheirs()).rejects.toThrow(/no journey block/);
+    await teamSetup(root);
+    // An incomplete scan (an unreadable journey file beside it).
+    writeFileSync(join(root, ".story", "journeys", "j-zzzzzzzzzzzzzzzz.json"), "{not json");
+    await expect(resolveTheirs()).rejects.toThrow(/journey file\(s\) are unreadable/);
+    expect(bytes()).toBe(before);
+  });
+
+  it("F1: resolve validates the title like update: an empty or duplicate resolved title is refused, bytes unchanged", async () => {
+    const root = await plain();
+    await createJourney(root, { title: "Pi", scope: "release" });
+    const j = await createJourney(root, { title: "Rho", scope: "release" });
+    for (const theirs of ["", "PI", "Uses T-001"]) {
+      holdConflict(root, j.id, titleConflict("Rho", theirs));
+      const before = readFileSync(journeyFile(root, j.id), "utf-8");
+      await expect(handleResolve(j.id, root, { field: "title", use: "theirs", format: "json" } as never)).rejects.toThrow(/title is not usable|already has or may get this title/);
+      expect(readFileSync(journeyFile(root, j.id), "utf-8")).toBe(before);
+    }
+  });
+
+  it("F1: resolve to a value the schema rejects is refused by name, bytes unchanged", async () => {
+    const root = await plain();
+    const j = await createJourney(root, { title: "Chi", scope: "release" });
+    holdConflict(root, j.id, [{ fieldPath: "/scope", field: "scope", kind: "field", base: "release", ours: "release", theirs: "never" }]);
+    const before = readFileSync(journeyFile(root, j.id), "utf-8");
+    await expect(handleResolve(j.id, root, { field: "scope", use: "theirs", format: "json" } as never)).rejects.toThrow(/the journey would be invalid \(scope\)/);
+    expect(readFileSync(journeyFile(root, j.id), "utf-8")).toBe(before);
+  });
+
+  it("F2: conflicts list under an unreadable journeys directory is not a clean result (md and json); show is indeterminate", async () => {
+    const root = await plain();
+    const { rmSync, symlinkSync, mkdirSync } = await import("node:fs");
+    rmSync(join(root, ".story", "journeys"), { recursive: true, force: true });
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(root, ".story", "journeys"));
+    const md = (await handleConflictsList(root, "md")).output;
+    expect(md).not.toMatch(/^No conflicts found\.$/m);
+    expect(md).toMatch(/Journey scan incomplete/);
+    const json = JSON.parse((await handleConflictsList(root, "json")).output);
+    expect(json.journeyScanComplete).toBe(false);
+    const { handleConflictsShow } = await import("../../src/cli/commands/conflicts.js");
+    const show = await handleConflictsShow("j-0000000000000001", root, "md");
+    expect(show.output).toMatch(/cannot be found or ruled out/);
+    expect(show.output).not.toMatch(/not found\./);
+  });
+
+  it("F2: a scan budget reached before a conflicted journey is reported, never 'No conflicts found'", async () => {
+    const root = await plain();
+    const dir = join(root, ".story", "journeys");
+    (await import("node:fs")).mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 5005; i++) writeFileSync(join(dir, `pad-${String(i).padStart(5, "0")}.txt`), "");
+    const md = (await handleConflictsList(root, "md")).output;
+    expect(md).toMatch(/the journey scan stopped early \(entries\)/);
+    expect(md).not.toMatch(/^No conflicts found\.$/m);
+    const r = await handleResolve("j-0000000000000001", root, { use: "ours", format: "json" } as never);
+    expect(JSON.parse(r.output).error).toMatch(/cannot be found or ruled out/);
+  }, 60_000);
+
+  it("F3: a conflicted journey reserves its title (unrelated conflict) and both candidates (title conflict)", async () => {
+    const root = await plain();
+    const a = await createJourney(root, { title: "Lambda", scope: "release" });
+    holdConflict(root, a.id, notesConflict);
+    await expect(createJourney(root, { title: "lambda", scope: "release" })).rejects.toThrow(new RegExp(`may get this title \\(${a.id}\\)`));
+    const b = await createJourney(root, { title: "Mu", scope: "release" });
+    holdConflict(root, b.id, titleConflict("Mu", "Nu"));
+    await expect(createJourney(root, { title: "Nu", scope: "release" })).rejects.toThrow(new RegExp(b.id));
+    const c = await createJourney(root, { title: "Xi", scope: "release" });
+    await expect(updateJourney(root, c.id, { title: "MU" })).rejects.toThrow(new RegExp(b.id));
+  });
+
+  it("F4: no direct read of a ref: a FIFO, a symlink and a path-like ref are handled by the bounded scan, without hanging", async () => {
+    const root = await plain();
+    const j = await createJourney(root, { title: "Sigma", scope: "release" });
+    const { symlinkSync } = await import("node:fs");
+    const fifo = join(root, ".story", "journeys", "j-0000000000000099.json");
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+    await expect(updateJourney(root, "j-0000000000000099", { scope: "after" })).rejects.toThrow(/unreadable/);
+    const { rmSync } = await import("node:fs");
+    rmSync(fifo);
+    writeFileSync(join(root, "outside.json"), JSON.stringify({ id: "j-0000000000000098", title: "X", scope: "release", children: [], createdDate: "2026-12-07", _conflicts: notesConflict }));
+    symlinkSync(join(root, "outside.json"), join(root, ".story", "journeys", "j-0000000000000098.json"));
+    await expect(updateJourney(root, "j-0000000000000098", { scope: "after" })).rejects.toThrow(/unreadable/);
+    rmSync(join(root, ".story", "journeys", "j-0000000000000098.json"));
+    for (const ref of ["../outside", `${j.id}/../${j.id}`, "a/b"]) await expect(updateJourney(root, ref, { scope: "after" })).rejects.toThrow(/not found/);
+    expect(readJson(journeyFile(root, j.id)).scope).toBe("release");
+  }, 10_000);
+
+  it("F5: a write the loader would reject as oversized is refused, file unchanged; children have a count cap", async () => {
+    const root = await plain();
+    const j = await createJourney(root, { title: "Tau", scope: "release" });
+    const near = { ...readJson(journeyFile(root, j.id)), extra: "x".repeat(256 * 1024 - 400) };
+    writeFileSync(journeyFile(root, j.id), JSON.stringify(near, null, 2));
+    const before = readFileSync(journeyFile(root, j.id), "utf-8");
+    await expect(updateJourney(root, j.id, { notes: "y".repeat(1000) })).rejects.toThrow(/over the 262144-byte file limit/);
+    expect(readFileSync(journeyFile(root, j.id), "utf-8")).toBe(before);
+    const k = await createJourney(root, { title: "Upsilon", scope: "release" });
+    const full = { ...readJson(journeyFile(root, k.id)), children: Array.from({ length: 1000 }, (_, i) => `T-${String(i + 100).padStart(4, "0")}`) };
+    writeFileSync(journeyFile(root, k.id), JSON.stringify(full, null, 2));
+    const kb = readFileSync(journeyFile(root, k.id), "utf-8");
+    await expect(updateJourney(root, k.id, { addChildren: ["T-001"] })).rejects.toThrow(/at most 1000 children/);
+    expect(readFileSync(journeyFile(root, k.id), "utf-8")).toBe(kb);
+  });
+
+  it("structural: only the journey writer (and two named non-board writers) write anything that names the journeys directory", async () => {
+    const { readdirSync, statSync } = await import("node:fs");
+    const src = join(__dirname, "..", "..", "src");
+    const files: string[] = [];
+    const walk = (d: string) => { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else if (p.endsWith(".ts")) files.push(p); } };
+    walk(src);
+    const ALLOWED: Record<string, string> = {
+      "core/journey-write.ts": "THE journey writer (writeJourneyChecked)",
+      "core/team-setup.ts": "writes .gitattributes text naming journeys/*.json, never a journey file",
+      "cli/commands/merge-driver.ts": "writes git's %A temp file for a journey merge (protocol 6), never a ledger path",
+    };
+    const writers = files.filter((f) => /["'`/]journeys["'`/]/.test(readFileSync(f, "utf-8")) && /\b(atomicWrite|atomicCreate|writeFileSync|writeFile|appendFile|appendFileSync|renameSync|rename)\(/.test(readFileSync(f, "utf-8")));
+    expect(writers.map((f) => f.slice(src.length + 1)).sort()).toEqual(Object.keys(ALLOWED).sort());
+    // Inside the journey writer, the board write primitives appear only in writeJourneyChecked.
+    const w = readFileSync(join(src, "core", "journey-write.ts"), "utf-8");
+    const body = w.slice(w.indexOf("export async function writeJourneyChecked"), w.indexOf("export interface JourneyCreateInput"));
+    expect((w.match(/\batomic(Write|Create)\(/g) ?? []).length).toBe((body.match(/\batomic(Write|Create)\(/g) ?? []).length);
   });
 });

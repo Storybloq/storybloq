@@ -13,7 +13,7 @@
  * registration with the exact driver command. Any gap refuses the write and
  * names the fix. Off team mode there is no guard.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Config } from "../models/config.js";
@@ -22,7 +22,7 @@ import type { Ticket } from "../models/ticket.js";
 import { recordBoardTarget } from "./board-write-recorder.js";
 import { generateCanonicalId } from "./canonical-id.js";
 import { ProjectLoaderError } from "./errors.js";
-import { isActiveJourney, journeyTitleKey, loadJourneys, lookupJourney } from "./journeys.js";
+import { JOURNEY_FILE_MAX_BYTES, isActiveJourney, journeyTitleKey, loadJourneys, lookupJourney } from "./journeys.js";
 import { localDateOf } from "./local-date.js";
 import { ownerLineProblem } from "./owner-fields.js";
 import { atomicCreate, atomicWrite, guardPath, serializeJSON, withProjectLock } from "./project-loader.js";
@@ -105,41 +105,104 @@ export function resolveChildRef(tickets: readonly Ticket[], ref: string): string
 
 const normalise = (xs: readonly string[]): string[] => [...new Set(xs)].sort();
 
-function checkTitle(title: string, others: readonly Journey[]): void {
-  const problem = ownerLineProblem(title);
-  if (problem !== null) refuse(`journey title is not usable: ${problem}`);
-  const key = journeyTitleKey(title);
-  const clash = others.filter((j) => isActiveJourney(j) && journeyTitleKey(j.title) === key);
-  if (clash.length > 0) refuse(`another active journey already has this title (${clash.map((j) => j.id).join(", ")}); titles must be unique`);
-}
+/** Most children one journey may hold (the read side shows 50 per array and counts the rest). */
+export const JOURNEY_CHILDREN_MAX = 1000;
 
 function checkScope(scope: string): JourneyScope {
   if (!(JOURNEY_SCOPES as readonly string[]).includes(scope)) refuse(`scope must be one of ${JOURNEY_SCOPES.join(", ")}`);
   return scope as JourneyScope;
 }
 
-function checkNotes(notes: string): void {
-  if (Buffer.byteLength(notes, "utf-8") > JOURNEY_NOTES_MAX_BYTES) refuse(`notes are over ${JOURNEY_NOTES_MAX_BYTES} bytes`);
+/**
+ * The journeys a write is checked against, from ONE bounded scan: the clean
+ * ones and the schema-valid conflicted ones. A partial scan or an unreadable
+ * file refuses: titles and ids cannot be checked against what was not read.
+ */
+export interface JourneyWriteScan {
+  readonly clean: readonly Journey[];
+  readonly conflicted: readonly Journey[];
 }
 
-/** Every journey on disk must have been read: a partial scan cannot check titles or ids. */
-function completeJourneys(root: string): readonly Journey[] {
+export function journeyWriteScan(root: string): JourneyWriteScan {
   const load = loadJourneys(root);
   if (load.incomplete !== null) refuse(`the journey scan stopped early (${load.incomplete}); fix .story/journeys before writing`);
   const unreadable = load.warnings.filter((w) => w.reason !== "conflict");
   if (unreadable.length > 0) refuse(`${unreadable.length} journey file(s) are unreadable; fix them (storybloq validate) before writing`);
-  return load.journeys;
+  return { clean: load.journeys, conflicted: load.conflicted ?? [] };
 }
 
-async function writeJourneyFile(root: string, journey: Journey, create: boolean): Promise<void> {
-  const parsed = JourneySchema.parse(journey);
-  const story = resolve(root, ".story");
-  const target = join(story, "journeys", `${parsed.id}.json`);
+const isTitleConflict = (c: unknown): c is { ours?: unknown; theirs?: unknown } => {
+  const e = c as { field?: unknown; fieldPath?: unknown } | null;
+  return e !== null && typeof e === "object" && (e.field === "title" || e.fieldPath === "/title" || e.fieldPath === "title");
+};
+
+/**
+ * The title keys another journey reserves: an active journey's own title, and
+ * for a conflicted one whose title is the conflicted field, BOTH candidates.
+ * Conflicted journeys count: resolving an unrelated conflict must never leave
+ * two active journeys with one title.
+ */
+function reservedTitles(j: Journey): string[] {
+  if (!isActiveJourney(j)) return [];
+  const keys = [journeyTitleKey(j.title)];
+  const pending = (j as Record<string, unknown>)._conflicts;
+  if (Array.isArray(pending)) {
+    for (const c of pending) {
+      if (!isTitleConflict(c)) continue;
+      for (const v of [c.ours, c.theirs]) if (typeof v === "string") keys.push(journeyTitleKey(v));
+    }
+  }
+  return keys;
+}
+
+export interface JourneyWriteGate {
+  readonly root: string;
+  readonly config: Config;
+  readonly deps: JourneyWriteDeps;
+  readonly scan: JourneyWriteScan;
+}
+
+/**
+ * THE journey file writer. Every writer (create, update, resolve) passes
+ * through here, under its lock: the team guard, the scan the caller took
+ * under the same lock, field validation (title when it is new, changed or
+ * reactivated; scope, lifecycle and children through the schema; notes and
+ * children bounds), title uniqueness against every other journey including
+ * conflicted ones, and the loader's file ceiling on the exact bytes. Any
+ * refusal writes nothing. A structural row pins that no other src file
+ * writes under .story/journeys.
+ */
+export async function writeJourneyChecked(gate: JourneyWriteGate, next: Record<string, unknown>, prev: Journey | null): Promise<Journey> {
+  assertJourneyWrite(gate.root, gate.config, gate.deps);
+  const children = next.children;
+  if (!Array.isArray(children) || !children.every((c) => typeof c === "string")) refuse("the journey has no children list of ticket ids; nothing written");
+  if ((children as string[]).length > JOURNEY_CHILDREN_MAX) refuse(`a journey holds at most ${JOURNEY_CHILDREN_MAX} children`);
+  const candidate = { ...next, children: normalise(children as string[]) };
+  const parsed = JourneySchema.safeParse(candidate);
+  if (!parsed.success) refuse(`the journey would be invalid (${parsed.error!.issues.map((i) => i.path.join(".") || "(root)").join(", ")}); nothing written`);
+  const journey = parsed.data!;
+  if (journey.notes !== undefined && Buffer.byteLength(journey.notes, "utf-8") > JOURNEY_NOTES_MAX_BYTES) refuse(`notes are over ${JOURNEY_NOTES_MAX_BYTES} bytes`);
+  const titleIsNew = prev === null || prev.title !== journey.title || (!isActiveJourney(prev) && isActiveJourney(journey));
+  if (titleIsNew) {
+    const problem = ownerLineProblem(journey.title);
+    if (problem !== null) refuse(`journey title is not usable: ${problem}`);
+  }
+  if (isActiveJourney(journey)) {
+    const key = journeyTitleKey(journey.title);
+    const others = [...gate.scan.clean, ...gate.scan.conflicted].filter((j) => j.id !== journey.id);
+    const clash = others.filter((j) => reservedTitles(j).includes(key));
+    if (clash.length > 0) refuse(`another active journey already has or may get this title (${clash.map((j) => j.id).join(", ")}); titles must be unique`);
+  }
+  const content = serializeJSON(journey);
+  if (Buffer.byteLength(content, "utf-8") > JOURNEY_FILE_MAX_BYTES) refuse(`the journey would be ${Buffer.byteLength(content, "utf-8")} bytes, over the ${JOURNEY_FILE_MAX_BYTES}-byte file limit; nothing written`);
+  const story = resolve(gate.root, ".story");
+  const target = join(story, "journeys", `${journey.id}.json`);
   await mkdir(join(story, "journeys"), { recursive: true });
   await guardPath(target, story);
-  const content = serializeJSON(parsed);
-  if (create) await atomicCreate(target, content);
+  if (prev === null) await atomicCreate(target, content);
   else await atomicWrite(target, content);
+  publishTrackedAttributes(gate.root, gate.config, gate.deps.git ?? gitRead);
+  return journey;
 }
 
 export interface JourneyCreateInput {
@@ -152,23 +215,18 @@ export interface JourneyCreateInput {
 export async function createJourney(root: string, input: JourneyCreateInput, deps: JourneyWriteDeps = {}): Promise<Journey> {
   let created: Journey | undefined;
   await withProjectLock(root, { strict: true }, async ({ state }) => {
-    assertJourneyWrite(root, state.config, deps);
-    const journeys = completeJourneys(root);
-    const title = input.title.trim();
-    checkTitle(title, journeys);
+    const scan = journeyWriteScan(root);
     const scope = checkScope(input.scope);
-    if (input.notes !== undefined) checkNotes(input.notes);
-    const children = normalise((input.children ?? []).map((r) => resolveChildRef(state.tickets, r)));
-    const taken = new Set(journeys.map((j) => j.id));
+    const children = (input.children ?? []).map((r) => resolveChildRef(state.tickets, r));
+    const taken = new Set([...scan.clean, ...scan.conflicted].map((j) => j.id));
     let id = generateCanonicalId("j");
     for (let i = 0; taken.has(id) || existsSync(join(root, ".story", "journeys", `${id}.json`)); i++) {
       if (i > 16) refuse("could not mint a journey id");
       id = generateCanonicalId("j");
     }
-    const journey: Journey = { id, title, scope, children, ...(input.notes !== undefined ? { notes: input.notes } : {}), createdDate: localDateOf(new Date()) };
-    await writeJourneyFile(root, journey, true);
-    publishTrackedAttributes(root, state.config, deps.git ?? gitRead);
-    created = journey;
+    created = await writeJourneyChecked({ root, config: state.config, deps, scan }, {
+      id, title: input.title.trim(), scope, children, ...(input.notes !== undefined ? { notes: input.notes } : {}), createdDate: localDateOf(new Date()),
+    }, null);
   });
   return created!;
 }
@@ -185,33 +243,19 @@ export interface JourneyUpdateInput {
 export async function updateJourney(root: string, ref: string, input: JourneyUpdateInput, deps: JourneyWriteDeps = {}): Promise<Journey> {
   let updated: Journey | undefined;
   await withProjectLock(root, { strict: true }, async ({ state }) => {
-    assertJourneyWrite(root, state.config, deps);
-    // A journey carrying recorded merge conflicts is resolved first, never edited around.
-    const file = join(root, ".story", "journeys", `${ref.trim()}.json`);
-    if (/^j-/.test(ref.trim()) && existsSync(file)) {
-      let raw: unknown;
-      try { raw = JSON.parse(readFileSync(file, "utf-8")); } catch { raw = null; }
-      const c = (raw as Record<string, unknown> | null)?._conflicts;
-      if (Array.isArray(c) && c.length > 0) refuse(`${ref.trim()} has unresolved merge conflicts; run storybloq resolve ${ref.trim()} first`);
-    }
-    const journeys = completeJourneys(root);
-    const found = lookupJourney(journeys, ref, true);
+    const scan = journeyWriteScan(root);
+    // A journey carrying recorded merge conflicts is resolved first, never edited around. Found through the scan only: no direct file access.
+    const held = lookupJourney(scan.conflicted, ref.trim(), true);
+    if (held.kind === "ok") refuse(`${held.journey.id} has unresolved merge conflicts; run storybloq resolve ${held.journey.id} first`);
+    const found = lookupJourney(scan.clean, ref.trim(), true);
     if (found.kind !== "ok") refuse(found.kind === "ambiguous" ? `"${ref}" matches more than one journey; use its id` : `journey "${ref}" not found`);
     const current = (found as { journey: Journey }).journey;
     const next: Record<string, unknown> = { ...current };
-    if (input.title !== undefined) {
-      const title = input.title.trim();
-      checkTitle(title, journeys.filter((j) => j.id !== current.id));
-      next.title = title;
-    }
+    if (input.title !== undefined) next.title = input.title.trim();
     if (input.scope !== undefined) next.scope = checkScope(input.scope);
-    if (input.notes !== undefined) {
-      checkNotes(input.notes);
-      next.notes = input.notes;
-    }
+    if (input.notes !== undefined) next.notes = input.notes;
     if (input.lifecycle !== undefined) {
       if (!["active", "archived", "deleted"].includes(input.lifecycle)) refuse("lifecycle must be one of active, archived, deleted");
-      if (input.lifecycle === "active" && !isActiveJourney(current)) checkTitle(String(next.title), journeys.filter((j) => j.id !== current.id));
       next.lifecycle = input.lifecycle;
     }
     let children = [...current.children];
@@ -221,25 +265,19 @@ export async function updateJourney(root: string, ref: string, input: JourneyUpd
       children = children.filter((c) => c !== r);
     }
     for (const r of input.addChildren ?? []) children.push(resolveChildRef(state.tickets, r));
-    next.children = normalise(children);
-    await writeJourneyFile(root, next as Journey, false);
-    publishTrackedAttributes(root, state.config, deps.git ?? gitRead);
-    updated = next as Journey;
+    next.children = children;
+    updated = await writeJourneyChecked({ root, config: state.config, deps, scan }, next, current);
   });
   return updated!;
 }
 
 /**
- * T-572 B: writes a journey after `storybloq resolve` (under the caller's
- * conflict-resolution lock). The result must load: schema-valid, children a
- * list of strings, deduplicated and sorted. Remaining `_conflicts` are kept.
+ * T-572 B: the journey write after `storybloq resolve`, under the caller's
+ * conflict-resolution lock, with the config it loaded. The same gate as
+ * update: guard, scan, validation, title uniqueness, size. Remaining
+ * `_conflicts` are kept (`resolveConflicts` drops an emptied list).
  */
-export async function writeResolvedJourney(root: string, journey: Record<string, unknown>): Promise<void> {
-  const children = journey.children;
-  if (!Array.isArray(children) || !children.every((c) => typeof c === "string")) refuse("the resolved journey has no children list of ticket ids; nothing written");
-  // `resolveConflicts` already drops an emptied `_conflicts`; what is left is kept as is.
-  const next = { ...journey, children: normalise(children as string[]) } as Record<string, unknown>;
-  const parsed = JourneySchema.safeParse(next);
-  if (!parsed.success) refuse(`the chosen side leaves the journey invalid (${parsed.error!.issues.map((i) => i.path.join(".") || "(root)").join(", ")}); pick the other side or supply --value`);
-  await writeJourneyFile(root, next as Journey, false);
+export async function writeResolvedJourney(root: string, config: Config, before: Journey, journey: Record<string, unknown>, deps: JourneyWriteDeps = {}): Promise<void> {
+  const scan = journeyWriteScan(root);
+  await writeJourneyChecked({ root, config, deps, scan }, journey, before);
 }

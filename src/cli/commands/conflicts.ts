@@ -177,7 +177,11 @@ function rulingWarningsSection(warnings: readonly string[]): string[] {
 }
 
 /** T-478 / T-522: a not-found under an incomplete scan names the scan, not a flat miss. */
-function notFoundMessage(id: string, arrangementWarnings: readonly string[], rulingWarnings: readonly string[]): string {
+function notFoundMessage(id: string, arrangementWarnings: readonly string[], rulingWarnings: readonly string[], journeyWarnings: readonly string[] = []): string {
+  // T-572 B: under an incomplete journey scan an absent target is indeterminate, never "not found".
+  if (journeyWarnings.length > 0) {
+    return `Entity ${id} cannot be found or ruled out: the journey scan is incomplete (${journeyWarnings.join("; ")}). Run \`storybloq validate\` for details.`;
+  }
   const incomplete: string[] = [];
   if (arrangementWarnings.length > 0) incomplete.push(`Arrangement scan was incomplete (${arrangementWarnings.join("; ")})`);
   if (rulingWarnings.length > 0) incomplete.push(`Ruling scan was incomplete (${rulingWarnings.join("; ")})`);
@@ -195,7 +199,8 @@ export async function handleConflictsList(
   const arrangementScan = loadArrangementsSafe(root);
   const rulingScan = loadRulingsSafe(root);
   const catalogScan = loadCatalogConflictSources(root);
-  const report = hasConflicts(state, arrangementScan.arrangements, rulingScan.rulings, catalogScan.catalogs, conflictedJourneys(root));
+  const journeyScan = journeyConflictScan(root);
+  const report = hasConflicts(state, arrangementScan.arrangements, rulingScan.rulings, catalogScan.catalogs, journeyScan.journeys);
 
   if (format === "json") {
     return {
@@ -206,6 +211,8 @@ export async function handleConflictsList(
           arrangementWarnings: arrangementScan.warnings,
           rulingWarnings: rulingScan.warnings,
           catalogWarnings: catalogScan.warnings,
+          journeyWarnings: journeyScan.warnings,
+          journeyScanComplete: journeyScan.warnings.length === 0,
         },
         null,
         2,
@@ -220,7 +227,8 @@ export async function handleConflictsList(
     // a future raw line from reaching the terminal.
     return {
       output: displayLines([
-        "No conflicts found.",
+        journeyScan.warnings.length === 0 ? "No conflicts found." : "No conflicts found in the records that were read; the journey scan is incomplete, so this is not a clean result.",
+        ...journeyWarningsSection(journeyScan.warnings),
         ...diagnosticsSection(warnings),
         ...arrangementWarningsSection(arrangementScan.warnings),
         ...rulingWarningsSection(rulingScan.warnings),
@@ -253,6 +261,7 @@ export async function handleConflictsList(
   lines.push(...arrangementWarningsSection(arrangementScan.warnings));
   lines.push(...rulingWarningsSection(rulingScan.warnings));
   lines.push(...catalogWarningsSection(catalogScan.warnings));
+  lines.push(...journeyWarningsSection(journeyScan.warnings));
   return { output: displayLines(lines) };
 }
 
@@ -382,12 +391,13 @@ export async function handleConflictsShow(
   // answering in prose hands an automated caller non-JSON on stdout -- the
   // exact parser breakage this issue exists to close. Failure shape matches
   // the sibling handleResolve: {ok: false, error}.
-  const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings, conflictedJourneys(root));
+  const journeyScan = journeyConflictScan(root);
+  const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings, journeyScan.journeys);
   if (target.kind === "missing") {
     // T-478: an incomplete arrangement scan means this id might be one of
     // the unreadable entries, not genuinely nonexistent -- repair-oriented
     // message instead of a flat not-found that could mislead.
-    const message = notFoundMessage(id, arrangementScan.warnings, rulingScan.warnings);
+    const message = notFoundMessage(id, arrangementScan.warnings, rulingScan.warnings, journeyScan.warnings);
     return {
       output: format === "json" ? JSON.stringify({ ok: false, error: message }, null, 2) : displayLine(message),
       exitCode: 1,
@@ -551,6 +561,8 @@ export async function handleResolve(
     receipt?: string;
     /** C-v4.1 3.6: a receipt-opaque conflict by its oc- id, with --keep. */
     receiptConflict?: string;
+    /** T-572 B: the journey write guard's injected running version (rows only). */
+    journeyDeps?: import("../../core/journey-write.js").JourneyWriteDeps;
   },
 ): Promise<CommandResult> {
   const format = options.format ?? "md";
@@ -596,10 +608,11 @@ export async function handleResolve(
     // actually held (same TOCTOU class closed elsewhere in this plan).
     const arrangementScan = loadArrangementsSafe(root);
     const rulingScan = loadRulingsSafe(root);
-    const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings, conflictedJourneys(root));
+    const journeyScan = journeyConflictScan(root);
+    const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings, journeyScan.journeys);
 
     if (target.kind === "missing") {
-      const message = notFoundMessage(id, arrangementScan.warnings, rulingScan.warnings);
+      const message = notFoundMessage(id, arrangementScan.warnings, rulingScan.warnings, journeyScan.warnings);
       output = format === "json"
         ? JSON.stringify({ ok: false, error: message }, null, 2)
         : displayLine(message);
@@ -659,7 +672,7 @@ export async function handleResolve(
       const mutable = { ...target.entity } as Record<string, unknown>;
       result = resolveConflicts(mutable as never, resolveOptions);
       const { writeResolvedJourney } = await import("../../core/journey-write.js");
-      await writeResolvedJourney(root, mutable);
+      await writeResolvedJourney(root, state.config, target.entity as never, mutable, options.journeyDeps ?? {});
       label = target.entity.id;
     } else if (target.kind === "ruling") {
       // T-522: `resolve --use` swaps the whole lifecycle group; the written
@@ -720,7 +733,22 @@ export async function handleResolve(
   return exitCode === 0 ? { output } : { output, exitCode };
 }
 
-/** T-572 B: the journeys a merge left conflicted (the loader skips them as unreadable-until-resolved). */
-function conflictedJourneys(root: string): (Record<string, unknown> & { id: string })[] {
-  return [...(loadJourneys(root).conflicted ?? [])] as (Record<string, unknown> & { id: string })[];
+/**
+ * T-572 B: the journeys a merge left conflicted, with the scan's own
+ * diagnostics: an incomplete scan or an unreadable journey file means a
+ * conflicted journey may be among what was not read, so neither "no
+ * conflicts" nor "not found" can be said.
+ */
+function journeyConflictScan(root: string): { journeys: (Record<string, unknown> & { id: string })[]; warnings: string[] } {
+  const load = loadJourneys(root);
+  const warnings = load.warnings
+    .filter((w) => w.reason !== "conflict")
+    .map((w) => `${sanitizeDisplayPath(w.file)}: ${sanitizeDisplayText(w.message, MAX_PROSE_LENGTH)}`);
+  if (load.incomplete !== null) warnings.unshift(`the journey scan stopped early (${load.incomplete})`);
+  return { journeys: [...(load.conflicted ?? [])] as (Record<string, unknown> & { id: string })[], warnings };
+}
+
+function journeyWarningsSection(warnings: readonly string[]): string[] {
+  if (warnings.length === 0) return [];
+  return ["", `Journey scan incomplete: ${warnings.join("; ")}. A conflicted journey may be among what was not read. Run \`storybloq validate\` for details.`];
 }

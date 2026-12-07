@@ -182,30 +182,37 @@ export async function checkCodexApprovals(ctx: HealthContext, deps: HealthDeps):
   const residualText = residualLine(verdicts, boardPushesIdRefs(ctx, deps));
   const residual = residualText === "" ? "" : ` ${residualText}`;
   const unknownOnly = verdicts.filter((v) => v.unrecognised.length > 0);
+
+  // B2: the result text is composed in ONE place from two independent parts,
+  // (1) the approval finding below and (2) the residual lines computed from
+  // the approved set, so no outcome with an available server can omit (2).
+  let finding: { readonly status: "ok" | "advise" | "error"; readonly text: string };
   if (refusing.length === 0 && unknownOnly.length === 0) {
     const why = verdicts.length === 0
       ? "it sets no approval policy of never"
       : verdicts.every((v) => v.approved.length === 0)
         ? "no Storybloq write tool is enabled in any scope with approval policy never"
         : "every enabled Storybloq write tool is approved in each scope with approval policy never";
-    return okCheck(ID, `The Codex config at ${path} lets Storybloq writes through: ${why}.${residual} ${NOT_CHECKED}`, detail);
-  }
-  if (refusing.length === 0) {
-    return {
-      id: ID,
+    finding = { status: "ok", text: `The Codex config at ${path} lets Storybloq writes through: ${why}.` };
+  } else if (refusing.length === 0) {
+    finding = {
       status: "error",
-      message: `The Codex config at ${path} sets an approval value Storybloq does not recognise for ${named(unknownOnly[0]!.unrecognised)}, so whether a Codex run with approval policy never will refuse Storybloq writes is unknown. ${NOT_CHECKED}`,
-      advice: null,
-      detail: { ...detail, reason: "unknown" },
+      text: `The Codex config at ${path} sets an approval value Storybloq does not recognise for ${named(unknownOnly[0]!.unrecognised)}, so whether a Codex run with approval policy never will refuse Storybloq writes is unknown.`,
     };
+  } else {
+    const parts = refusing.map((v) => {
+      const n = v.missing.length + v.explicit.length;
+      const fixes: string[] = [];
+      if (v.missing.length > 0) fixes.push(`${v.missing.length} have no approval; run \`storybloq setup --client codex --approve-writes\``);
+      if (v.explicit.length > 0) fixes.push(`${v.explicit.length} are set to require approval in your config (${named(v.explicit)}); setup keeps those, so change them by hand if you want unattended writes`);
+      if (v.unrecognised.length > 0) fixes.push(`${v.unrecognised.length} carry a value Storybloq does not recognise (${named(v.unrecognised)})`);
+      return `A Codex run using ${v.scope} will refuse Storybloq writes: approval policy is never and ${n} write tools need approval (${fixes.join("; ")}).`;
+    });
+    finding = { status: "advise", text: parts.join(" ") };
   }
-  const parts = refusing.map((v) => {
-    const n = v.missing.length + v.explicit.length;
-    const fixes: string[] = [];
-    if (v.missing.length > 0) fixes.push(`${v.missing.length} have no approval; run \`storybloq setup --client codex --approve-writes\``);
-    if (v.explicit.length > 0) fixes.push(`${v.explicit.length} are set to require approval in your config (${named(v.explicit)}); setup keeps those, so change them by hand if you want unattended writes`);
-    if (v.unrecognised.length > 0) fixes.push(`${v.unrecognised.length} carry a value Storybloq does not recognise (${named(v.unrecognised)})`);
-    return `A Codex run using ${v.scope} will refuse Storybloq writes: approval policy is never and ${n} write tools need approval (${fixes.join("; ")}).`;
-  });
-  return adviseCheck(ID, `${parts.join(" ")}${residual} ${NOT_CHECKED}`, detail);
+
+  const text = `${finding.text}${residual} ${NOT_CHECKED}`;
+  if (finding.status === "ok") return okCheck(ID, text, detail);
+  if (finding.status === "advise") return adviseCheck(ID, text, detail);
+  return { id: ID, status: "error", message: text, advice: null, detail: { ...detail, reason: "unknown" } };
 }

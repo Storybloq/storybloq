@@ -142,4 +142,35 @@ describe("ISS-1489: codex-approvals", () => {
     expect(c.message).toContain("run this repository's git commit hooks");
     expect(c.message).not.toContain("id ref");
   });
+
+  describe("B2: every outcome with an available server carries the residual lines of its approved tools", () => {
+    const TC = `[mcp_servers.storybloq.tools.storybloq_ticket_create]\napproval_mode = "approve"\n`;
+    const tool = (name: string, value: string) => `[mcp_servers.storybloq.tools.${name}]\napproval_mode = ${value}\n`;
+    const server = (enabled: string, extra = "") => `[mcp_servers.storybloq]\ncommand = "storybloq"\n${extra}enabled_tools = [${enabled}]\n`;
+    const COMMIT = "Pre-approved Storybloq writes in top level run this repository's git commit hooks";
+    const PUSH = "Pre-approved creates in top level push an id ref to the configured remote";
+    const GIT_REFS = JSON.stringify({ team: { enabled: true, idAllocator: "git-refs" } });
+    const cases: [string, string, string][] = [
+      ["ok", "ok", server(`"storybloq_ticket_create"`) + TC],
+      ["advise, missing", "advise", server(`"storybloq_ticket_create", "storybloq_ticket_update"`) + TC],
+      ["advise, explicit", "advise", server(`"storybloq_ticket_create", "storybloq_ticket_update"`) + TC + tool("storybloq_ticket_update", `"prompt"`)],
+      ["error, unknown only", "error", server(`"storybloq_ticket_create", "storybloq_ticket_update"`) + TC + tool("storybloq_ticket_update", "7")],
+      ["mixed", "advise", server(`"storybloq_ticket_create", "storybloq_ticket_update", "storybloq_note_update", "storybloq_issue_update"`) + TC + tool("storybloq_ticket_update", `"prompt"`) + tool("storybloq_note_update", "7")],
+    ];
+    it.each(cases)("%s", async (_name, status, body) => {
+      const c = await checkCodexApprovals(ctxFor(), stubDeps({ files: { [CFG]: `approval_policy = "never"\n${body}`, "/repo/.story/config.json": GIT_REFS } }));
+      expect(c.status).toBe(status);
+      expect(c.message).toContain(COMMIT);
+      expect(c.message).toContain(PUSH);
+    });
+    it.each([
+      // A storybloq tools table would itself define mcp_servers.storybloq, so absence has none.
+      ["server absent", `approval_policy = "never"\n[mcp_servers.other]\ncommand = "x"\n${tool("storybloq_ticket_create", `"approve"`).replace("storybloq.tools", "other.tools")}`],
+      ["server disabled", `approval_policy = "never"\n[mcp_servers.storybloq]\ncommand = "storybloq"\nenabled = false\n${TC}`],
+    ])("skip, %s: neither line", async (_name, text) => {
+      const c = await checkCodexApprovals(ctxFor(), stubDeps({ files: { [CFG]: text, "/repo/.story/config.json": GIT_REFS } }));
+      expect(c.status).toBe("skip");
+      expect(c.message).not.toContain("Pre-approved");
+    });
+  });
 });

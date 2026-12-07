@@ -1,0 +1,253 @@
+/**
+ * T-570 release gate, change 1: the classifier, the exception matcher and the
+ * row, report and exit contract. Pure: recorded Vitest JSON report shapes.
+ */
+import { describe, it, expect } from "vitest";
+import { classifyAttempt, fileVerdict, nextStep, rerunArgs, type AttemptResult } from "../../scripts/release-gate/classify.js";
+import { applyExceptions, parseExceptions, type ExceptionContext, type ExceptionEntry } from "../../scripts/release-gate/exceptions.js";
+import { buildReport, exitCodeOf, packageRow, renderMarkdown, rowsFor } from "../../scripts/release-gate/contract.js";
+
+const F = "/repo/storybloq/test/a.test.ts";
+const G = "/repo/storybloq/test/b.test.ts";
+const T1 = "suite > slow test";
+const T2 = "suite > other test";
+const TIMEOUT = "Error: Test timed out in 5000ms.\nIf this is a long-running test, pass a timeout value";
+const HOOK = "Error: Hook timed out in 10000ms.";
+
+type Test = { name: string; status: string; messages?: string[] };
+function fileResult(name: string, tests: Test[], extra: { status?: string; message?: string } = {}) {
+  const failed = tests.some((t) => t.status === "failed") || extra.message !== undefined;
+  return {
+    name,
+    status: extra.status ?? (failed ? "failed" : "passed"),
+    message: extra.message ?? "",
+    assertionResults: tests.map((t) => ({ fullName: t.name, status: t.status, failureMessages: t.messages ?? [] })),
+  };
+}
+function attempt(files: ReturnType<typeof fileResult>[], exitCode?: number): AttemptResult {
+  const failed = files.some((f) => f.status === "failed");
+  return classifyAttempt({ report: { testResults: files }, exitCode: exitCode ?? (failed ? 1 : 0) });
+}
+const timeoutF = () => attempt([fileResult(F, [{ name: T1, status: "failed", messages: [TIMEOUT] }, { name: T2, status: "passed" }])]);
+const passF = () => attempt([fileResult(F, [{ name: T1, status: "passed" }, { name: T2, status: "passed" }])]);
+
+const SIG = "Error: Test timed out in Nms.";
+const entry = (over: Partial<ExceptionEntry> = {}): ExceptionEntry => ({
+  file: F, test: T1, signature: SIG, issue: "ISS-1", rationale: "load", acceptedBy: "cpm-1f", release: "1.20.0", fingerprint: "abc", ...over,
+});
+const ctx = (over: Partial<ExceptionContext> = {}): ExceptionContext => ({
+  release: "1.20.0", fingerprintOf: () => "abc", issueStatus: () => "open", ...over,
+});
+
+describe("classifyAttempt", () => {
+  it("a test timeout is rerunnable, with the number removed from the signature", () => {
+    const a = timeoutF();
+    expect(a.failures).toEqual([{ file: F, test: T1, kind: "test-timeout", signature: SIG }]);
+    expect(a.problems).toEqual([]);
+  });
+
+  it("a hook timeout is its own kind", () => {
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: [HOOK] }])]);
+    expect(a.failures[0]!.kind).toBe("hook-timeout");
+  });
+
+  it("an assertion blocks whatever its duration", () => {
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: ["AssertionError: expected 1 to be 2"] }])]);
+    expect(a.failures[0]!.kind).toBe("blocking");
+  });
+
+  it("a test with a timeout and an assertion blocks", () => {
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: [TIMEOUT, "AssertionError: x"] }])]);
+    expect(a.failures[0]!.kind).toBe("blocking");
+  });
+
+  it("a failed file with no failed test (worker crash) blocks", () => {
+    const a = attempt([fileResult(F, [], { status: "failed" })]);
+    expect(a.failures).toEqual([expect.objectContaining({ file: F, test: null, kind: "blocking" })]);
+  });
+
+  it("a collection error (file-level message) blocks even beside a timeout", () => {
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: [TIMEOUT] }], { message: "SyntaxError: Unexpected token" })]);
+    expect(a.failures.map((f) => f.kind)).toEqual(["test-timeout", "blocking"]);
+    expect(fileVerdict(F, [a]).outcome).toBe("blocking");
+  });
+
+  it("a malformed report is a problem (blocking), one status", () => {
+    for (const report of [null, {}, { testResults: "x" }, { testResults: [{ name: F }] }, { testResults: [{ name: F, assertionResults: [null] }] }]) {
+      const a = classifyAttempt({ report, exitCode: 1 });
+      expect(a.problems.length).toBeGreaterThan(0);
+      expect(a.problems[0]).toMatch(/^malformed report/);
+      expect(fileVerdict(F, [a]).outcome).toBe("blocking");
+    }
+  });
+
+  it("incomplete discovery is a problem", () => {
+    const a = classifyAttempt({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, expectedFiles: [F, G] });
+    expect(a.problems).toEqual(["incomplete discovery: 1 expected file(s) not reported"]);
+    expect(fileVerdict(F, [a]).outcome).toBe("blocking");
+  });
+
+  it("a non-zero exit with no reported failure is unexplained", () => {
+    const a = attempt([fileResult(F, [{ name: T1, status: "passed" }])], 1);
+    expect(a.problems).toEqual(["unexplained exit 1 with no reported failure"]);
+  });
+
+  it("a missing prerequisite blocks and is marked, even when it looks like a timeout", () => {
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: ["Error: ENOENT: no such file '/repo/storybloq/.eval-dist/eval-mcp.js'"] }])]);
+    expect(a.failures[0]!.kind).toBe("blocking");
+    expect(a.failures[0]!.signature).toMatch(/^prerequisite: /);
+  });
+
+  it("a timeout whose message names a missing prerequisite blocks, never rerunnable", () => {
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: ["Error: Test timed out in 5000ms waiting for .eval-dist/eval-mcp.js"] }])]);
+    expect(a.failures[0]).toMatchObject({ kind: "blocking", signature: expect.stringMatching(/^prerequisite: /) });
+    expect(nextStep(F, [a])).toBe("done");
+  });
+});
+
+describe("fileVerdict and the rerun sequence", () => {
+  it("passes on the first attempt", () => {
+    expect(fileVerdict(F, [passF()]).outcome).toBe("pass");
+    expect(nextStep(F, [passF()])).toBe("done");
+  });
+
+  it("timeout, then a passing rerun alone, is reclassified", () => {
+    expect(nextStep(F, [timeoutF()])).toBe("rerun-alone");
+    const v = fileVerdict(F, [timeoutF(), passF()]);
+    expect(v).toMatchObject({ outcome: "reclassified", attempts: 2, longTimeout: false });
+  });
+
+  it("timeout, timeout, then a passing long rerun is reclassified with the long timeout flagged", () => {
+    expect(nextStep(F, [timeoutF(), timeoutF()])).toBe("rerun-long");
+    expect(rerunArgs("rerun-long")).toEqual(["--testTimeout=120000", "--hookTimeout=120000"]);
+    expect(fileVerdict(F, [timeoutF(), timeoutF(), passF()])).toMatchObject({ outcome: "reclassified", longTimeout: true });
+  });
+
+  it("timeout, timeout, timeout: exhausted, blocking, no further step", () => {
+    const v = fileVerdict(F, [timeoutF(), timeoutF(), timeoutF()]);
+    expect(v).toMatchObject({ outcome: "blocking", reason: "still timing out with the long timeouts" });
+    expect(nextStep(F, [timeoutF(), timeoutF(), timeoutF()])).toBe("done");
+  });
+
+  it("timeout, then assertion, then pass: blocks permanently", () => {
+    const assertion = attempt([fileResult(F, [{ name: T1, status: "failed", messages: ["AssertionError: boom"] }])]);
+    expect(fileVerdict(F, [timeoutF(), assertion, passF()]).outcome).toBe("blocking");
+    expect(nextStep(F, [timeoutF(), assertion])).toBe("done");
+  });
+
+  it("timeout, then a crash: blocks", () => {
+    const crash = attempt([fileResult(F, [], { status: "failed" })]);
+    expect(fileVerdict(F, [timeoutF(), crash]).outcome).toBe("blocking");
+  });
+
+  it("U1: a passing rerun in which the affected test was SKIPPED is not a pass", () => {
+    const skipped = attempt([fileResult(F, [{ name: T1, status: "skipped" }, { name: T2, status: "passed" }])]);
+    const v = fileVerdict(F, [timeoutF(), skipped]);
+    expect(v.outcome).toBe("blocking");
+    expect(v.reason).toMatch(/did not execute and pass 1 affected test/);
+  });
+
+  it("U1: a rerun that omits the affected test entirely is not a pass", () => {
+    const missing = attempt([fileResult(F, [{ name: T2, status: "passed" }])]);
+    expect(fileVerdict(F, [timeoutF(), missing]).outcome).toBe("blocking");
+  });
+
+  it("a rerun that does not report the file blocks", () => {
+    const other = attempt([fileResult(G, [{ name: T1, status: "passed" }])]);
+    expect(fileVerdict(F, [timeoutF(), other])).toMatchObject({ outcome: "blocking", reason: "attempt 2 did not report the file" });
+  });
+});
+
+describe("exceptions", () => {
+  const reclassified = () => fileVerdict(F, [timeoutF(), passF()]);
+
+  it("a live entry accepts a reclassified file", () => {
+    expect(applyExceptions(reclassified(), [entry()], ctx())).toEqual({ kind: "accepted", entries: [entry()] });
+  });
+
+  it("no entry, another test's entry, or another signature is OWED", () => {
+    for (const list of [[], [entry({ test: T2 })], [entry({ signature: "Error: Hook timed out in Nms." })], [entry({ file: G })]]) {
+      expect(applyExceptions(reclassified(), list, ctx()).kind).toBe("owed");
+    }
+  });
+
+  it("an entry for another release, a changed fingerprint, or a closed issue is OWED", () => {
+    expect(applyExceptions(reclassified(), [entry({ release: "1.16.0" })], ctx())).toMatchObject({ kind: "owed", reasons: [expect.stringMatching(/re-review/)] });
+    expect(applyExceptions(reclassified(), [entry()], ctx({ fingerprintOf: () => "def" }))).toMatchObject({ kind: "owed", reasons: [expect.stringMatching(/changed/)] });
+    expect(applyExceptions(reclassified(), [entry()], ctx({ fingerprintOf: () => undefined })).kind).toBe("owed");
+    for (const s of ["resolved", "closed", undefined] as const) {
+      expect(applyExceptions(reclassified(), [entry()], ctx({ issueStatus: () => s })).kind).toBe("owed");
+    }
+  });
+
+  it("U1: exhausted timeouts with a live entry are never accepted", () => {
+    const v = fileVerdict(F, [timeoutF(), timeoutF(), timeoutF()]);
+    expect(applyExceptions(v, [entry()], ctx())).toMatchObject({ kind: "not-applicable" });
+    expect(packageRow([v], [entry()], ctx()).row.status).toBe("FAIL");
+  });
+
+  it("U1: a skipped affected test with a live entry is never accepted", () => {
+    const skipped = attempt([fileResult(F, [{ name: T1, status: "skipped" }])]);
+    expect(packageRow([fileVerdict(F, [timeoutF(), skipped])], [entry()], ctx()).row.status).toBe("FAIL");
+  });
+
+  it("parseExceptions rejects a malformed list and prerequisite entries, never treating them as empty", () => {
+    expect(parseExceptions(null).errors).toEqual(["exceptions file: no exceptions array"]);
+    expect(parseExceptions({ exceptions: [{ file: F }] }).errors[0]).toMatch(/missing test, signature/);
+    expect(parseExceptions({ exceptions: [entry({ signature: "prerequisite: Error: ENOENT" })] }).errors[0]).toMatch(/prerequisite/);
+    expect(parseExceptions({ exceptions: [entry()] })).toEqual({ entries: [entry()], errors: [] });
+  });
+});
+
+describe("contract", () => {
+  it("exit codes: 0 all pass, 1 any fail, 2 owed, 3 incomplete", () => {
+    expect(exitCodeOf(["PASS", "PASS"])).toBe(0);
+    expect(exitCodeOf(["PASS", "FAIL", "OWED", "INCOMPLETE"])).toBe(1);
+    expect(exitCodeOf(["PASS", "OWED", "INCOMPLETE"])).toBe(2);
+    expect(exitCodeOf(["PASS", "INCOMPLETE"])).toBe(3);
+  });
+
+  it("phases select their rows; R16 and R15 only in candidate, R14 only in registry", () => {
+    expect(rowsFor("candidate").map((r) => r.id)).toContain("R16");
+    expect(rowsFor("pre-bump").map((r) => r.id)).not.toContain("R15");
+    expect(rowsFor("registry").map((r) => r.id)).toEqual(["R1", "R2", "R9", "R14"]);
+  });
+
+  it("a required row with no result is INCOMPLETE and the phase does not pass", () => {
+    const results = rowsFor("registry").filter((r) => r.id !== "R14").map((r) => ({ id: r.id, status: "PASS" as const, detail: [] }));
+    const report = buildReport({ phase: "registry", commit: "c", results });
+    expect(report.rows.find((r) => r.id === "R14")!.status).toBe("INCOMPLETE");
+    expect(report.exitCode).toBe(3);
+    expect(report.summary).toMatch(/NOT PASSED \(0 fail, 0 owed, 1 incomplete\)/);
+  });
+
+  it("all required rows passing is phase success, labelled not release approval", () => {
+    const results = rowsFor("registry").map((r) => ({ id: r.id, status: "PASS" as const, detail: [] }));
+    const report = buildReport({ phase: "registry", commit: "c", digest: "sha512-x", results });
+    expect(report.exitCode).toBe(0);
+    expect(report.summary).toMatch(/not release approval/);
+    expect(renderMarkdown(report)).toMatch(/sha512-x/);
+  });
+
+  it("a result for a row outside the phase, or a duplicate, throws", () => {
+    expect(() => buildReport({ phase: "registry", commit: "c", results: [{ id: "R16", status: "PASS", detail: [] }] })).toThrow(/not part of phase/);
+    expect(() => buildReport({ phase: "registry", commit: "c", results: [{ id: "R1", status: "PASS", detail: [] }, { id: "R1", status: "PASS", detail: [] }] })).toThrow(/duplicate/);
+  });
+
+  it("the package row: blocking FAILs, an unaccepted reclassification is OWED, an accepted one PASSes and is named", () => {
+    const rec = fileVerdict(F, [timeoutF(), timeoutF(), passF()]);
+    expect(packageRow([rec], [], ctx()).row.status).toBe("OWED");
+    const accepted = packageRow([rec, fileVerdict(G, [attempt([fileResult(G, [{ name: T1, status: "passed" }])])])], [entry()], ctx());
+    expect(accepted.row).toMatchObject({ status: "PASS", detail: [expect.stringMatching(/accepted .*slow test \(ISS-1\)/)] });
+    expect(accepted.longTimeout).toEqual([`${F} > ${T1}`]);
+    expect(packageRow([], [], ctx()).row.status).toBe("INCOMPLETE");
+  });
+
+  it("the report never says passed while anything is OWED", () => {
+    const results = rowsFor("registry").map((r) => ({ id: r.id, status: (r.id === "R14" ? "OWED" : "PASS") as "OWED" | "PASS", detail: r.id === "R14" ? ["no final candidate report"] : [] }));
+    const report = buildReport({ phase: "registry", commit: "c", results });
+    expect(report.exitCode).toBe(2);
+    expect(renderMarkdown(report)).toMatch(/NOT PASSED/);
+    expect(renderMarkdown(report)).not.toMatch(/every required row passed/);
+  });
+});

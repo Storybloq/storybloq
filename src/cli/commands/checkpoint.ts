@@ -20,14 +20,14 @@ import {
 } from "../../core/checkpoint-lifecycle.js";
 import { enableCheckpoints } from "../../core/checkpoint-enable.js";
 import { CHECKPOINT_KINDS, hasOwnerCheckpoint } from "../../core/owner-checkpoint.js";
-import { checkpointSummary, type CheckpointSummary } from "../../core/checkpoint-display.js";
-import { escapeMarkdownInline, formatCheckpointLine, successEnvelope } from "../../core/output-formatter.js";
+import { checkpointSummary, waitingSummaries, type CheckpointSummary } from "../../core/checkpoint-display.js";
+import { escapeMarkdownInline, formatCheckpointLine, formatWaiting, successEnvelope } from "../../core/output-formatter.js";
 import { sanitizeDisplayText } from "../../core/display-text.js";
 import { displayIdOf } from "../../core/resolver.js";
 import type { Ticket } from "../../models/ticket.js";
 import type { OutputFormat } from "../../models/types.js";
 import { CliValidationError, todayISO } from "../helpers.js";
-import type { CommandResult } from "../types.js";
+import type { CommandContext, CommandResult } from "../types.js";
 
 function done(verb: string, ticket: Ticket, format: OutputFormat, extra: Record<string, unknown> = {}): CommandResult {
   const summary = checkpointSummary(ticket);
@@ -264,4 +264,9 @@ export async function handleCheckpointList(format: OutputFormat, root: string, o
   if (format === "json") return { output: JSON.stringify(successEnvelope(all), null, 2) };
   if (all.length === 0) return { output: "No owner checkpoints." };
   return { output: all.map(formatCheckpointLine).join("\n") };
+}
+
+/** ISS-1436: `storybloq waiting`, the pending owner checkpoints oldest first. */
+export function handleWaiting(ctx: CommandContext): CommandResult {
+  return { output: formatWaiting(waitingSummaries(ctx.state.tickets, ctx.state), ctx.format) };
 }

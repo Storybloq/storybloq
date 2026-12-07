@@ -10,6 +10,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 
 - **init** (--name?, --force?, --type?, --language?, --node?, --format?) - Initialize a new .story/ project
 - **status** (--format?, --client-task-id?, --compact?) - Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to enabled, daemonState, deliveryMode, pendingMessages, unacknowledgedCritical, nextActions.
+- **waiting** (--node?, --format?) - Pending owner checkpoints, oldest first: recommendation, default if unanswered, due date
 - **ticket list** (--status?, --phase?, --type?, --priority?, --waiting-on?, --format?, --node?) - List tickets with optional filters
 - **ticket get <id>** (--format?) - Get ticket details by ID
 - **ticket next** (--format?, --count?) - Suggest next ticket(s) to work on
@@ -88,7 +89,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ruling list** (--scope-tag?, --superseded?, --status?, --format?) - List rulings by scope tag or status; --format md renders Decisions
 - **ruling current** (--scope?, --format?) - What binds now: chain heads by tag
 - **ruling get <id>** (--format?) - Get a ruling: lifecycle, digest and chain status
-- **ruling create** (--text, --attribution, --date, --scope-tag?, --cites?, --cites-answer?, --answers?, --answers-generation?, --answers-revision?, --answers-digest?, --answers-artifact?, --client-task-id?, --context?, --alternatives?, --consequences?, --reconsider-when?, --as-question?, --supersedes?, --extends?, --unrelated?, --format?, --commit?) - Record a ruling verbatim; --cites adds it to the named items
+- **ruling create** (--text, --attribution, --date, --scope-tag?, --cites?, --cites-answer?, --answers?, --answers-generation?, --answers-revision?, --answers-digest?, --answers-artifact?, --client-task-id?, --context?, --alternatives?, --consequences?, --reconsider-when?, --as-question?, --supersedes?, --extends?, --unrelated?, --format?, --commit?) - Record a ruling verbatim; --cites adds it to the named items; --answers answers a checkpoint (a proposal never does)
 - **ruling supersede <id>** (--with?, --text?, --attribution?, --date?, --scope-tag?, --client-task-id?, --branch?, --context?, --alternatives?, --consequences?, --reconsider-when?, --as-question?, --extends?, --unrelated?, --format?, --commit?) - Supersede with an existing ruling (--with) or a new one; --branch records a second successor
 - **ruling propose** (--text, --attribution, --date, --scope-tag?, --for?, --proposes-to-supersede?, --client-task-id?, --context?, --alternatives?, --consequences?, --reconsider-when?, --as-question?, --extends?, --unrelated?, --format?, --commit?) - Propose a ruling; binds nothing until accepted; --for names items cited at accept
 - **ruling accept <id>** (--revision, --attribution, --date, --branch?, --client-task-id?, --format?, --commit?) - Accept a proposal; cites it from each --for item in one transaction. --revision is the reviewed digest, not proof of approval

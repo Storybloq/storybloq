@@ -24,6 +24,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--format", "--client-task-id", "--compact"],
   },
   {
+    name: "waiting",
+    description: "Pending owner checkpoints, oldest first: recommendation, default if unanswered, due date",
+    usage: "storybloq waiting [--node <value>] [--format <json|md>]",
+    flags: ["--node", "--format"],
+  },
+  {
     name: "ticket list",
     description: "List tickets with optional filters",
     usage: "storybloq ticket list [--status <value>] [--phase <value>] [--type <value>] [--priority <value>] [--waiting-on <value>] [--format <json|md>] [--node <value>]",
@@ -494,7 +500,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "ruling create",
-    description: "Record a ruling verbatim; --cites adds it to the named items",
+    description: "Record a ruling verbatim; --cites adds it to the named items; --answers answers a checkpoint (a proposal never does)",
     usage: "storybloq ruling create --text <value> --attribution <owner-direct|owner-via-manager-with-owner-veto|manager-delegated> --date <value> [--scope-tag <value>] [--cites <value>] [--cites-answer <value>] [--answers <id>] [--answers-generation <number>] [--answers-revision <number>] [--answers-digest <value>] [--answers-artifact <value>] [--client-task-id <value>] [--context <value>] [--alternatives <value>] [--consequences <value>] [--reconsider-when <value>] [--as-question] [--supersedes <id>] [--extends <id>] [--unrelated] [--commit] [--format <json|md>]",
     flags: ["--text", "--attribution", "--date", "--scope-tag", "--cites", "--cites-answer", "--answers", "--answers-generation", "--answers-revision", "--answers-digest", "--answers-artifact", "--client-task-id", "--context", "--alternatives", "--consequences", "--reconsider-when", "--as-question", "--supersedes", "--extends", "--unrelated", "--format", "--commit"],
   },

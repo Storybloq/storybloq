@@ -27,9 +27,17 @@ export interface CheckpointSummary {
   readonly notice?: string;
   /** T-538: pending with every prerequisite released; present only when the caller passed the project. */
   readonly ready?: boolean;
+  /** ISS-1436: the owner-facing guidance, each only when set. */
+  readonly recommendation?: string;
+  readonly defaultOnSilence?: string;
+  readonly dueAt?: string;
+  /** ISS-1436: pending, with a due date the clock has reached. */
+  readonly pastDue?: true;
+  /** ISS-1436: when the checkpoint was first asked (its first history entry), for oldest-first order. */
+  readonly askedAt?: string;
 }
 
-export function checkpointSummary(ticket: Ticket, project?: { isBlocked(ticket: Ticket): boolean }): CheckpointSummary | null {
+export function checkpointSummary(ticket: Ticket, project?: { isBlocked(ticket: Ticket): boolean }, now: Date = new Date()): CheckpointSummary | null {
   const state = checkpointState(ticket);
   if (state === null) return null;
   const id = displayIdOf(ticket);
@@ -51,16 +59,36 @@ export function checkpointSummary(ticket: Ticket, project?: { isBlocked(ticket: 
     ...(mode.kind !== "unsupported" && mode.guided ? { guided: true as const } : {}),
     ...(notice !== undefined ? { notice } : {}),
     ...(project !== undefined ? { ready: checkpointReady(project, ticket) } : {}),
+    ...(cp.recommendation !== undefined ? { recommendation: cp.recommendation } : {}),
+    ...(cp.defaultOnSilence !== undefined ? { defaultOnSilence: cp.defaultOnSilence } : {}),
+    ...(cp.dueAt !== undefined ? { dueAt: cp.dueAt } : {}),
+    ...(state === "pending" && cp.dueAt !== undefined && now.getTime() >= Date.parse(cp.dueAt) ? { pastDue: true as const } : {}),
+    ...(cp.history[0] !== undefined ? { askedAt: cp.history[0].at } : {}),
   };
 }
 
-export type CheckpointCounts = Record<CheckpointDisplayState, number>;
+/** ISS-1436: every state's count, plus the pending checkpoints past due that name a default. */
+export type CheckpointCounts = Record<CheckpointDisplayState, number> & { pastDueWithDefault: number };
 
-export function checkpointCounts(tickets: readonly Ticket[]): CheckpointCounts {
-  const counts: CheckpointCounts = { pending: 0, approved: 0, retired: 0, unrecognized: 0 };
+export function checkpointCounts(tickets: readonly Ticket[], now: Date = new Date()): CheckpointCounts {
+  const counts: CheckpointCounts = { pending: 0, approved: 0, retired: 0, unrecognized: 0, pastDueWithDefault: 0 };
   for (const t of tickets) {
     const s = checkpointState(t);
     if (s !== null) counts[s]++;
+    if (s === "pending") {
+      const sum = checkpointSummary(t, undefined, now);
+      if (sum?.pastDue && sum.defaultOnSilence !== undefined) counts.pastDueWithDefault++;
+    }
   }
   return counts;
+}
+
+/** ISS-1436: the pending checkpoints, oldest first (by when first asked, then id). */
+export function waitingSummaries(tickets: readonly Ticket[], project?: { isBlocked(ticket: Ticket): boolean }, now: Date = new Date()): CheckpointSummary[] {
+  const out: CheckpointSummary[] = [];
+  for (const t of tickets) {
+    const sum = checkpointSummary(t, project, now);
+    if (sum !== null && sum.state === "pending") out.push(sum);
+  }
+  return out.sort((a, b) => (a.askedAt ?? "").localeCompare(b.askedAt ?? "") || a.id.localeCompare(b.id));
 }

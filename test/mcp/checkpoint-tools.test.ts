@@ -183,7 +183,7 @@ describe("checkpoints on ticket get, ticket list and status (T-537 S5)", () => {
     expect(list).toMatch(/T-001: plain \(p0\)/);
 
     expect(formatStatus(state, "md")).toContain("Checkpoints: 1 pending, 1 approved, 0 retired");
-    expect(JSON.parse(formatStatus(state, "json")).data.checkpoints).toEqual({ pending: 1, approved: 1, retired: 0, unrecognized: 0 });
+    expect(JSON.parse(formatStatus(state, "json")).data.checkpoints).toEqual({ pending: 1, approved: 1, retired: 0, unrecognized: 0, pastDueWithDefault: 0 });
 
     const listed = JSON.parse((await handleCheckpointList("json", root, { state: "pending" })).output).data;
     expect(listed.map((s: { id: string }) => s.id)).toEqual([pending.id]);
@@ -217,6 +217,6 @@ describe("checkpoints on ticket get, ticket list and status (T-537 S5)", () => {
     await initProject(root, { name: "t537" });
     const { state } = await loadProject(root);
     expect(formatStatus(state, "md")).not.toContain("Checkpoints:");
-    expect(JSON.parse(formatStatus(state, "json")).data.checkpoints).toEqual({ pending: 0, approved: 0, retired: 0, unrecognized: 0 });
+    expect(JSON.parse(formatStatus(state, "json")).data.checkpoints).toEqual({ pending: 0, approved: 0, retired: 0, unrecognized: 0, pastDueWithDefault: 0 });
   });
 });

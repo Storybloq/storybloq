@@ -82,6 +82,7 @@ async function runCli(taskLocal = false): Promise<void> {
     registerInitCommand,
     registerBusCommand,
     registerStatusCommand,
+    registerWaitingCommand,
     registerPhaseCommand,
     registerTicketCommand,
     registerIssueCommand,
@@ -268,6 +269,7 @@ async function runCli(taskLocal = false): Promise<void> {
   cli = registerInitCommand(cli);
   cli = registerBusCommand(cli);
   cli = registerStatusCommand(cli);
+  cli = registerWaitingCommand(cli);
   cli = registerPhaseCommand(cli);
   cli = registerTicketCommand(cli);
   cli = registerIssueCommand(cli);

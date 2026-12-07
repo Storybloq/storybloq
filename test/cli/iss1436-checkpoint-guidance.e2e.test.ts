@@ -95,4 +95,22 @@ describe("ISS-1436: guidance flags on the checkpoint commands", () => {
     }
     expect(JSON.stringify(checkpointOnDisk(dir, id))).toBe(before);
   });
+
+  it("C4: waiting is wired: text in owner language and JSON with the same summary", () => {
+    const dir = checkpointsProject();
+    const made = run(dir, "checkpoint", "create", "--title", "Ship decision", "--owner", "owner", "--kind", "decision", "--question", "Ship it?", "--recommendation", "Yes", "--default-on-silence", "Ship", "--due", "2099-01-01T00:00:00Z");
+    expect(made.code, made.out).toBe(0);
+    const text = run(dir, "waiting");
+    expect(text.code, text.out).toBe(0);
+    expect(text.out).toContain("Waiting on the owner (1), oldest first:");
+    expect(text.out).toContain("  Recommended: Yes");
+    expect(text.out).toContain("  If no answer: Ship");
+    expect(text.out).toMatch(/\n  Due: 2099-01-01T00:00:00(\.000)?Z\n/);
+    const json = run(dir, "waiting", "--format", "json");
+    expect(json.code, json.out).toBe(0);
+    const w = (JSON.parse(json.out) as { data: { waiting: Array<Record<string, unknown>> } }).data.waiting;
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ title: "Ship decision", recommendation: "Yes", defaultOnSilence: "Ship", state: "pending" });
+    }, 60_000);
+
 });

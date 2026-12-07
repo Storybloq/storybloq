@@ -1359,10 +1359,40 @@ export function formatCheckpointLine(s: CheckpointSummary): string {
   const parts = [`${checkpointText(s.id)} [checkpoint ${s.state}${s.ready ? ", ready" : ""}]`, checkpointText(s.title)];
   if (s.owner) parts.push(`owner ${checkpointText(s.owner)}`);
   if (what) parts.push(`${s.kind === "acceptance" ? "criteria" : "question"}: ${checkpointText(what)}`);
+  parts.push(...guidanceParts(s));
   if (s.expected) parts.push(`expected ${expectedFlags(s)}`);
   if (s.reason) parts.push(`unrecognized: ${checkpointText(s.reason)}`);
   if (s.notice) parts.push(`note: ${checkpointText(s.notice)}`);
   return `- ${parts.join(" | ")}`;
+}
+
+/** ISS-1436: the owner-facing guidance, each part only when set. */
+function guidanceParts(s: CheckpointSummary): string[] {
+  const parts: string[] = [];
+  if (s.recommendation !== undefined) parts.push(`Recommended: ${checkpointText(s.recommendation)}`);
+  if (s.defaultOnSilence !== undefined) parts.push(`If no answer: ${checkpointText(s.defaultOnSilence)}`);
+  if (s.dueAt !== undefined) parts.push(`Due: ${checkpointText(s.dueAt)}${s.pastDue ? " (past due)" : ""}`);
+  return parts;
+}
+
+/**
+ * ISS-1436: `storybloq waiting`, the pending checkpoints oldest first, in
+ * owner language: title, question or criteria, the guidance when set, the
+ * notice when the checkpoint cannot be approved as stored, then the id.
+ */
+export function formatWaiting(summaries: readonly CheckpointSummary[], format: OutputFormat): string {
+  if (format === "json") return JSON.stringify(successEnvelope({ waiting: summaries }), null, 2);
+  if (summaries.length === 0) return "Nothing is waiting on the owner.";
+  const lines = [`Waiting on the owner (${summaries.length}), oldest first:`, ""];
+  for (const s of summaries) {
+    lines.push(`- ${checkpointText(s.title)}`);
+    const what = s.kind === "acceptance" ? s.criteria : s.question;
+    if (what) lines.push(`  ${s.kind === "acceptance" ? "Criteria" : "Question"}: ${checkpointText(what)}`);
+    for (const g of guidanceParts(s)) lines.push(`  ${g}`);
+    if (s.notice) lines.push(`  Note: ${checkpointText(s.notice)}`);
+    lines.push(`  [${checkpointText(s.id)}]`);
+  }
+  return lines.join("\n");
 }
 
 function expectedFlags(s: CheckpointSummary): string {
@@ -1373,6 +1403,7 @@ function checkpointDetailLines(s: CheckpointSummary): string[] {
   const lines = ["", "## Owner checkpoint", "", `State: ${s.state}${s.kind ? ` | Kind: ${s.kind}` : ""}${s.owner ? ` | Owner: ${checkpointText(s.owner)}` : ""}`];
   if (s.question !== undefined) lines.push(`Question: ${checkpointText(s.question)}`);
   if (s.criteria !== undefined) lines.push(`Criteria: ${checkpointText(s.criteria)}`);
+  lines.push(...guidanceParts(s));
   if (s.expected) lines.push(`Expected state: ${expectedFlags(s)}`);
   if (s.reason) lines.push(`Unrecognized: ${checkpointText(s.reason)}`);
   if (s.notice) lines.push(`Note: ${checkpointText(s.notice)}`);
@@ -1382,7 +1413,10 @@ function checkpointDetailLines(s: CheckpointSummary): string[] {
 function checkpointStatusLines(c: CheckpointCounts): string[] {
   if (c.pending + c.approved + c.retired + c.unrecognized === 0) return [];
   const unrecognized = c.unrecognized > 0 ? `, ${c.unrecognized} unrecognized` : "";
-  return [`Checkpoints: ${c.pending} pending, ${c.approved} approved, ${c.retired} retired${unrecognized}`];
+  const lines = [`Checkpoints: ${c.pending} pending, ${c.approved} approved, ${c.retired} retired${unrecognized}`];
+  // ISS-1436: printed only when some are.
+  if (c.pastDueWithDefault > 0) lines.push(`${c.pastDueWithDefault} checkpoint${c.pastDueWithDefault === 1 ? "" : "s"} past due with a default`);
+  return lines;
 }
 
 export function formatTicket(

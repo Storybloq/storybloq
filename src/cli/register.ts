@@ -277,6 +277,29 @@ function resolveRootWithNode(
 // status
 // ---------------------------------------------------------------------------
 
+/** ISS-1436: the pending owner checkpoints, oldest first, in owner language. */
+export function registerWaitingCommand(yargs: Argv): Argv {
+  return yargs.command(
+    "waiting",
+    "Pending owner checkpoints, oldest first: recommendation, default if unanswered, due date",
+    (y) => addNodeOption(addFormatOption(y)),
+    async (argv) => {
+      const format = parseOutputFormat(argv.format);
+      const nodeName = argv.node as string | undefined;
+      const { handleWaiting } = await import("./commands/checkpoint.js");
+      if (nodeName) {
+        const orchRoot = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
+        if (!orchRoot) { writeOutput(formatError("not_found", "No .story/ project found.", format), format); process.exitCode = ExitCode.USER_ERROR; return; }
+        const eff = resolveRootWithNode(orchRoot, nodeName, false, format);
+        if (!eff.ok) { writeOutput(eff.output, format); process.exitCode = ExitCode.USER_ERROR; return; }
+        await runReadCommandWithRoot(format, eff.root, handleWaiting);
+      } else {
+        await runReadCommand(format, handleWaiting);
+      }
+    },
+  );
+}
+
 export function registerStatusCommand(yargs: Argv): Argv {
   return yargs.command(
     "status",

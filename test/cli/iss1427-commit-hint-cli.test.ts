@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanupTempDirs, gitLines, isolateGit, makeProjectRepo, tempDir } from "../mcp/board-git-fixtures.js";
+import { cleanupTempDirs, git, gitLines, isolateGit, makeProjectRepo, tempDir } from "../mcp/board-git-fixtures.js";
 import { BOARD_GIT_TEXT } from "../../src/core/board-git-state.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
@@ -45,5 +45,15 @@ describe("ISS-1427 C1 on the CLI", () => {
     const committed = cli(root, "issue", "create", ...ISSUE, "--commit");
     expect(committed.status).toBe(0);
     expect(gitLines(committed.stdout)).not.toContain(HINT);
+  });
+
+  it("C4: every --commit write on a branch ahead of its upstream names land, with the count", async () => {
+    const { root } = await makeProjectRepo();
+    const remote = tempDir("remote");
+    git(remote, "init", "-q", "--bare");
+    git(root, "remote", "add", "origin", remote);
+    git(root, "push", "-q", "-u", "origin", "HEAD");
+    expect(gitLines(cli(root, "issue", "create", ...ISSUE, "--commit").stdout).at(-1)).toBe(BOARD_GIT_TEXT.landHint(1));
+    expect(gitLines(cli(root, "issue", "create", ...ISSUE, "--commit").stdout).at(-1)).toBe(BOARD_GIT_TEXT.landHint(2));
   });
 });

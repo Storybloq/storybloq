@@ -87,3 +87,55 @@ describe("ISS-1427 C1: the write reply names the commit option", () => {
     expect(hinted(reply.text)).toBe(false);
   });
 });
+
+describe("ISS-1427 C4: a committed write names land when the branch is ahead of its upstream", () => {
+  const LAND = (n: number) => BOARD_GIT_TEXT.landHint(n);
+  const landed = (text: string) => gitLines(text).filter((l) => l.includes("storybloq land"));
+  function withUpstream(root: string): void {
+    const remote = tempDir("remote");
+    git(remote, "init", "-q", "--bare");
+    git(root, "remote", "add", "origin", remote);
+    git(root, "push", "-q", "-u", "origin", "HEAD");
+  }
+
+  it("names the count and land after the commit line; once per server and repository", async () => {
+    const { root } = await makeProjectRepo();
+    withUpstream(root);
+    const tools = captureTools(root);
+    const first = await tools.call("storybloq_issue_create", { ...ISSUE, commit: true });
+    const lines = gitLines(first.text);
+    expect(lines.at(-1)).toBe(LAND(1));
+    expect(lines.at(-2)).toMatch(/^Git: committed [0-9a-f]{40}/);
+    expect(LAND(2)).toContain("2 local commits");
+    expect(landed((await tools.call("storybloq_issue_create", { ...ISSUE, title: "two", commit: true })).text)).toEqual([]);
+  });
+
+  it("the C1 hint does not use up the land cue", async () => {
+    const { root } = await makeProjectRepo();
+    withUpstream(root);
+    const tools = captureTools(root);
+    expect(hinted((await tools.call("storybloq_issue_create", ISSUE)).text)).toBe(true);
+    expect(landed((await tools.call("storybloq_note_create", { content: "n", commit: true })).text)).toEqual([LAND(1)]);
+  });
+
+  it("no upstream: no cue", async () => {
+    const { root } = await makeProjectRepo();
+    const reply = await captureTools(root).call("storybloq_issue_create", { ...ISSUE, commit: true });
+    expect(gitLines(reply.text).some((l) => l.startsWith("Git: committed "))).toBe(true);
+    expect(landed(reply.text)).toEqual([]);
+  });
+
+  it("an uncommitted write and a commit that commits nothing get no cue, even when ahead", async () => {
+    const { root } = await makeProjectRepo();
+    withUpstream(root);
+    await captureTools(root).call("storybloq_issue_create", { ...ISSUE, commit: true });
+    await captureTools(root).call("storybloq_issue_update", { id: "ISS-001", impact: "none", commit: true });
+    expect(landed((await captureTools(root).call("storybloq_issue_update", { id: "ISS-001", impact: "changed" })).text)).toEqual([]);
+    // Commit the restore, so the next identical rewrite has nothing to commit.
+    const restore = await captureTools(root).call("storybloq_issue_update", { id: "ISS-001", impact: "none", commit: true });
+    const fresh = await captureTools(root).call("storybloq_issue_update", { id: "ISS-001", impact: "none", commit: true });
+    expect(gitLines(fresh.text)).toContain("Git: commit skipped (nothing to commit)");
+    expect(landed(fresh.text)).toEqual([]);
+    expect(restore.isError).toBe(false);
+  });
+});

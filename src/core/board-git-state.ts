@@ -51,6 +51,8 @@ export const BOARD_GIT_TEXT = {
   committed: (sha: string) => `Git: committed ${sha}`,
   /** ISS-1427 C1: named when a write left its file uncommitted and the caller did not ask for a commit. */
   commitHint: "Git: not committed; commit: true (CLI --commit) commits exactly this call's file(s) locally and never pushes (pen seat).",
+  /** ISS-1427 C4: named after a commit when the branch is ahead of its upstream. */
+  landHint: (ahead: number) => `Git: ${ahead} local commit${ahead === 1 ? "" : "s"} not on the upstream; storybloq land publishes through the land gate.`,
   /** T-538: a file the write needs in the same commit (copied evidence) did not make it. */
   incomplete: (list: string) => `Git: commit incomplete (${list} not committed)`,
   /** T-538: copied evidence in another repository than its ticket; nothing is committed. */
@@ -120,6 +122,9 @@ export const COMMIT_VERBS: Readonly<Record<string, string>> = {
   meta: "updated",
   brief: "rebased",
 };
+
+/** ISS-1427 C4: the cue's one git call is best effort and short; the write is already done. */
+const LAND_HINT_TIMEOUT_MS = 1000;
 
 /** ISS-1427 C1: a written file in one of these states is one `commit: true` would have committed. */
 const UNCOMMITTED_STATES: ReadonlySet<string> = new Set(["untracked", "modified"]);
@@ -626,6 +631,19 @@ async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardW
       if (!once || !once.has(group.top)) {
         once?.add(group.top);
         lines.push(BOARD_GIT_TEXT.commitHint);
+      }
+    }
+    // ISS-1427 C4: one git call, only after a commit this call made; any failure (no upstream, timeout) adds nothing.
+    if (context.commit && context.commitHint && gitCommit.some((c) => c.repo === group.top && c.outcome === "committed")) {
+      const once = context.commitHint.once;
+      const key = `land:${group.top}`;
+      if (!once || !once.has(key)) {
+        const ahead = await runGitRaw(group.top, ["rev-list", "--count", "@{u}..HEAD"], { timeoutMs: LAND_HINT_TIMEOUT_MS });
+        const n = ahead.ok ? Number.parseInt(ahead.stdout.trim(), 10) : 0;
+        if (n > 0) {
+          once?.add(key);
+          lines.push(BOARD_GIT_TEXT.landHint(n));
+        }
       }
     }
   }

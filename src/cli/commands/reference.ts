@@ -986,19 +986,19 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "earmark reserve",
-    description: "Reserve a ticket or issue for a role, pending pickup",
+    description: "Reserve a ticket or issue for a duet role, pending pickup. Conflicts with another earmark; --arrangement is required only if several active ones cover the item",
     usage: "storybloq earmark reserve <ref> --role <pen|worker> [--arrangement <value>] [--commit] [--format <json|md>] [--node <value>]",
     flags: ["--role", "--arrangement", "--format", "--node", "--commit"],
   },
   {
     name: "earmark assign",
-    description: "Assign a ticket or issue's earmark directly to a live session (direct, or reserved -> assigned)",
+    description: "Assign a ticket or issue's earmark to a live session matching the arrangement role (direct, or reserved -> assigned). Converting a reservation requires the reserver or the arrangement pen",
     usage: "storybloq earmark assign <ref> --to <value> --role <pen|worker> [--arrangement <value>] [--commit] [--format <json|md>] [--node <value>]",
     flags: ["--to", "--role", "--arrangement", "--format", "--node", "--commit"],
   },
   {
     name: "earmark release",
-    description: "Release (clear) a ticket or issue's earmark",
+    description: "Release (clear) a ticket or issue's earmark, as its reserver or the pen of its authorizing arrangement; no-op when absent",
     usage: "storybloq earmark release <ref> [--arrangement <value>] [--commit] [--format <json|md>] [--node <value>]",
     flags: ["--arrangement", "--format", "--node", "--commit"],
   },
@@ -1239,14 +1239,14 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_capability_match", description: "Find capabilities a task may already be covered by. Bounded to the inventory: no match never means no implementation exists", params: ["paths?","title?","phaseId?"] },
   { name: "storybloq_capability_list", description: "List the inventory with each entry's effective status (stored flag folded with a freshness check against HEAD)", params: ["status?","skipCheck?","digest?","full?"] },
   { name: "storybloq_capability_get", description: "Get one capability: contract, entry points, surfaces, rulings, items and findings", params: ["id","skipCheck?"] },
-  { name: "storybloq_capability_write", description: "Capabilities, write side: action add|update. add: Add a capability; stamps the checkpoint at HEAD (entry points read); update: Edit a capability; supplied lists replace stored ones; the checkpoint is never touched", params: ["action","id?","name?","summary?","entryPoints?","contract?","example?","cli?","mcp?","app?","files?","rulings?","items?","terms?","status?","skipCheck?","commit?","clear?"] },
+  { name: "storybloq_capability_write", description: "Capabilities, write side: action add|update. As CLI capability <action>", params: ["action","id?","name?","summary?","entryPoints?","contract?","example?","cli?","mcp?","app?","files?","rulings?","items?","terms?","status?","skipCheck?","commit?","clear?"] },
   { name: "storybloq_capability_check", description: "Check every capability against HEAD; stamp re-records the checkpoint, refused for a structural or incomplete finding", params: ["stamp?","stampAll?"] },
   { name: "storybloq_projection_write", description: "Regenerate the decisions projection the Mac app reads, with a full freshness check. The status tool never writes it", params: ["commit?"] },
   { name: "storybloq_context_brief", description: "Context brief for a ticket or issue: binding and suggested rulings with reasons, capabilities, terms, lessons, and discovery gaps. Suggestions bind nothing", params: ["id","budget?"] },
   { name: "storybloq_term_match", description: "Which glossary terms appear in a piece of text. Whole-word, case-insensitive and advisory: a match suggests a term and changes nothing", params: ["text"] },
   { name: "storybloq_term_list", description: "List the glossary, or its bounded names-only digest (core-first over the cap)", params: ["core?","thin?","digest?"] },
   { name: "storybloq_term_get", description: "Get one term: definition, distinction, and the capabilities and rulings behind it", params: ["id"] },
-  { name: "storybloq_term_write", description: "Glossary terms, write side: action add|update. add: Add a glossary term; a name another entry already owns is refused; update: Edit a glossary term; supplied lists replace stored ones", params: ["action","id?","term?","definition?","distinction?","aliases?","capabilities?","rulings?","core?","addedBy?","commit?","clear?"] },
+  { name: "storybloq_term_write", description: "Glossary terms, write side: action add|update. As CLI term <action>", params: ["action","id?","term?","definition?","distinction?","aliases?","capabilities?","rulings?","core?","addedBy?","commit?","clear?"] },
   { name: "storybloq_ruling_list", description: "List rulings by scope tag or status", params: ["scopeTag?","superseded?","status?"] },
   { name: "storybloq_ruling_get", description: "Get a ruling by ID", params: ["id"] },
   { name: "storybloq_ruling_current", description: "What binds now, by tag", params: ["scope?"] },
@@ -1287,7 +1287,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_checkpoint_write", description: "Owner checkpoints, write side: action attach|change|create|reopen|resolve|retire. As CLI checkpoint <action>", params: ["action","id?","owner?","kind?","question?","criteria?","evidenceRefs?","recommendation?","defaultOnSilence?","dueAt?","byDefault?","actor?","evidenceMode?","commit?","generation?","revision?","digest?","title?","phase?","description?","blockedBy?","parentTicket?","reason?","response?","artifactRef?","rulingAttribution?","rulingScopeTags?","clientTaskId?","context?","asQuestion?","supersedes?","extends?","unrelated?"] },
   { name: "storybloq_checkpoint_evidence", description: "Add an evidence revision to an immutable checkpoint; voids its answer", params: ["id","generation","revision","digest","actor?","file","commit?"] },
   { name: "storybloq_earmark_get", description: "Get the pick-exclusion earmark (if any) on a ticket or issue", params: ["ref","node?"] },
-  { name: "storybloq_earmark_write", description: "Earmarks, write side: action reserve|assign|release. reserve: Reserve an item for a duet role pending pickup. Conflicts with another earmark; arrangement is required only if several active ones cover the item; assign: Place or convert an earmark to a live session matching the arrangement role. Converting a reservation requires the reserver or the arrangement pen; release: Release an earmark as its reserver or the pen of its authorizing arrangement; no-op when absent.", params: ["action","ref?","role?","arrangement?","clientTaskId?","node?","commit?","to?"] },
+  { name: "storybloq_earmark_write", description: "Earmarks, write side: action reserve|assign|release. As CLI earmark <action>", params: ["action","ref?","role?","arrangement?","clientTaskId?","node?","commit?","to?"] },
 ];
 
 export function handleReference(format: OutputFormat): string {

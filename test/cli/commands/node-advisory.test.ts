@@ -104,6 +104,19 @@ describe("the sibling layout (primary)", () => {
     expect(advise(app)).toBeNull();
   });
 
+  it("a missing registry entry is not this board: beside an unlisting root the line shows (one stale entry does not silence)", () => {
+    const { base, app } = sibling();
+    board(join(base, "root"), orch({ gone: { path: join(base, "missing") } }));
+    expect(advise(app)?.kind).toBe("possible");
+  });
+
+  it("A1: a board reached through a linked spelling of its own path still gets its line", () => {
+    const { base, root } = sibling();
+    const link = join(tmp(), "via-link");
+    symlinkSync(base, link);
+    expect(advise(join(link, "app"))).toMatchObject({ kind: "possible", roots: [root] });
+  });
+
   it("repeated calls give the same line", () => {
     const { app } = sibling();
     expect(advise(app)).toEqual(advise(app));
@@ -208,12 +221,26 @@ describe("silent when inconclusive (each paired with the showing fixture)", () =
     expect(advise(app)?.kind).toBe("possible");
   });
 
-  it("a registry entry that cannot be resolved", () => {
+  it("a registry entry that cannot be resolved for a reason other than absence (unreadable), paired with it readable", () => {
     const { base, app } = sibling();
-    board(join(base, "root"), orch({ gone: { path: join(base, "missing") } }));
+    const locked_ = join(tmp(), "locked");
+    mkdirSync(join(locked_, "inner"), { recursive: true });
+    board(join(base, "root"), orch({ x: { path: join(locked_, "inner") } }));
+    chmodSync(locked_, 0o000);
+    locked.push(locked_);
     expect(advise(app)).toBeNull();
-    mkdirSync(join(base, "missing"));
+    chmodSync(locked_, 0o755);
     expect(advise(app)?.kind).toBe("possible");
+  });
+
+  it("A1: a hint with a link in the middle is silent; the canonical spelling of the same root shows", () => {
+    const base = tmp();
+    const app = board(join(base, "app"), APP);
+    const far = tmp();
+    const fed = board(join(far, "real", "fed"), orch());
+    symlinkSync(join(far, "real"), join(far, "alias"));
+    expect(advise(app, { federationHint: join(far, "alias", "fed") })).toBeNull();
+    expect(advise(app, { federationHint: fed })).toMatchObject({ kind: "hint", roots: [fed] });
   });
 
   it(`a parent over ${ADVISORY_PARENT_ENTRIES} entries`, () => {

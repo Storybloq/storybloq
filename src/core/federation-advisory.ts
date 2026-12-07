@@ -8,17 +8,30 @@
  * - Candidates: the top-level `federationHint` (a path), the parent directory
  *   of this board's root, and the parent's direct children (siblings). At most
  *   64 parent entries are enumerated; more is inconclusive.
- * - No link is followed for a candidate: the directory and its `.story` are
- *   lstat'ed as real directories, `.story/config.json` as a regular file, opened
+ * - A candidate is considered only when it is its own canonical real path
+ *   (realpath equals the normalised candidate); otherwise inconclusive, so a
+ *   link anywhere in its spelling (an ancestor too) is never read through. The
+ *   parent and siblings derive from the board root's REAL path, so a board
+ *   reached through a linked spelling still gets its line; the hint is used as
+ *   written after tilde expansion and must already be canonical.
+ * - No link is followed below a candidate: its `.story` is lstat'ed as a real
+ *   directory, `.story/config.json` as a regular file, opened
  *   with O_NOFOLLOW and O_NONBLOCK and re-checked with fstat, at most 256 KiB
  *   each and 1 MiB across candidates. Only `type` and `nodes[*].path` are read.
  * - The identity lookup (T4) is bounded and metadata only: at most 64 registry
  *   entries per candidate, each resolved against the candidate and compared to
  *   this board by realpath and by dev/ino. It MAY stat neighbour paths named by
  *   a registry (realpath and stat follow those). An entry that cannot be
- *   resolved, or more than 64 entries, is inconclusive.
+ *   resolved, or more than 64 entries, is inconclusive, EXCEPT an entry whose
+ *   path does not exist (ENOENT after the lexical comparison failed): that is
+ *   "not this board", because this board exists, so one stale entry does not
+ *   silence a federation's neighbours.
  * - Anything inconclusive, unreadable or erroring anywhere makes the whole
  *   advisory silent; a candidate that lists this board silences it too.
+ *
+ * Guarantee, narrowed: an ancestor replaced by a link between the check and the
+ * open is not prevented; the consequence is at most a wrong advisory line,
+ * never a write (this reader writes nothing).
  *
  * Residual, stated: synchronous file-system calls cannot be time-bounded
  * without a worker, so a stalled neighbouring directory or a slow registry path
@@ -99,6 +112,15 @@ function lstatOrNone(p: string) {
 }
 
 function judge(candidate: string, self: Self, budget: { left: number }, hooks: AdvisoryHooks): Verdict {
+  let canonical: string;
+  try {
+    canonical = realpathSync(candidate);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return "none";
+    throw new Inconclusive();
+  }
+  if (canonical !== resolve(candidate)) throw new Inconclusive();
   const dir = lstatOrNone(candidate);
   if (!dir) return "none";
   if (dir.isSymbolicLink()) throw new Inconclusive();
@@ -132,7 +154,8 @@ function judge(candidate: string, self: Self, budget: { left: number }, hooks: A
     let id: { real: string; dev: number; ino: number };
     try {
       id = lookup(lexical);
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw new Inconclusive();
     }
     if (id.real === self.real || (id.dev === self.dev && id.ino === self.ino)) return "listed";

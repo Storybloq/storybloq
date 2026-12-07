@@ -425,15 +425,25 @@ async function writeMarker(root: string, dir: string, dirs: readonly DirId[], no
   } catch { /* absent */ }
   const entries = { ...readMarkerSync(root) };
   notes.forEach((n, i) => { entries[n.id] = sectionHash(sections[i]!); });
-  const temp = join(dir, `.${MARKER_NAME}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  const published = await publish(temp, JSON.stringify({ schema: MARKER_SCHEMA, entries }, null, 2) + "\n", dirs, fs);
-  if (published.kind === "refused") return `the export marker was not updated (${published.reason})`;
-  if (published.kind === "residual") return `the export marker was not updated (${published.reason}); a temporary file may remain at ${relative(root, published.path)}`;
+  return replaceInDir(root, dir, dirs, MARKER_NAME, JSON.stringify({ schema: MARKER_SCHEMA, entries }, null, 2) + "\n", fs, "export marker", "the bundle stands");
+}
+
+/**
+ * Temp file through `publish`, then rename onto `name`, with the directory
+ * identities checked before and after the rename. Returns null, or a warning
+ * that says what was not updated and what still stands.
+ */
+async function replaceInDir(root: string, dir: string, dirs: readonly DirId[], name: string, data: string, fs: WriteFs, label: string, stands: string): Promise<string | null> {
+  const target = join(dir, name);
+  const temp = join(dir, `.${name}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  const published = await publish(temp, data, dirs, fs);
+  if (published.kind === "refused") return `the ${label} was not updated (${published.reason})`;
+  if (published.kind === "residual") return `the ${label} was not updated (${published.reason}); a temporary file may remain at ${relative(root, published.path)}`;
   const leftover = async (reason: string): Promise<string> => {
     const r = await removeOwn(temp, published.id, reason, fs);
     return r.kind === "residual"
-      ? `the export marker was not updated (${r.reason}); a temporary file may remain at ${relative(root, r.path)}`
-      : `the export marker was not updated (${r.reason}); the bundle stands`;
+      ? `the ${label} was not updated (${r.reason}); a temporary file may remain at ${relative(root, r.path)}`
+      : `the ${label} was not updated (${r.reason}); ${stands}`;
   };
   const before = await dirsChanged(dirs, fs);
   if (before) return leftover(before);
@@ -443,8 +453,27 @@ async function writeMarker(root: string, dir: string, dirs: readonly DirId[], no
     return leftover("rename failed");
   }
   const after = await dirsChanged(dirs, fs);
-  if (after) return `the export marker may not have been updated (${after}); the bundle stands`;
+  if (after) return `the ${label} may not have been updated (${after}); ${stands}`;
   return null;
+}
+
+/**
+ * T-568: replace `.story/cache/<subdir>/<name>` with `data` through the same
+ * identity-checked publish (ensureCacheDir, no symlinks, 0600, temp plus
+ * rename). Never reads the file. Returns null, or a warning naming what was
+ * not updated; a symlink or non-directory on the way refuses.
+ */
+export async function replaceCacheFile(root: string, subdir: string, name: string, data: string, label: string, stands: string, fsPartial?: Partial<WriteFs>): Promise<string | null> {
+  const fs: WriteFs = { ...REAL_FS, ...fsPartial };
+  let cacheDir;
+  try { cacheDir = ensureCacheDir(root); } catch (err) { return `the ${label} was not updated (${err instanceof Error ? err.message : String(err)})`; }
+  const dir = join(root, ".story", "cache", subdir);
+  const problem = await ensureRealDir(dir, fs);
+  if (problem) return `the ${label} was not updated (${problem})`;
+  let st: Stats;
+  try { st = await fs.lstat(dir); } catch { return `the ${label} was not updated (${dir} disappeared)`; }
+  const dirs: DirId[] = [{ path: cacheDir.cacheDir, id: cacheDir.cacheIdentity }, { path: dir, id: { dev: st.dev, ino: st.ino } }];
+  return replaceInDir(root, dir, dirs, name, data, fs, label, stands);
 }
 
 // --- Status nudge ---

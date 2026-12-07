@@ -1,4 +1,5 @@
 import type { ProjectState } from "./project-state.js";
+import { classifyGoalDate, classifyOwnerLine } from "./owner-fields.js";
 import { parseSetupMeta, type SetupEntity } from "./setup-meta.js";
 import type { LoadWarning } from "./errors.js";
 import { PRIORITIES, WAITING_ON } from "../models/types.js";
@@ -130,6 +131,15 @@ export function validateProject(
 ): ValidationResult {
   const findings: ValidationFinding[] = [];
   const phaseIDs = new Set(state.roadmap.phases.map((p) => p.id));
+  // T-568: an unreadable stored owner line or goal date is a warning; the item loads and reads as unreadable.
+  for (const t of state.tickets) {
+    const c = classifyOwnerLine((t as { ownerLine?: unknown }).ownerLine);
+    if (c.kind === "unrecognized") findings.push({ level: "warning", code: "unreadable_owner_line", message: `${displayIdOf(t)}: stored ownerLine is unreadable (${c.reason}); it reads as unreadable until replaced with ticket update --owner-line`, entity: t.id });
+  }
+  for (const ph of state.roadmap.phases) {
+    const c = classifyGoalDate((ph as { goalDate?: unknown }).goalDate);
+    if (c.kind === "unrecognized") findings.push({ level: "warning", code: "unreadable_goal_date", message: `phase ${ph.id}: stored goalDate is unreadable (${c.reason}); it reads as unreadable until replaced with phase rename --goal-date`, entity: ph.id });
+  }
   const deletedTicketIDs = new Set<string>();
   for (const t of state.tickets) {
     if ((t as Record<string, unknown>).lifecycle === "deleted") {

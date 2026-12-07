@@ -91,8 +91,13 @@ export const MD_FIELD_MAX = 120;
  * visible cut mark (sanitizeDisplayText), then inline Markdown escaped.
  */
 export function mdField(v: unknown): string {
+  return mdFieldMax(v, MD_FIELD_MAX);
+}
+
+/** T-568: mdField with the caller's cap (a separate function, so `.map(mdField)` never passes an index as the cap). */
+export function mdFieldMax(v: unknown, max: number): string {
   const text = redactAbsolutePaths(typeof v === "string" ? v : String(v)).replace(/\s+/g, " ");
-  return sanitizeDisplayText(text, MD_FIELD_MAX).replace(/[\\`*_[\]<>|#~]/g, "\\$&");
+  return sanitizeDisplayText(text, max).replace(/[\\`*_[\]<>|#~]/g, "\\$&");
 }
 const f = mdField;
 

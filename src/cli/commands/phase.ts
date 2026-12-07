@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { goalDateProblem } from "../../core/owner-fields.js";
 import { currentPhase } from "../../core/queries.js";
 import {
   withProjectLock,
@@ -167,10 +168,16 @@ export async function handlePhaseRename(
     label?: string;
     description?: string;
     summary?: string;
+    /** T-568: YYYY-MM-DD; "" clears it. */
+    goalDate?: string;
   },
   format: string,
   root: string,
 ): Promise<CommandResult> {
+  if (updates.goalDate !== undefined && updates.goalDate !== "") {
+    const problem = goalDateProblem(updates.goalDate);
+    if (problem) throw new CliValidationError("invalid_input", `--goal-date refused: ${problem}`);
+  }
   let updatedPhase: Phase | undefined;
 
   await withProjectLock(root, { strict: true }, async ({ state }) => {
@@ -186,6 +193,7 @@ export async function handlePhaseRename(
       ...(updates.label !== undefined && { label: updates.label }),
       ...(updates.description !== undefined && { description: updates.description }),
       ...(updates.summary !== undefined && { summary: updates.summary }),
+      ...(updates.goalDate !== undefined && { goalDate: updates.goalDate === "" ? undefined : updates.goalDate }),
     };
 
     const newPhases = [...state.roadmap.phases];

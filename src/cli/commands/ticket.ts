@@ -1,4 +1,5 @@
 import { assertPreparedWritesCurrent } from "../../core/project-loader.js";
+import { ownerLineProblem } from "../../core/owner-fields.js";
 import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import type { PreparedContentValidation } from "../../core/update-write-hooks.js";
 import { ledgerStateLine } from "../../core/ledger-state.js";
@@ -636,6 +637,10 @@ export async function handleTicketUpdate(
   if (updates.reason !== undefined && updates.resolutionKind === undefined) {
     throw new CliValidationError("invalid_input", "--reason is only for a withdrawal: pass it with --resolution-kind withdrawn");
   }
+  if (updates.ownerLine !== undefined && updates.ownerLine !== "") {
+    const problem = ownerLineProblem(updates.ownerLine);
+    if (problem) throw new CliValidationError("invalid_input", `--owner-line refused: ${problem}`);
+  }
   const withdrawal = updates.resolutionKind !== undefined;
   if (withdrawal && updates.resolutionKind !== "withdrawn") {
     throw new CliValidationError("invalid_input", `Unknown ticket resolution kind "${updates.resolutionKind}": a ticket can only be withdrawn`);
@@ -776,6 +781,7 @@ export async function handleTicketUpdate(
       ...(citesRulingsResolution.citesRulings !== undefined && { citesRulings: citesRulingsResolution.citesRulings }),
       // ISS-1429: the union goes through the same built record as the replacing form, so it meets the same guards and stamps.
       ...(addCitesResolution.add !== undefined && { citesRulings: unionCitations(existing.citesRulings, addCitesResolution.add) }),
+      ...(updates.ownerLine !== undefined && { ownerLine: updates.ownerLine === "" ? undefined : updates.ownerLine }),
       ...statusChanges,
     }, { priority, waitingOn });
 

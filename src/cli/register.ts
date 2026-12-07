@@ -1760,6 +1760,10 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   type: "boolean",
                   describe: "Clear all cited rulings",
                 })
+                .option("owner-line", {
+                  type: "string",
+                  describe: "One owner-facing sentence, no ids (\"\" clears)",
+                })
                 .option("resolution-kind", {
                   type: "string",
                   choices: ["withdrawn"],
@@ -1855,6 +1859,7 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   citesRuling: argv["cites-ruling"] as string[] | undefined,
                   addCitesRuling: argv["add-cites-ruling"] as string[] | undefined,
                   clearCitesRulings: argv["clear-cites-rulings"] as boolean | undefined,
+                  ownerLine: argv["owner-line"] as string | undefined,
                   resolutionKind: argv["resolution-kind"] as string | undefined,
                   reason: argv.reason as string | undefined,
                   priority: argv.priority as string | undefined,
@@ -3093,6 +3098,10 @@ export function registerPhaseCommand(yargs: Argv): Argv {
                 .option("summary", {
                   type: "string",
                   describe: "New summary",
+                })
+                .option("goal-date", {
+                  type: "string",
+                  describe: "Goal date YYYY-MM-DD (\"\" clears)",
                 }),
             ))(y)),
           async (argv) => {
@@ -3121,6 +3130,7 @@ export function registerPhaseCommand(yargs: Argv): Argv {
                   label: argv.label as string | undefined,
                   description: argv.description as string | undefined,
                   summary: argv.summary as string | undefined,
+                  goalDate: argv["goal-date"] as string | undefined,
                 },
                 format,
                 root,
@@ -7254,6 +7264,35 @@ export function registerRosterCommand(yargs: Argv): Argv {
 }
 
 // MARK: - Feedback Command
+
+/** T-568: `state render --role owner`, the owner view of this board (printed, and cached under .story/cache/state). */
+export function registerStateCommand(yargs: Argv): Argv {
+  return yargs.command(
+    "state <subcommand>",
+    "Derived state pages",
+    (y) =>
+      y.command(
+        "render",
+        "Print and cache the owner view",
+        (sub) =>
+          addFormatOption(sub.option("role", { type: "string", demandOption: true, describe: "Which view (owner)" })),
+        async (argv) => {
+          const { handleStateRender } = await import("./commands/state.js");
+          const { discoverProjectRoot } = await import("../core/project-root-discovery.js");
+          const root = discoverProjectRoot(process.cwd());
+          if (!root) {
+            process.stdout.write("No .story/ project found.\n");
+            process.exitCode = 1;
+            return;
+          }
+          const result = await handleStateRender(root, argv.role as string, argv.format === "json" ? "json" : "md");
+          process.stdout.write(result.output + "\n");
+          if (result.exitCode) process.exitCode = result.exitCode;
+        },
+      ),
+    () => undefined,
+  );
+}
 
 export function registerFeedbackCommand(yargs: Argv): Argv {
   return yargs.command(

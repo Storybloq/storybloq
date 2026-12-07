@@ -2,6 +2,8 @@ import type { IssueSourceRefInput } from "../models/issue.js";
 
 /** Canonical public update inputs, shared by handlers and typed adapters. */
 export interface TicketUpdateInput {
+  /** T-568: the owner line; "" clears it. */
+  ownerLine?: string;
   /** ISS-1482: notes from field aliases applied before the handler (description read as impact, and so on). */
   aliasNotes?: readonly string[];
   status?: string;

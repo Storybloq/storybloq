@@ -23,6 +23,8 @@ export const PhaseSchema = z
     name: z.string(),
     description: z.string(),
     summary: z.string().optional(),
+    /** T-568: a local calendar date YYYY-MM-DD; stored leniently, classified on read (core/owner-fields). */
+    goalDate: z.unknown().optional(),
   })
   .passthrough();
 

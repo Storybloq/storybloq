@@ -260,19 +260,84 @@ describe("review fixes (B1 to B3)", () => {
     expect(view(s2.rows).map((r) => r[3])).toEqual([UNREAD, UNREAD, UNREAD]);
   });
 
-  it("B1f: predecessor present but cut by the event budget: no suppression, the carried events read unattributed, and the scan is partial", () => {
+  it("B1f: predecessor cut by the event budget: what it reported is shown once there; what it never reached reads unattributed here; the scan is partial", () => {
     const many: Ev[] = Array.from({ length: 10 }, (_, i) => [`p${i}`, "progress", "2026-12-06T08:00:00Z"]);
     const succ = arr("a-s", { pen: penB, worker: wA, events: [E1, E2], rebind: { role: "pen", at: AT } });
-    const pred = arr("a-p", { pen: penA, worker: wA, events: [E1, ...many], continuedBy: "a-s" });
-    // The successor costs 4 (rebind, assignment, two events); the predecessor is cut after 3 more.
+    const pred = arr("a-p", { pen: penA, worker: wA, events: [...many, E1], continuedBy: "a-s" });
+    // The successor costs 4 (rebind, assignment, two events); the predecessor is cut after its assignment and two events, before e1.
     const s1 = scan([succ, pred], 7);
     expect(s1).toMatchObject({ state: "partial", eventsTruncated: true });
-    expect(view(s1.rows).filter((r) => r[0] === "b1:a-s")).toEqual([
-      ["b1:a-s", "assignment created", null, UNREAD, null],
+    expect(view(s1.rows).filter((r) => r[1] !== "duet progress" || r[0] === "b1:a-s")).toEqual([
+      ["b1:a-p", "assignment created", "claude:pen-a", null, null],
       ["b1:a-s", "duet progress", null, UNREAD, UNREAD],
       ["b1:a-s", "duet report", "claude:pen-b", null, "claude:w-a"],
     ]);
-    expect(s1.carriedUnverified).toBe(2);
+    expect(s1.carriedUnverified).toBe(1);
+  });
+
+  it("K1a: a predecessor event with an unreadable time is seen, not reported: it appears exactly once, on the successor, unattributed", () => {
+    const pred = input("arrangement", { id: "a-p", continuedBy: "a-s", createdDate: "2026-11-01", coordinationCheckpoint: { pen: penA, worker: wA, assignments: [{
+      input: { id: "as1" }, assignee: wA, status: "assigned", createdAt: "2026-12-06T09:00:00Z", events: [{ input: { id: "e1", kind: "progress" }, recordedAt: "garbage" }] }] } }, "b1:a-p");
+    const succ = arr("a-s", { pen: penB, worker: wA, events: [E1, E2], rebind: { role: "pen", at: AT } });
+    const s1 = scan([pred, succ]);
+    expect(view(s1.rows).filter((r) => r[1] === "duet progress")).toEqual([["b1:a-s", "duet progress", null, UNREAD, UNREAD]]);
+    expect(view(s1.rows).filter((r) => r[1] === "assignment created")).toEqual([["b1:a-p", "assignment created", "claude:pen-a", null, null]]);
+    expect(s1.carriedUnverified).toBe(1);
+  });
+
+  it("K1b: a malformed predecessor checkpoint establishes no coverage: the successor's historical events read unattributed, not the current pen", () => {
+    for (const bad of ["not an object", [1, 2], { pen: penA, worker: wA, assignments: "nope" }]) {
+      const pred = input("arrangement", { id: "a-p", continuedBy: "a-s", createdDate: "2026-11-01", coordinationCheckpoint: bad }, "b1:a-p");
+      const succ = arr("a-s", { pen: penB, worker: wA, events: [E1, E2], rebind: { role: "pen", at: AT } });
+      expect(view(scan([pred, succ]).rows), JSON.stringify(bad)).toEqual([
+        ["b1:a-s", "assignment created", null, UNREAD, null],
+        ["b1:a-s", "duet progress", null, UNREAD, UNREAD],
+        ["b1:a-s", "duet report", "claude:pen-b", null, "claude:w-a"],
+      ]);
+    }
+  });
+
+  it("K2a: a rotation reports each carried event once, on the predecessor; the successor's new events keep the unchanged holders", () => {
+    const s1 = scan([
+      arr("a-p", { pen: penA, worker: wA, events: [E1], continuedBy: "a-s" }),
+      arr("a-s", { pen: penA, worker: wA, events: [E1, E2] }),
+    ]);
+    expect(view(s1.rows)).toEqual([
+      ["b1:a-p", "assignment created", "claude:pen-a", null, null],
+      ["b1:a-p", "duet progress", "claude:pen-a", null, "claude:w-a"],
+      ["b1:a-s", "duet report", "claude:pen-a", null, "claude:w-a"],
+    ]);
+    expect(s1.carriedUnverified).toBe(0);
+    // Seen but not reported on the predecessor: still once, here, with the unchanged holders.
+    const pred = input("arrangement", { id: "a-p", continuedBy: "a-s", createdDate: "2026-11-01", coordinationCheckpoint: { pen: penA, worker: wA, assignments: [{
+      input: { id: "as1" }, assignee: wA, status: "assigned", createdAt: "garbage", events: [{ input: { id: "e1", kind: "progress" }, recordedAt: "garbage" }] }] } }, "b1:a-p");
+    expect(view(scan([pred, arr("a-s", { pen: penA, worker: wA, events: [E1] })]).rows)).toEqual([
+      ["b1:a-s", "assignment created", "claude:pen-a", null, null],
+      ["b1:a-s", "duet progress", "claude:pen-a", null, "claude:w-a"],
+    ]);
+  });
+
+  it("K2b: a mixed rotation and rebind chain counts each carried event once, credited where it was first reported", () => {
+    const E15: Ev = ["e15", "question", "2026-12-06T11:30:00Z"];
+    const s1 = scan([
+      arr("a-2", { pen: penB, worker: wA, events: [E1, E15, E2], rebind: { role: "pen", at: AT } }),
+      arr("a-1", { pen: penA, worker: wA, events: [E1, E15], continuedBy: "a-2" }),
+      arr("a-0", { pen: penA, worker: wA, events: [E1], continuedBy: "a-1" }),
+    ]);
+    expect(view(s1.rows).map((r) => [r[0], r[1], r[2]])).toEqual([
+      ["b1:a-0", "assignment created", "claude:pen-a"], ["b1:a-0", "duet progress", "claude:pen-a"],
+      ["b1:a-1", "duet question", "claude:pen-a"],
+      ["b1:a-2", "duet report", "claude:pen-b"],
+    ]);
+    expect(mergeActivity([s1]).rowCount).toBe(s1.rows.length);
+    expect(s1.carriedUnverified).toBe(0);
+  });
+
+  it("K3: linking 5,000 arrangements costs a constant number of probes per record, not one per pair", () => {
+    const many = Array.from({ length: 5_000 }, (_, i) => input("arrangement", { id: `a-${i}`, createdDate: "2026-11-01", ...(i > 0 ? { continuedBy: `a-${i - 1}` } : {}) }, `b1:a-${i}`));
+    const s1 = scan(many);
+    expect(s1.predecessorProbes).toBeLessThanOrEqual(2 * 5_000);
+    expect(s1.state).toBe("complete");
   });
 
   it("B1g: an event exactly at the rebind time on both records is the predecessor's, decided by identity", () => {

@@ -432,6 +432,8 @@ export function readArrangement(input: RecordInput, w: ActivityWindow, budget?: 
   }
   const cp = isRecord(rec.coordinationCheckpoint) ? rec.coordinationCheckpoint : undefined;
   const assignments = cp && Array.isArray(cp.assignments) ? cp.assignments : [];
+  // A checkpoint that is present but not an object, or whose assignments are not a list, establishes no coverage.
+  if (rec.coordinationCheckpoint !== undefined && cp === undefined) wellFormed = false;
   if (cp && !Array.isArray(cp.assignments)) wellFormed = false;
   const pen: Actor = { by: cp?.pen, source: "coordinationCheckpoint.pen" };
   for (let i = 0; !cut && i < assignments.length; i++) {
@@ -483,40 +485,53 @@ const unattributedCarried = (r: ActivityRow): ActivityRow => {
 };
 
 /**
- * The pen's rebind rule (ISS-1434 commit B review). A rebind successor never
- * credits a carried event to a named person: carried events are the
- * predecessor's to report, with the predecessor's own holders.
- * - Carried is decided by identity: a candidate is carried when its key is on
- *   the predecessor.
- * - With readable coverage (exactly one predecessor read in this scan, well
- *   formed and fully traversed), a carried candidate is suppressed here and
- *   reported once, on the predecessor; the rest are the successor's own.
- * - Without coverage, a candidate the successor cannot prove its own (on the
- *   partly read predecessor, or before the rebind time, or every one when that
- *   time is unreadable, or one with no identity) reads unattributed, and is
- *   counted so the result says attribution is uncertain.
- * An arrangement without a rebind keeps every candidate as its own.
+ * The pen's carried-event rules (ISS-1434 commit B review), for a successor
+ * of either kind: a rebind (the seat holder changed) or a rotation (it did not).
+ * - Identity, not time: a candidate is carried when its key is on a
+ *   predecessor.
+ * - Suppression only by what was reported: a candidate is suppressed only
+ *   when its key is in `predReported`, the keys the single predecessor (or
+ *   its own chain) actually reported in this scan. So an event appears once.
+ * - A key the predecessor holds but did not report (a bad time, an entry it
+ *   could not read) is kept here. On a rebind successor it reads unattributed
+ *   with the carried reason; on a rotation the holders did not change, so it
+ *   keeps the current holders.
+ * - On a rebind successor without coverage (no single predecessor read in
+ *   full and well formed), a candidate it cannot prove its own (before the
+ *   rebind time, every one when that time is unreadable, or one with no
+ *   identity) reads unattributed. Each unattributed candidate is counted.
+ * Returns the rows and the keys this record reported, for its own successor.
  */
-export function resolveArrangement(a: ArrangementRead, predecessors: readonly ArrangementRead[]): { rows: ActivityRow[]; uncertain: number } {
+export function resolveArrangement(
+  a: ArrangementRead, predecessors: readonly ArrangementRead[], predReported?: ReadonlySet<string>,
+): { rows: ActivityRow[]; uncertain: number; reported: Set<string> } {
   const rows: ActivityRow[] = [...a.own];
-  if (!a.rebind) {
-    for (const c of a.candidates) rows.push(c.row);
-    return { rows, uncertain: 0 };
-  }
+  const reported = new Set<string>();
   const pred = predecessors.length === 1 ? predecessors[0] : undefined;
+  const emitted: ReadonlySet<string> = pred !== undefined && predReported !== undefined ? predReported : new Set();
   const covered = pred !== undefined && pred.covered;
+  // Every key any predecessor holds, built once (bounded by the event budget).
+  let seen: ReadonlySet<string>;
+  if (predecessors.length === 1) seen = predecessors[0]!.ids;
+  else {
+    const all = new Set<string>();
+    for (const p of predecessors) for (const k of p.ids) all.add(k);
+    seen = all;
+  }
   let uncertain = 0;
   for (const c of a.candidates) {
-    if (covered && c.key !== undefined) {
-      if (!pred!.ids.has(c.key)) rows.push(c.row);
-      continue;
+    if (c.key !== undefined && emitted.has(c.key)) { reported.add(c.key); continue; }
+    let row = c.row;
+    if (a.rebind) {
+      const held = c.key !== undefined && seen.has(c.key);
+      const beforeRebind = a.rebindAt === undefined || c.at === undefined || c.at < a.rebindAt;
+      const unprovable = held || c.key === undefined || (!covered && beforeRebind);
+      if (unprovable) { row = unattributedCarried(row); uncertain++; }
     }
-    const provablyCarried = c.key !== undefined && predecessors.some((p) => p.ids.has(c.key!));
-    const beforeRebind = a.rebindAt === undefined || c.at === undefined || c.at < a.rebindAt;
-    if (provablyCarried || beforeRebind || c.key === undefined) { rows.push(unattributedCarried(c.row)); uncertain++; }
-    else rows.push(c.row);
+    rows.push(row);
+    if (c.key !== undefined) reported.add(c.key);
   }
-  return { rows, uncertain };
+  return { rows, uncertain, reported };
 }
 
 /**
@@ -553,7 +568,7 @@ export function recordRows(input: RecordInput, w: ActivityWindow, budget?: Event
     }
     return out;
   }
-  if (kind === "arrangement") return resolveArrangement(readArrangement(input, w, budget), []).rows;
+  if (kind === "arrangement") return resolveArrangement(readArrangement(input, w, budget), [], undefined).rows;
   for (const r of plainRow(input, w)) out.push(r);
   return out;
 }
@@ -586,6 +601,8 @@ export interface NodeScan {
   readonly eventsTruncated: boolean;
   /** Rows a rebind successor could not prove its own: their predecessor was not read in full. */
   readonly carriedUnverified: number;
+  /** Predecessor candidates examined while linking arrangements: one per lookup plus one per predecessor found. */
+  readonly predecessorProbes: number;
   readonly rows: readonly ActivityRow[];
   readonly observations: readonly (RecordInput & { readonly mtime: number })[];
 }
@@ -622,14 +639,48 @@ export function scanNode(node: string, records: Iterable<RecordInput>, w: Activi
     read.push(readArrangement(input, w, budget));
     if (budget.exhausted) state = "partial";
   }
-  let carriedUnverified = 0;
+  // One index from continuedBy to the records that name it: constant-time
+  // lookups, several predecessors still detected. Memory: the buffer holds at
+  // most maxScan records; ids, candidates and reported keys each grow only
+  // with charged events, so together at most maxEvents entries apiece.
+  const byContinued = new Map<string, ArrangementRead[]>();
   for (const a of read) {
-    const preds = a.id === undefined ? [] : read.filter((p) => p !== a && p.continuedBy === a.id);
-    const r = resolveArrangement(a, preds);
-    for (const row of r.rows) rows.push(row);
-    carriedUnverified += r.uncertain;
+    if (a.continuedBy === undefined) continue;
+    const l = byContinued.get(a.continuedBy);
+    if (l) l.push(a); else byContinued.set(a.continuedBy, [a]);
   }
-  return { node, state, visited, eventsTruncated: budget.exhausted, carriedUnverified, rows, observations };
+  let predecessorProbes = 0;
+  const predsOf = (a: ArrangementRead): ArrangementRead[] => {
+    predecessorProbes++;
+    const l = a.id === undefined ? undefined : byContinued.get(a.id);
+    if (!l) return [];
+    predecessorProbes += l.length;
+    return l.filter((p) => p !== a);
+  };
+  // Resolve each chain from its oldest record, iteratively (a chain can be
+  // long); a cycle leaves its closing predecessor unreported.
+  const done = new Map<ArrangementRead, Set<string>>();
+  let carriedUnverified = 0;
+  for (const start of read) {
+    if (done.has(start)) continue;
+    const chain: { a: ArrangementRead; preds: ArrangementRead[] }[] = [];
+    const onChain = new Set<ArrangementRead>();
+    let cur: ArrangementRead | undefined = start;
+    while (cur !== undefined && !done.has(cur) && !onChain.has(cur)) {
+      const preds = predsOf(cur);
+      chain.push({ a: cur, preds });
+      onChain.add(cur);
+      cur = preds.length === 1 ? preds[0] : undefined;
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const { a, preds } = chain[i]!;
+      const r = resolveArrangement(a, preds, preds.length === 1 ? done.get(preds[0]!) : undefined);
+      done.set(a, r.reported);
+      for (const row of r.rows) rows.push(row);
+      carriedUnverified += r.uncertain;
+    }
+  }
+  return { node, state, visited, eventsTruncated: budget.exhausted, carriedUnverified, predecessorProbes, rows, observations };
 }
 
 export interface WriterGroup {

@@ -134,6 +134,13 @@ describe("the verdict judges each spawn (Y3)", () => {
   it("a parameter typed E2ECliFixture isolates", () =>
     expect(isUnisolatedCliSpawner(header + 'function go(fx: E2ECliFixture) { return spawnSync(process.execPath, [CLI, "x"], { env: fx.env() }); }\n')).toBe(false));
   it("only isolated calls pass", () => expect(isUnisolatedCliSpawner(header + isolated)).toBe(false));
+  it("the release gate's runInScenario passes (T-570 gate change 2)", () => {
+    // Built from fragments so the scanner reading THIS file sees no call in the sample.
+    const q = JSON.stringify;
+    const sample = ["const CLI = join(PKG, ", q("di" + "st"), ", ", q("cli" + ".js"), ");\n", "runIn", "Scenario(s, CLI, []);\n", "spa", "wnSync(", q("git"), ");\n"].join("");
+    expect(isUnisolatedCliSpawner(sample)).toBe(false);
+    expect(isUnisolatedCliSpawner(sample.replace("runIn" + "Scenario", "other"))).toBe(true);
+  });
   it("runE2ECli passes", () => expect(isUnisolatedCliSpawner('import { runE2ECli, CLI_PATH } from "../helpers/e2e-cli.js";\nrunE2ECli(f, ["status"]);\n')).toBe(false));
   it("a wrapper spawning a CLI passed to it offends", () => expect(isUnisolatedCliSpawner('const run = (...a) => spawnSync(a[0], a.slice(1), { env });\nrun(process.execPath, CLI_PATH, "x");\n')).toBe(true));
   it("a CLI path reaching a spawn only through parameters offends when nothing is isolated", () => expect(isUnisolatedCliSpawner(header + "function go(bin) { return spawn(process.execPath, [bin]); }\ngo(CLI);\n")).toBe(true));

@@ -139,6 +139,7 @@ export function isUnisolatedCliSpawner(source: string): boolean {
   const code = stripComments(source);
   const namesCli = CLI_LITERAL.test(code) || /\bCLI_PATH\b/.test(code);
   const spawns = /\b(spawnSync|spawn|execFileSync|execFile|execa)\s*\(/.test(code);
-  const isolatedCall = /\brunE2ECli\s*\(/.test(code) || directCliSpawns(source).some((s) => s.isolated) || isolatedEnv(code, fixtureNames(code));
+  // T-570 gate change (2): runInScenario is the release gate's own isolated runner (allowlisted env, scenario HOME, explicit binary).
+  const isolatedCall = /\b(?:runE2ECli|runInScenario)\s*\(/.test(code) || directCliSpawns(source).some((s) => s.isolated) || isolatedEnv(code, fixtureNames(code));
   return namesCli && spawns && !isolatedCall;
 }

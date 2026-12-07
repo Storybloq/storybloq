@@ -1,0 +1,289 @@
+/**
+ * T-570 gate change (2): the isolated subprocess runner, the supplemental
+ * runner-error reporter and the source-build rows (R1 to R10, R12). Rows are
+ * driven with recorded outcomes through `Deps`; the isolation and reporter
+ * rows run real subprocesses (node, the built CLI, Vitest on a fixture), each
+ * in an isolated scenario.
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildEnv, createScenario, disposeScenario, fileHashes, isRedirecting, runInScenario, verifyDecoys, type Scenario } from "../../scripts/release-gate/isolate.js";
+import { readRunnerErrors, renderRunnerError } from "../../scripts/release-gate/runner-errors-reporter.js";
+import {
+  normaliseDiagnostics, rowIdentity, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
+  type Deps, type ExecResult, type VersionInputs, type VitestRun,
+} from "../../scripts/release-gate/rows.js";
+import type { ExceptionContext } from "../../scripts/release-gate/exceptions.js";
+
+const PKG = fileURLToPath(new URL("../..", import.meta.url));
+const scenarios: Scenario[] = [];
+const dirs: string[] = [];
+afterEach(() => {
+  for (const s of scenarios.splice(0)) disposeScenario(s);
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+const scenario = (parent?: NodeJS.ProcessEnv) => {
+  const s = createScenario("test", parent);
+  scenarios.push(s);
+  return s;
+};
+
+const ok = (stdout = ""): ExecResult => ({ status: 0, stdout, stderr: "" });
+function deps(over: Partial<Deps> & { files?: Record<string, string>; execMap?: (cmd: string, args: readonly string[]) => ExecResult | undefined } = {}): Deps {
+  return {
+    exec: (cmd, args) => over.execMap?.(cmd, args) ?? ok(),
+    readText: (rel) => over.files?.[rel] ?? null,
+    mtimeMs: () => 1,
+    loadAverage1: () => 1,
+    cpuCount: () => 8,
+    ...over,
+  };
+}
+
+describe("isolation (II.1)", () => {
+  const PARENT_DECOYS: Record<string, string> = {
+    HOME: "/decoy/home", CODEX_HOME: "/decoy/codex", STORYBLOQ_GLOBAL_DIR: "/decoy/global", STORYBLOQ_ANYTHING: "/decoy/x",
+    XDG_CONFIG_HOME: "/decoy/xdg", GIT_DIR: "/decoy/git", GIT_CONFIG_GLOBAL: "/decoy/gitconfig", npm_config_prefix: "/decoy/npm",
+    NPM_CONFIG_USERCONFIG: "/decoy/npmrc", CLAUDE_CONFIG_DIR: "/decoy/claude",
+  };
+
+  it("the parent canary: every state-redirecting variable set to a decoy in the parent is seen by no subprocess", () => {
+    const s = scenario({ ...process.env, ...PARENT_DECOYS });
+    // runInScenario runs `node <bin>`: a script file is the explicit binary.
+    const script = join(s.root, "print-env.js");
+    writeFileSync(script, "process.stdout.write(JSON.stringify(process.env));\n");
+    const out = runInScenario(s, script, [], { cwd: s.root });
+    const childEnv = JSON.parse(out.stdout) as Record<string, string>;
+    for (const value of Object.values(PARENT_DECOYS)) expect(Object.values(childEnv), value).not.toContain(value);
+    expect(childEnv.HOME).toBe(s.home);
+    expect(childEnv.GIT_CONFIG_NOSYSTEM).toBe("1");
+    expect(childEnv.NO_UPDATE_NOTIFIER).toBe("1");
+  });
+
+  it("buildEnv keeps only the allowlist; isRedirecting treats names exactly and prefixes by their underscore", () => {
+    expect(Object.keys(buildEnv({ PATH: "/bin", LC_ALL: "C", SECRET_TOKEN: "x", HOMEBREW_PREFIX: "/opt", ...PARENT_DECOYS }, {})).sort()).toEqual(["LC_ALL", "PATH"]);
+    expect(isRedirecting("HOME")).toBe(true);
+    expect(isRedirecting("HOMEBREW_PREFIX")).toBe(false);
+    expect(isRedirecting("STORYBLOQ_GLOBAL_DIR")).toBe(true);
+    expect(isRedirecting("npm_config_cache")).toBe(true);
+  });
+
+  it("refuses a bare binary and a row that tries to set a redirecting variable", () => {
+    const s = scenario();
+    expect(() => runInScenario(s, "storybloq", ["--version"], { cwd: s.root })).toThrow(/explicit absolute path/);
+    expect(() => runInScenario(s, join(PKG, "dist", "cli.js"), ["--version"], { cwd: s.root, extraEnv: { HOME: "/x" } })).toThrow(/may not set/);
+  });
+
+  it("a protected decoy changed is a failure; any other change is reported, not failed", () => {
+    const s = scenario();
+    writeFileSync(join(s.home, "storybloq-global", "update-check.json"), "{}");
+    expect(verifyDecoys(s)).toEqual({ failures: [], changes: ["added: storybloq-global/update-check.json"] });
+    writeFileSync(join(s.home, ".codex", "auth.json"), '{"real":"token"}');
+    expect(verifyDecoys(s).failures).toEqual(["isolation: the protected decoy .codex/auth.json changed"]);
+  });
+
+  it("the built CLI's own first command writes only inside the scenario and touches no protected decoy", () => {
+    const parentDecoy = mkdtempSync(join(tmpdir(), "release-gate-parent-"));
+    dirs.push(parentDecoy);
+    mkdirSync(join(parentDecoy, ".claude"));
+    writeFileSync(join(parentDecoy, ".claude", "settings.json"), '{"parent":"decoy"}');
+    const before = fileHashes(parentDecoy);
+    const s = scenario({ ...process.env, HOME: parentDecoy, CODEX_HOME: join(parentDecoy, ".codex"), STORYBLOQ_GLOBAL_DIR: join(parentDecoy, "g") });
+    const board = join(s.root, "board");
+    mkdirSync(board);
+    const r = runInScenario(s, join(PKG, "dist", "cli.js"), ["init", "--name", "canary"], { cwd: board });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fileHashes(parentDecoy)).toEqual(before);
+    expect(verifyDecoys(s).failures).toEqual([]);
+    expect(existsSync(join(s.home, "storybloq-global", "update-check.json"))).toBe(false);
+  });
+});
+
+describe("the supplemental reporter", () => {
+  const F = join(PKG, "test", "fixtures", "release-gate-runner");
+  const run = (name: string) => {
+    const out = mkdtempSync(join(tmpdir(), "release-gate-reporter-"));
+    dirs.push(out);
+    const s = scenario();
+    const r = spawnSync(process.execPath, [join(PKG, "node_modules", "vitest", "vitest.mjs"), "run", "--config", join(F, "vitest.config.mjs"), "--root", F, name,
+      "--reporter=json", `--outputFile.json=${join(out, "report.json")}`, `--reporter=${join(PKG, "scripts", "release-gate", "runner-errors-reporter.ts")}`],
+    { cwd: PKG, env: { ...s.env, RELEASE_GATE_RUNNER_ERRORS: join(out, "errors.json") }, encoding: "utf-8", timeout: 120_000 });
+    const report = JSON.parse(readFileSync(join(out, "report.json"), "utf-8")) as { success: boolean; numPassedTests: number };
+    return { exit: r.status, report, errors: readRunnerErrors(existsSync(join(out, "errors.json")) ? readFileSync(join(out, "errors.json"), "utf-8") : null) };
+  };
+
+  it("captures the error the JSON reporter drops: every test passed, success true, Vitest exits 1, one runner error", () => {
+    const r = run("boom");
+    expect(r.report).toMatchObject({ success: true, numPassedTests: 1 });
+    expect(r.exit).toBe(1);
+    expect(r.errors).toEqual(["Error: escaped outside any test"]);
+  }, 180_000);
+
+  it("the clean pair writes an empty list (captured, none)", () => {
+    const r = run("clean");
+    expect(r.exit).toBe(0);
+    expect(r.errors).toEqual([]);
+  }, 180_000);
+
+  it("a missing or malformed file is absent evidence (null), never zero errors", () => {
+    expect(readRunnerErrors(null)).toBeNull();
+    expect(readRunnerErrors("{")).toBeNull();
+    expect(readRunnerErrors('{"errors":[]}')).toBeNull();
+    expect(renderRunnerError(Object.assign(new Error("a\nb"), { name: "TypeError" }))).toBe("TypeError: a");
+  });
+});
+
+type T = { name: string; status: string; messages?: string[] };
+const fileResult = (name: string, tests: T[]) => ({
+  name, status: tests.some((t) => t.status === "failed") ? "failed" : "passed", message: "",
+  assertionResults: tests.map((t) => ({ fullName: t.name, status: t.status, failureMessages: t.messages ?? [] })),
+});
+const report = (...files: ReturnType<typeof fileResult>[]) => ({ testResults: files });
+const A = "/p/test/a.test.ts";
+const B = "/p/test/b.test.ts";
+const ctx: ExceptionContext = { release: "1.20.0", fingerprintOf: () => "abc", issueStatus: () => "open" };
+const TIMEOUT = "Error: Test timed out in 5000ms.";
+
+describe("R6 whole package", () => {
+  const whole = (runs: VitestRun[], files = [A, B]) => {
+    const calls: (readonly string[] | null)[][] = [];
+    let i = 0;
+    const r = rowWholePackage({ listFiles: () => files, runVitest: (f, extra) => (calls.push([f, extra]), runs[i++]!) }, [], ctx);
+    return { ...r, calls };
+  };
+  const clean = report(fileResult(A, [{ name: "a", status: "passed" }]), fileResult(B, [{ name: "b", status: "passed" }]));
+
+  it("a clean run with no runner errors is PASS", () => {
+    expect(whole([{ report: clean, exitCode: 0, runnerErrors: [] }]).row.status).toBe("PASS");
+  });
+
+  it("every test passed but four runner-level errors (the T-577 whole package at load 167) is FAIL", () => {
+    const four = Array.from({ length: 4 }, () => 'Error: [vitest-worker]: Timeout calling "onTaskUpdate"');
+    const r = whole([{ report: clean, exitCode: 1, runnerErrors: four }]);
+    expect(r.row.status).toBe("FAIL");
+    expect(r.row.detail.join("\n")).toMatch(/runner-level error/);
+  });
+
+  it("absent runner-error evidence (the reporter never finished) is FAIL, not zero errors", () => {
+    expect(whole([{ report: clean, exitCode: 0, runnerErrors: null }]).row.status).toBe("FAIL");
+  });
+
+  it("a timeout reruns alone, then alone with the long timeouts; passing there is reclassified and OWED without an accepted exception, and the file is named", () => {
+    const first = report(fileResult(A, [{ name: "a", status: "failed", messages: [TIMEOUT] }]), fileResult(B, [{ name: "b", status: "passed" }]));
+    const again = report(fileResult(A, [{ name: "a", status: "failed", messages: [TIMEOUT] }]));
+    const passes = report(fileResult(A, [{ name: "a", status: "passed" }]));
+    const r = whole([{ report: first, exitCode: 1, runnerErrors: [] }, { report: again, exitCode: 1, runnerErrors: [] }, { report: passes, exitCode: 0, runnerErrors: [] }]);
+    expect(r.calls).toEqual([[null, []], [[A], []], [[A], ["--testTimeout=120000", "--hookTimeout=120000"]]]);
+    expect(r.row.status).toBe("OWED");
+    expect(r.longTimeout).toEqual([`${A} > a`]);
+    expect(r.row.detail.join("\n")).toContain(`long timeout needed: ${A} > a`);
+  });
+
+  it("a skipped required compatibility row is FAIL", () => {
+    const skipped = report(fileResult(A, [{ name: "published 1.16.0 keeps the key", status: "skipped" }]), fileResult(B, [{ name: "b", status: "passed" }]));
+    const r = whole([{ report: skipped, exitCode: 0, runnerErrors: [] }]);
+    expect(r.row.status).toBe("FAIL");
+    expect(r.row.detail.join("\n")).toMatch(/SKIPPED required compatibility row/);
+  });
+
+  it("an unreadable file list is INCOMPLETE", () => {
+    expect(rowWholePackage({ listFiles: () => null, runVitest: () => { throw new Error("not called"); } }, [], ctx).row.status).toBe("INCOMPLETE");
+  });
+});
+
+describe("R1, R2, R3, R7", () => {
+  const pgrep = (n: number) => (cmd: string) => (cmd === "pgrep" ? (n > 0 ? ok("1\n".repeat(n)) : { status: 1, stdout: "", stderr: "" }) : undefined);
+
+  it("R1: quiet passes; a foreign runner or a load above the CPU count is INCOMPLETE unless forced, then disclosed", () => {
+    expect(rowQuiet(deps({ execMap: pgrep(0) })).status).toBe("PASS");
+    expect(rowQuiet(deps({ execMap: pgrep(2) })).status).toBe("INCOMPLETE");
+    expect(rowQuiet(deps({ execMap: pgrep(0), loadAverage1: () => 20 })).status).toBe("INCOMPLETE");
+    const forced = rowQuiet(deps({ execMap: pgrep(0), loadAverage1: () => 20 }), { forceLoad: true });
+    expect(forced.status).toBe("PASS");
+    expect(forced.detail.join(" ")).toMatch(/BUSY, run forced/);
+  });
+
+  it("R2: a dirty tree FAILs; HEAD off origin/main FAILs; a candidate's package.json must read the version", () => {
+    const git = (porcelain: string, head: string, main: string) => (cmd: string, args: readonly string[]) =>
+      cmd !== "git" ? undefined : args[0] === "status" ? ok(porcelain) : ok(args[1] === "HEAD" ? head : main);
+    expect(rowIdentity(deps({ execMap: git(" M x", "a", "a") }), { phase: "pre-bump" }).status).toBe("FAIL");
+    expect(rowIdentity(deps({ execMap: git("", "a", "b") }), { phase: "pre-bump" }).status).toBe("FAIL");
+    expect(rowIdentity(deps({ execMap: git("", "a", "a") }), { phase: "pre-bump" }).status).toBe("PASS");
+    const files = { "package.json": '{"version":"1.16.0"}' };
+    expect(rowIdentity(deps({ execMap: git("", "a", "a"), files }), { phase: "candidate", version: "1.20.0" }).status).toBe("FAIL");
+    expect(rowIdentity(deps({ execMap: git("", "a", "a"), files: { "package.json": '{"version":"1.20.0"}' } }), { phase: "candidate", version: "1.20.0" }).status).toBe("PASS");
+  });
+
+  it("R3: an added diagnostic FAILs until reviewed; a removed one is reported; a missing baseline is INCOMPLETE", () => {
+    const baseline = JSON.stringify({ diagnostics: ["src/a.ts(1,1): TS2322", "src/b.ts(2,2): TS2345"] });
+    const tsc = (out: string) => (cmd: string, args: readonly string[]) => (cmd === "npx" && args[0] === "tsc" ? (args.includes("tsconfig.test.json") ? ok("") : ok(out)) : undefined);
+    const added = rowTypecheck(deps({ files: { "scripts/release-gate/tsc-baseline.json": baseline }, execMap: tsc("src/a.ts(1,1): error TS2322: x\nsrc/b.ts(2,2): error TS2345: y\nsrc/c.ts(3,3): error TS7006: z") }));
+    expect(added.status).toBe("FAIL");
+    expect(added.detail).toContain("ADDED: src/c.ts(3,3): TS7006");
+    const removed = rowTypecheck(deps({ files: { "scripts/release-gate/tsc-baseline.json": baseline }, execMap: tsc("src/a.ts(1,1): error TS2322: x") }));
+    expect(removed.status).toBe("PASS");
+    expect(removed.detail).toContain("removed: src/b.ts(2,2): TS2345");
+    expect(rowTypecheck(deps()).status).toBe("INCOMPLETE");
+    expect(normaliseDiagnostics("x.ts(1,2): error TS1: a\nx.ts(1,2): error TS1: a")).toEqual(["x.ts(1,2): TS1"]);
+  });
+
+  it("R7: at the cap passes, one byte over FAILs", () => {
+    expect(rowReference(deps({ files: { "src/skill/reference.md": "x".repeat(53_000) } })).status).toBe("PASS");
+    expect(rowReference(deps({ files: { "src/skill/reference.md": "x".repeat(53_001) } })).status).toBe("FAIL");
+  });
+
+  it("the checked-in baselines exist and parse (R3 diagnostics, R9 inventory)", () => {
+    expect((JSON.parse(readFileSync(join(PKG, "scripts/release-gate/tsc-baseline.json"), "utf-8")) as { diagnostics: unknown[] }).diagnostics.length).toBeGreaterThan(0);
+    expect((JSON.parse(readFileSync(join(PKG, "scripts/release-gate/expected-tools.json"), "utf-8")) as { tools: unknown[] }).tools.length).toBeGreaterThan(3);
+  });
+});
+
+describe("R9 MCP inventory and payload", () => {
+  const files = { "scripts/release-gate/expected-tools.json": JSON.stringify({ tools: ["a", "b", "c", "d"] }) };
+  const probe = (v: { names: string[]; bytes: number } | { error: string }) => ({ toolsList: async () => v });
+
+  it("the full inventory under the cap passes; the degraded three FAIL; over the cap FAILs; a failed probe is INCOMPLETE", async () => {
+    expect((await rowMcp(deps({ files }), probe({ names: ["a", "b", "c", "d"], bytes: 99_000 }))).status).toBe("PASS");
+    const degraded = await rowMcp(deps({ files }), probe({ names: ["a", "b", "c"], bytes: 10 }));
+    expect(degraded.status).toBe("FAIL");
+    expect(degraded.detail).toContain("missing: d");
+    expect((await rowMcp(deps({ files }), probe({ names: ["a", "b", "c", "d", "e"], bytes: 10 }))).detail).toContain("unexpected: e");
+    expect((await rowMcp(deps({ files }), probe({ names: ["a", "b", "c", "d"], bytes: 99_001 }))).status).toBe("FAIL");
+    expect((await rowMcp(deps({ files }), probe({ error: "x" }))).status).toBe("INCOMPLETE");
+  });
+});
+
+describe("R12 version checks", () => {
+  const manifests = (v: string) => ({
+    "plugins/storybloq/.claude-plugin/plugin.json": JSON.stringify({ version: v }),
+    "plugins/storybloq/.codex-plugin/plugin.json": JSON.stringify({ version: v }),
+    ".codex-plugin/plugin.json": JSON.stringify({ version: v }),
+    "plugins/storybloq/hooks/dashboard-view.ts": `export const MOD_VERSION = "${v}";`,
+  });
+  const exec = (printed: string, errors = 0) => (cmd: string, args: readonly string[]) =>
+    args.includes("--version") ? ok(printed + "\n") : args.includes("validate") ? ok(JSON.stringify({ data: { errorCount: errors } })) : undefined;
+  const fence = (okay = true) => () => ({ ok: okay, detail: [okay ? "fence held" : "fence broken"] });
+  const mins = [{ file: "a.ts", now: 'export const OLD_MIN_CLI_VERSION = "1.8.0";\nexport const NEW_MIN_CLI_VERSION = "1.20.0";', previous: 'export const OLD_MIN_CLI_VERSION = "1.8.0";' }];
+
+  it("everything else right: INCOMPLETE only for V5 (the skill install would register a client)", () => {
+    const r = rowVersions(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence() });
+    expect(r.status).toBe("INCOMPLETE");
+    expect(r.detail.filter((d) => d.startsWith("INCOMPLETE"))).toEqual([expect.stringMatching(/^INCOMPLETE V5 not run: installing the skill registers a client/)]);
+  });
+
+  it("V1, V2, V3 and V4 each FAIL on their own fault", () => {
+    const base: VersionInputs = { version: "1.20.0", bin: "/x/cli.js", minSources: mins, journeyFence: fence() };
+    const fails = (d: Deps, over: Partial<VersionInputs> = {}) => rowVersions(d, { ...base, ...over }).detail.filter((x) => x.startsWith("FAIL"));
+    expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.19.0") }))).toEqual([expect.stringMatching(/^FAIL V1/)]);
+    expect(fails(deps({ files: { ...manifests("1.20.0"), ".codex-plugin/plugin.json": '{"version":"1.16.0"}' }, execMap: exec("1.20.0") }))).toEqual([expect.stringMatching(/^FAIL V2 \.codex-plugin/)]);
+    expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { minSources: [{ file: "a.ts", now: 'export const OLD_MIN_CLI_VERSION = "1.9.0";', previous: 'export const OLD_MIN_CLI_VERSION = "1.8.0";' }] })).toEqual([expect.stringMatching(/^FAIL V3 OLD_MIN_CLI_VERSION 1\.9\.0 \(previous release 1\.8\.0\)/)]);
+    expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { minSources: [{ file: "a.ts", now: 'export const NEW_MIN_CLI_VERSION = "1.19.0";', previous: "" }] })).toEqual([expect.stringMatching(/^FAIL V3 NEW_MIN_CLI_VERSION 1\.19\.0 is new/)]);
+    expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { minSources: [{ file: "a.ts", now: 'export const X_MIN_CLI_VERSION = "1.21.0";', previous: null }] })).toEqual([expect.stringMatching(/^FAIL V3 X_MIN_CLI_VERSION 1\.21\.0 exceeds/)]);
+    expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0") }), { journeyFence: fence(false) })).toEqual(["FAIL V4 fence broken"]);
+    expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0", 2) }))).toEqual([expect.stringMatching(/^FAIL V6 validate: 2 error/)]);
+  });
+});

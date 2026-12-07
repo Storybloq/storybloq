@@ -7350,12 +7350,69 @@ export function registerJourneyCommand(yargs: Argv): Argv {
     process.stdout.write(result.output + "\n");
     if (result.exitCode) process.exitCode = result.exitCode;
   };
+  /** A journey write: through the board write runner (git report, --commit, hygiene). */
+  const write = async (argv: Record<string, unknown> & { _: (string | number)[] }, fn: (root: string, format: RulingOutputFormat, md: "md" | "json") => Promise<import("./types.js").CommandResult>) => {
+    const format = parseOutputFormat(argv.format as string);
+    const { discoverProjectRoot } = await import("../core/project-root-discovery.js");
+    const root = discoverProjectRoot(process.cwd());
+    if (!root) {
+      writeOutput(formatError("not_found", "No .story/ project found.", format), format);
+      process.exitCode = ExitCode.USER_ERROR;
+      return;
+    }
+    try {
+      const result = await fn(root, format, format === "json" ? "json" : "md");
+      writeOutput(result.output, format);
+      process.exitCode = result.exitCode ?? ExitCode.OK;
+    } catch (err: unknown) {
+      const { ProjectLoaderError } = await import("../core/errors.js");
+      if (err instanceof CliValidationError || err instanceof ProjectLoaderError) {
+        writeOutput(formatError(err.code, err.message, format), format);
+        process.exitCode = ExitCode.USER_ERROR;
+        return;
+      }
+      throw err;
+    }
+  };
   return yargs.command(
     "journey <subcommand>",
     "Journeys: features over tickets",
     (y) =>
       y
         .command("get <ref>", "Show a journey", (sub) => addFormatOption(sub.positional("ref", { type: "string", demandOption: true })), (argv) => run({ ref: argv.ref as string }, argv.format))
+        .command(
+          "create",
+          "Create a journey",
+          (sub) => addCommitOption(addFormatOption(sub
+            .option("title", { type: "string", demandOption: true })
+            .option("scope", { type: "string", demandOption: true, choices: ["release", "after", "not-in"] })
+            .option("child", { type: "string", array: true, describe: "A ticket (canonical or display id), stored as its stable id" })
+            .option("notes", { type: "string" }))),
+          (argv) => write(argv, (root, format, md) => runBoardWrite(argv, format, async () => {
+            const { handleJourneyCreate } = await import("./commands/journey.js");
+            return handleJourneyCreate(root, { title: argv.title as string, scope: argv.scope as string, child: argv.child as string[] | undefined, notes: argv.notes as string | undefined }, md);
+          })),
+        )
+        .command(
+          "update <ref>",
+          "Update a journey",
+          (sub) => addCommitOption(addFormatOption(sub
+            .positional("ref", { type: "string", demandOption: true })
+            .option("title", { type: "string" })
+            .option("scope", { type: "string", choices: ["release", "after", "not-in"] })
+            .option("add-child", { type: "string", array: true, describe: "A ticket, stored as its stable id" })
+            .option("remove-child", { type: "string", array: true, describe: "The exact stored child id" })
+            .option("notes", { type: "string" })
+            .option("lifecycle", { type: "string", choices: ["active", "archived", "deleted"] }))),
+          (argv) => write(argv, (root, format, md) => runBoardWrite(argv, format, async () => (await import("./commands/journey.js")).handleJourneyUpdate(root, argv.ref as string, {
+            title: argv.title as string | undefined,
+            scope: argv.scope as string | undefined,
+            addChild: argv["add-child"] as string[] | undefined,
+            removeChild: argv["remove-child"] as string[] | undefined,
+            notes: argv.notes as string | undefined,
+            lifecycle: argv.lifecycle as string | undefined,
+          }, md))),
+        )
         .command(
           "list",
           "List journeys",

@@ -67,16 +67,16 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **lesson reinforce <id>** (--format?, --commit?) - Reinforce a lesson: increment count and update lastValidated
 - **lesson delete <id>** (--hard?, --format?, --commit?) - Delete a lesson
 - **capability list** (--status?, --skip-check?, --digest?, --full?, --format?) - List the capability inventory with each entry's EFFECTIVE status (stored flag + HEAD freshness). --status filters on the effective status
-- **capability get <id>** (--skip-check?, --format?) - Show one capability: contract, entry points, surfaces, the rulings and items behind it, and its findings
+- **capability get <id>** (--skip-check?, --format?) - Show one capability: contract, entry points, surfaces, the rulings and items behind it, findings
 - **capability match** (--path?, --title?, --phase?, --format?) - Find capabilities a task may already be covered by, from its paths, title or phase. Inventory-bounded: no match never means no implementation exists
-- **capability add** (--id, --name, --summary, --entry, --contract, --example?, --cli?, --mcp-tool?, --app?, --surface-file?, --ruling?, --item?, --term?, --status?, --skip-check?, --format?, --commit?) - Add a capability. Stamps the checkpoint at HEAD, recording that the entry points were read
-- **capability update <id>** (--name?, --summary?, --entry?, --contract?, --example?, --cli?, --mcp-tool?, --app?, --surface-file?, --ruling?, --item?, --term?, --clear?, --status?, --skip-check?, --format?, --commit?) - Edit a capability. Supplied list flags replace stored lists; the checkpoint is never touched (an edit is not an inspection)
+- **capability add** (--id, --name, --summary, --entry, --contract, --example?, --cli?, --mcp-tool?, --app?, --surface-file?, --ruling?, --item?, --term?, --status?, --skip-check?, --format?, --commit?) - Add a capability. Stamps the checkpoint at HEAD (entry points read)
+- **capability update <id>** (--name?, --summary?, --entry?, --contract?, --example?, --cli?, --mcp-tool?, --app?, --surface-file?, --ruling?, --item?, --term?, --clear?, --status?, --skip-check?, --format?, --commit?) - Edit a capability. Supplied list flags replace stored lists; the checkpoint is never touched
 - **capability check** (--stamp?, --stamp-all?, --clear-pending?, --fetch?, --format?) - Check every capability against HEAD; --stamp re-records the checkpoint after re-reading an entry. Refused for a structural finding, which a new sha would hide
 - **capability defer <id>** (--note, --issue?, --format?, --commit?) - Record owed work on a capability as a pending note: it stays current, renders pending first, and a stamp is refused until --clear-pending
 - **capability restore <id>** (--from, --expect, --format?, --commit?) - Restore one capability entry to its projection at --from, refused unless it still matches its --expect projection. Rewrites only that entry, never deletes
 - **projection write** (--format?, --commit?) - Regenerate the decisions projection the Mac app reads, with a full freshness check; ruling, capability and term writes and CLI status refresh it
 - **term list** (--core?, --thin?, --digest?, --format?) - List the glossary: what a word means here, and what it is not. Advisory: nothing here renames, rewrites or refuses on a term
-- **term get <id>** (--format?) - Show one term: its definition, the distinction that matters, and the capabilities and rulings behind it
+- **term get <id>** (--format?) - Show one term: its definition, the distinction that matters, the capabilities and rulings behind it
 - **term match** (--text, --format?) - Which glossary terms appear in a piece of text. Whole-word and case-insensitive; a match SUGGESTS a term and changes nothing
 - **term check** (--format?) - Check every term's capability and ruling links, and flag the thin entries: no distinction, or no capability link
 - **term add** (--id, --term, --definition, --distinction?, --alias?, --capability?, --ruling?, --core?, --added-by?, --format?, --commit?) - Add a term. One word belongs to one entry, so a name another entry already owns is refused rather than shared
@@ -85,7 +85,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **term restore <id>** (--from, --expect, --format?, --commit?) - Restore one term to its projection at --from, refused unless it still matches its --expect projection. Rewrites only that term, never deletes
 - **ledger restore <path>** (--from, --expect, --format?, --commit?) - Restore one ruling, note or issue file to its bytes at --from, refused unless it still matches its --expect projection. Never deletes; an accepted ruling is never rewritten
 - **brief <id>** (--budget?, --rebase?, --reason?, --by?, --format?, --commit?) - Context brief for a ticket or issue: rulings, capabilities, terms, lessons, discovery gaps. Read-only; --rebase adopts a session's provisional manifest after recovery
-- **term remove <id>** (--format?, --commit?) - Remove a term. Refused while a capability references it: the other file is never edited to make this possible
+- **term remove <id>** (--format?, --commit?) - Remove a term. Refused while a capability references it (the capability is never edited)
 - **ruling list** (--scope-tag?, --superseded?, --status?, --format?) - List rulings by scope tag or status; --format md renders Decisions
 - **ruling current** (--scope?, --format?) - What binds now: chain heads by tag
 - **ruling get <id>** (--format?) - Get a ruling: lifecycle, digest and chain status
@@ -141,9 +141,9 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **migrate** (--dry-run?, --format?) - Migrate config schema to the latest version
 - **dispatch [ids..]** (--format?, --recommend?, --all?, --count?, --yes?, --dry-run?) - Dispatch work to Agent View background sessions
 - **bus init** (--format?) - Low-level Bus v2 init. Fresh v2 runtime only; a v1 runtime refuses with `upgrade_required`; `bus setup` runs the guided drain/upgrade.
-- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus (idempotent, resumable): inits or upgrades runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.
-- **bus auto-attach <state>** (--client?, --task-id?, --surface?, --force-archive?, --format?) - Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session attaches at SessionStart, taking a proven-dead peer's slot. `off` clears it.
-- **bus join [legacy-role]** (--client?, --task-id?, --surface?, --replace?, --format?) - Deprecated: roles are now per-message, so the legacy role argument is ignored. Use `storybloq bus setup`.
+- **bus setup** (--client?, --task-id?, --surface?, --delivery?, --wake?, --session-name?, --transport-address?, --replace?, --force-archive?, --format?) - Connect this task to the Bus: inits or upgrades runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.
+- **bus auto-attach <state>** (--client?, --task-id?, --surface?, --force-archive?, --format?) - Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session attaches at SessionStart, taking a proven-dead peer's slot.
+- **bus join [legacy-role]** (--client?, --task-id?, --surface?, --replace?, --format?) - Deprecated (roles are per-message); use `storybloq bus setup`.
 - **bus leave** (--endpoint?, --client?, --task-id?, --format?) - Retire the Bus endpoint owned by this task
 - **bus endpoint retire <endpoint-id>** (--force, --reason, --format?) - Force-retire an endpoint with unknown liveness
 - **bus send** (--endpoint?, --client?, --task-id?, --thread?, --thread-kind?, --predecessor-thread?, --to?, --kind, --severity?, --body, --idempotency-key, --in-reply-to?, --issue?, --ticket?, --commit?, --ci-run?, --file?, --format?) - Create a Bus thread or send a reply. `--to` is ignored: routing targets the sole peer.
@@ -171,14 +171,16 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **config set-overrides** (--json?, --clear?, --deep?, --format?, --commit?) - Set or clear recipe overrides in config.json
 - **config set-federation** (--allow-node-writes?, --format?, --commit?) - Set federation settings (orchestrator only)
 - **earmark get <ref>** (--format?, --node?) - Get the earmark on a ticket or issue
-- **earmark reserve <ref>** (--role, --arrangement?, --format?, --node?, --commit?) - Reserve a ticket or issue for a duet role, pending pickup. Conflicts with another earmark; --arrangement is required only if several active ones cover the item
+- **earmark reserve <ref>** (--role, --arrangement?, --format?, --node?, --commit?) - Reserve an item for a duet role, pending pickup. Conflicts with another earmark; --arrangement is required only if several active ones cover the item
 - **earmark assign <ref>** (--to, --role, --arrangement?, --format?, --node?, --commit?) - Assign an item's earmark to a live session in the arrangement role (direct, or reserved -> assigned). Converting a reservation needs the reserver or the arrangement pen
-- **earmark release <ref>** (--arrangement?, --format?, --node?, --commit?) - Release (clear) a ticket or issue's earmark, as its reserver or the pen of its authorizing arrangement; no-op when absent
+- **earmark release <ref>** (--arrangement?, --format?, --node?, --commit?) - Release an item's earmark, as its reserver or the pen of its authorizing arrangement; no-op when absent
 - **feedback list** (--category?, --format?) - List feedback issues
 - **feedback create** (--title, --category?, --body?) - Open a new issue (browser)
 - **feedback vote <number>** - Vote (browser)
 - **feedback export** (--skip-secrets-scan?) - Bundle storybloq-feedback notes locally; sends nothing
 - **journey get <ref>** (--format?) - Show one
+- **journey create** (--title, --scope, --child?, --notes?, --commit?, --format?) - Create
+- **journey update <ref>** (--title?, --scope?, --add-child?, --remove-child?, --notes?, --lifecycle?, --commit?, --format?) - Update
 - **journey list** (--all?, --scope?, --format?) - List
 - **state render** (--role, --format?) - Owner view
 - **gate-ack list** (--arrangement?, --ticket?, --format?) - List gate-acks
@@ -204,7 +206,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **roster heartbeat** (--stdin?, --client-task-id?, --agent-id?, --generation, --format?) - Refresh a running seat's lastSeenAt; --generation from the start result is required
 - **roster end** (--stdin?, --client-task-id?, --agent-id?, --generation, --state, --format?) - End a seat with a terminal state (completed/failed/killed/detached); --generation required
 - **device <action>** (--id?, --kind?, --label?, --check?, --reason?, --client-task-id?) - Device custody; clear is human-only
-- **roster list** (--all?, --format?) - List seats (Bus endpoints merged): running by default, every seat including terminal ones with --all
+- **roster list** (--all?, --format?) - List seats (Bus endpoints merged): running by default; --all includes terminal ones
 - **team config show** (--format?) - Show current team configuration
 - **team config set <key> <value>** (--format?) - Set a team configuration value
 - **ticket move <id>** (--after?, --before?, --format?, --commit?) - Move a ticket relative to another (fractional rank)

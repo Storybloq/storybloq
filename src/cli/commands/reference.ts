@@ -368,7 +368,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "capability get",
-    description: "Show one capability: contract, entry points, surfaces, the rulings and items behind it, and its findings",
+    description: "Show one capability: contract, entry points, surfaces, the rulings and items behind it, findings",
     usage: "storybloq capability get <id> [--skip-check] [--format <json|md>]",
     flags: ["--skip-check", "--format"],
   },
@@ -380,13 +380,13 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "capability add",
-    description: "Add a capability. Stamps the checkpoint at HEAD, recording that the entry points were read",
+    description: "Add a capability. Stamps the checkpoint at HEAD (entry points read)",
     usage: "storybloq capability add --id <value> --name <value> --summary <value> --entry <value> --contract <value> [--example <value>] [--cli <value>] [--mcp-tool <value>] [--app <value>] [--surface-file <value>] [--ruling <value>] [--item <value>] [--term <value>] [--status <current|review>] [--skip-check] [--commit] [--format <json|md>]",
     flags: ["--id", "--name", "--summary", "--entry", "--contract", "--example", "--cli", "--mcp-tool", "--app", "--surface-file", "--ruling", "--item", "--term", "--status", "--skip-check", "--format", "--commit"],
   },
   {
     name: "capability update",
-    description: "Edit a capability. Supplied list flags replace stored lists; the checkpoint is never touched (an edit is not an inspection)",
+    description: "Edit a capability. Supplied list flags replace stored lists; the checkpoint is never touched",
     usage: "storybloq capability update <id> [--name <value>] [--summary <value>] [--entry <value>] [--contract <value>] [--example <value>] [--cli <value>] [--mcp-tool <value>] [--app <value>] [--surface-file <value>] [--ruling <value>] [--item <value>] [--term <value>] [--clear <value>] [--status <current|review>] [--skip-check] [--commit] [--format <json|md>]",
     flags: ["--name", "--summary", "--entry", "--contract", "--example", "--cli", "--mcp-tool", "--app", "--surface-file", "--ruling", "--item", "--term", "--clear", "--status", "--skip-check", "--format", "--commit"],
   },
@@ -422,7 +422,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "term get",
-    description: "Show one term: its definition, the distinction that matters, and the capabilities and rulings behind it",
+    description: "Show one term: its definition, the distinction that matters, the capabilities and rulings behind it",
     usage: "storybloq term get <id> [--format <json|md>]",
     flags: ["--format"],
   },
@@ -476,7 +476,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "term remove",
-    description: "Remove a term. Refused while a capability references it: the other file is never edited to make this possible",
+    description: "Remove a term. Refused while a capability references it (the capability is never edited)",
     usage: "storybloq term remove <id> [--commit] [--format <json|md>]",
     flags: ["--format", "--commit"],
   },
@@ -812,19 +812,19 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "bus setup",
-    description: "Connect this task to the Bus (idempotent, resumable): inits or upgrades runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.",
+    description: "Connect this task to the Bus: inits or upgrades runtime, joins this task's endpoint, enables guarded hooks under hook delivery. --replace <endpoint-id> takes over a proven-offline endpoint and its mail. --force-archive: v1->v2 upgrade only.",
     usage: "storybloq bus setup [--client <claude|codex>] [--task-id <value>] [--surface <claude_cli|codex_cli|codex_desktop>] [--delivery <live|poll>] [--wake <never|idle>] [--session-name <value>] [--transport-address <value>] [--replace <value>] [--force-archive] [--format <md|json>]",
     flags: ["--client", "--task-id", "--surface", "--delivery", "--wake", "--session-name", "--transport-address", "--replace", "--force-archive", "--format"],
   },
   {
     name: "bus auto-attach",
-    description: "Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session attaches at SessionStart, taking a proven-dead peer's slot. `off` clears it.",
+    description: "Turn per-session Bus auto-attach on or off (default off). `on` runs `bus setup` once and sets the flag; each new session attaches at SessionStart, taking a proven-dead peer's slot.",
     usage: "storybloq bus auto-attach <state> [--client <claude|codex>] [--task-id <value>] [--surface <claude_cli|codex_cli|codex_desktop>] [--force-archive] [--format <md|json>]",
     flags: ["--client", "--task-id", "--surface", "--force-archive", "--format"],
   },
   {
     name: "bus join",
-    description: "Deprecated: roles are now per-message, so the legacy role argument is ignored. Use `storybloq bus setup`.",
+    description: "Deprecated (roles are per-message); use `storybloq bus setup`.",
     usage: "storybloq bus join [legacy-role] [--client <claude|codex>] [--task-id <value>] [--surface <claude_cli|codex_cli|codex_desktop>] [--replace <value>] [--format <md|json>]",
     flags: ["--client", "--task-id", "--surface", "--replace", "--format"],
   },
@@ -992,7 +992,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "earmark reserve",
-    description: "Reserve a ticket or issue for a duet role, pending pickup. Conflicts with another earmark; --arrangement is required only if several active ones cover the item",
+    description: "Reserve an item for a duet role, pending pickup. Conflicts with another earmark; --arrangement is required only if several active ones cover the item",
     usage: "storybloq earmark reserve <ref> --role <pen|worker> [--arrangement <value>] [--commit] [--format <json|md>] [--node <value>]",
     flags: ["--role", "--arrangement", "--format", "--node", "--commit"],
   },
@@ -1004,7 +1004,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "earmark release",
-    description: "Release (clear) a ticket or issue's earmark, as its reserver or the pen of its authorizing arrangement; no-op when absent",
+    description: "Release an item's earmark, as its reserver or the pen of its authorizing arrangement; no-op when absent",
     usage: "storybloq earmark release <ref> [--arrangement <value>] [--commit] [--format <json|md>] [--node <value>]",
     flags: ["--arrangement", "--format", "--node", "--commit"],
   },
@@ -1037,6 +1037,18 @@ export const COMMANDS: readonly CommandEntry[] = [
     description: "Show one",
     usage: "storybloq journey get <ref> [--format <json|md>]",
     flags: ["--format"],
+  },
+  {
+    name: "journey create",
+    description: "Create",
+    usage: "storybloq journey create --title <value> --scope <value> [--child <value>] [--notes <value>] [--commit] [--format <json|md>]",
+    flags: ["--title", "--scope", "--child", "--notes", "--commit", "--format"],
+  },
+  {
+    name: "journey update",
+    description: "Update",
+    usage: "storybloq journey update <ref> [--title <value>] [--scope <value>] [--add-child <value>] [--remove-child <value>] [--notes <value>] [--lifecycle <value>] [--commit] [--format <json|md>]",
+    flags: ["--title", "--scope", "--add-child", "--remove-child", "--notes", "--lifecycle", "--commit", "--format"],
   },
   {
     name: "journey list",
@@ -1190,7 +1202,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "roster list",
-    description: "List seats (Bus endpoints merged): running by default, every seat including terminal ones with --all",
+    description: "List seats (Bus endpoints merged): running by default; --all includes terminal ones",
     usage: "storybloq roster list [--all] [--format <json|md>]",
     flags: ["--all", "--format"],
   },

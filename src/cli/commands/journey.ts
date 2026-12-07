@@ -115,3 +115,46 @@ export async function handleJourneyRead(root: string, args: { ref?: string; all?
   if (notShown > 0) out.push(`- ${notShown} more journeys not shown (of ${picked.total}; output limit)`);
   return { output: out.join("\n").trimEnd(), exitCode: ExitCode.OK };
 }
+
+/** T-572 B: one written journey, as the write commands print it. Every stored string through the one-line formatter. */
+async function formatWritten(verb: string, j: Journey, format: "md" | "json"): Promise<string> {
+  if (format === "json") {
+    const { successEnvelope } = await import("../../core/output-formatter.js");
+    return JSON.stringify(successEnvelope(j), null, 2);
+  }
+  const { mdFieldMax } = await import("./watch.js");
+  const one = (v: string) => mdFieldMax(v, 200);
+  return [`${verb} journey ${j.id}: ${one(j.title)}`, `- Scope: ${j.scope}`, `- Children (${j.children.length}): ${j.children.slice(0, 50).map(one).join(", ") || "none"}${j.children.length > 50 ? `, ${j.children.length - 50} more not shown` : ""}`].join("\n");
+}
+
+export async function handleJourneyCreate(
+  root: string,
+  args: { title: string; scope: string; child?: string[]; notes?: string },
+  format: "md" | "json",
+  deps: import("../../core/journey-write.js").JourneyWriteDeps = {},
+): Promise<CommandResult> {
+  const { createJourney } = await import("../../core/journey-write.js");
+  const { proseFields, scanProseHygiene } = await import("../../core/command-hygiene.js");
+  const j = await createJourney(root, { title: args.title, scope: args.scope, children: args.child ?? [], ...(args.notes !== undefined ? { notes: args.notes } : {}) }, deps);
+  return { output: await formatWritten("Created", j, format), hygiene: scanProseHygiene(proseFields(args, ["title", "notes"])) };
+}
+
+export async function handleJourneyUpdate(
+  root: string,
+  ref: string,
+  args: { title?: string; scope?: string; addChild?: string[]; removeChild?: string[]; notes?: string; lifecycle?: string },
+  format: "md" | "json",
+  deps: import("../../core/journey-write.js").JourneyWriteDeps = {},
+): Promise<CommandResult> {
+  const { updateJourney } = await import("../../core/journey-write.js");
+  const { proseFields, scanProseHygiene } = await import("../../core/command-hygiene.js");
+  const j = await updateJourney(root, ref, {
+    ...(args.title !== undefined ? { title: args.title } : {}),
+    ...(args.scope !== undefined ? { scope: args.scope } : {}),
+    ...(args.notes !== undefined ? { notes: args.notes } : {}),
+    ...(args.lifecycle !== undefined ? { lifecycle: args.lifecycle } : {}),
+    addChildren: args.addChild ?? [],
+    removeChildren: args.removeChild ?? [],
+  }, deps);
+  return { output: await formatWritten("Updated", j, format), hygiene: scanProseHygiene(proseFields(args, ["title", "notes"])) };
+}

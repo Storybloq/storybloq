@@ -31,6 +31,8 @@ export interface JourneyLoadWarning {
 export interface JourneyLoad {
   /** Journeys that loaded. */
   readonly journeys: readonly Journey[];
+  /** T-572 B: journeys a merge left with `_conflicts`: never read as clean, listed and resolved by `conflicts` / `resolve`. */
+  readonly conflicted?: readonly Journey[];
   readonly warnings: readonly JourneyLoadWarning[];
   /** Null when every entry was examined; otherwise the budget that stopped the scan. */
   readonly incomplete: null | "entries" | "journeys" | "bytes" | "directory";
@@ -92,6 +94,7 @@ export function loadJourneys(root: string, budget = JOURNEY_SCAN_BUDGET): Journe
   }
   names.sort();
   const journeys: Journey[] = [];
+  const conflicted: Journey[] = [];
   let bytes = 0;
   for (const name of names) {
     const file = `.story/journeys/${name}`;
@@ -129,10 +132,14 @@ export function loadJourneys(root: string, budget = JOURNEY_SCAN_BUDGET): Journe
     if (`${parsed.data.id}.json` !== name) { warnings.push({ file, reason: "filename", message: "the file name does not match its id" }); continue; }
     // A merge that recorded a disagreement leaves `_conflicts`; such a journey is never read as clean.
     const pending = (parsed.data as Record<string, unknown>)._conflicts;
-    if (Array.isArray(pending) && pending.length > 0) { warnings.push({ file, reason: "conflict", message: `${pending.length} unresolved merge conflict(s); not read until resolved` }); continue; }
+    if (Array.isArray(pending) && pending.length > 0) {
+      warnings.push({ file, reason: "conflict", message: `${pending.length} unresolved merge conflict(s); not read until resolved (storybloq resolve ${parsed.data.id})` });
+      conflicted.push(parsed.data);
+      continue;
+    }
     journeys.push(parsed.data);
   }
-  return { journeys, warnings, incomplete };
+  return { journeys, warnings, incomplete, conflicted };
 }
 
 export const isActiveJourney = (j: Journey): boolean => j.lifecycle === undefined || j.lifecycle === "active";

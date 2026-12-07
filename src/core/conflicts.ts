@@ -2,7 +2,7 @@ import type { ProjectState } from "./project-state.js";
 import { ProjectLoaderError } from "./errors.js";
 
 export interface ConflictedItem {
-  type: "ticket" | "issue" | "note" | "lesson" | "config" | "roadmap" | "arrangement" | "ruling" | CatalogConflictType;
+  type: "ticket" | "issue" | "note" | "lesson" | "config" | "roadmap" | "arrangement" | "ruling" | "journey" | CatalogConflictType;
   id: string;
   conflictCount: number;
 }
@@ -57,6 +57,7 @@ export function hasConflicts(
   arrangements?: readonly { id: string; _conflicts?: unknown[] }[],
   rulings?: readonly { id: string; _conflicts?: unknown[] }[],
   catalogs?: readonly CatalogConflictSource[],
+  journeys?: readonly { id: string; _conflicts?: unknown }[],
 ): ConflictsReport {
   const items: ConflictedItem[] = [];
 
@@ -75,6 +76,8 @@ export function hasConflicts(
   scan(state.lessons, "lesson");
   if (arrangements) scan(arrangements, "arrangement");
   if (rulings) scan(rulings, "ruling");
+  // T-572 B: journeys, additive like arrangements and rulings (they are not on ProjectState).
+  if (journeys) scan(journeys, "journey");
 
   const configConflicts = (state.config as Record<string, unknown>)._conflicts;
   if (Array.isArray(configConflicts) && configConflicts.length > 0) {

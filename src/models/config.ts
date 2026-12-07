@@ -281,6 +281,12 @@ export const ConfigSchema = z
     // Deliberately at the TOP LEVEL and not under `recipeOverrides`, which is a
     // plain z.object that strips what it does not declare. It is also not a
     // recipe knob: it is a record of a measurement, not a setting.
+    // T-572: the journey-only fence (journey writes on a team board need this
+    // at least the release that ships journeys). TOP LEVEL, not under `team`:
+    // 1.16.0 strips undeclared `team` keys on every config write but keeps
+    // unknown top-level keys. Loose on purpose: a malformed value never breaks
+    // the config load; the journey write guard validates it and fails closed.
+    journeyMinCliVersion: z.unknown().optional(),
     contractMeasurement: z.object({
       openedAt: z.string(),
       closedAt: z.string().nullable(),

@@ -20,6 +20,7 @@ import { APPEND_ONLY_UNION_AUTHORITY, MERGE_RESOLUTION_AUTHORITY, receiptResolve
 import { APPEND_ONLY_FIELDS } from "../../core/append-only-merge.js";
 import { addendaAdviceLines, addendaUnion, asciiJson } from "../../core/addenda-union.js";
 import { catalogOnlyFlags, handleCatalogResolve, type CatalogResolveInput } from "./resolve-catalog.js";
+import { loadJourneys } from "../../core/journeys.js";
 
 export type ConflictTarget =
   | { kind: "config" }
@@ -27,6 +28,7 @@ export type ConflictTarget =
   | { kind: "ticket" | "issue" | "note" | "lesson"; entity: Record<string, unknown> }
   | { kind: "arrangement"; entity: Arrangement }
   | { kind: "ruling"; entity: Ruling }
+  | { kind: "journey"; entity: Record<string, unknown> & { id: string } }
   | { kind: "ambiguous"; matches: string[] }
   | { kind: "missing" };
 
@@ -41,6 +43,7 @@ export function resolveConflictTarget(
   id: string,
   arrangements: readonly Arrangement[] = [],
   rulings: readonly Ruling[] = [],
+  journeys: readonly (Record<string, unknown> & { id: string })[] = [],
 ): ConflictTarget {
   if (id === "config" || id === "config.json") return { kind: "config" };
   if (id === "roadmap" || id === "roadmap.json") return { kind: "roadmap" };
@@ -60,6 +63,9 @@ export function resolveConflictTarget(
   // T-522: rulings by direct id, same footing as arrangements.
   const ruling = rulings.find((r) => r.id === id);
   if (ruling) return { kind: "ruling", entity: ruling };
+  // T-572 B: a journey by its exact hash id (journeys have no display id).
+  const journey = journeys.find((j) => j.id === id);
+  if (journey) return { kind: "journey", entity: journey };
 
   for (const { result } of chains) {
     if (result.kind === "ambiguous") {
@@ -189,7 +195,7 @@ export async function handleConflictsList(
   const arrangementScan = loadArrangementsSafe(root);
   const rulingScan = loadRulingsSafe(root);
   const catalogScan = loadCatalogConflictSources(root);
-  const report = hasConflicts(state, arrangementScan.arrangements, rulingScan.rulings, catalogScan.catalogs);
+  const report = hasConflicts(state, arrangementScan.arrangements, rulingScan.rulings, catalogScan.catalogs, conflictedJourneys(root));
 
   if (format === "json") {
     return {
@@ -376,7 +382,7 @@ export async function handleConflictsShow(
   // answering in prose hands an automated caller non-JSON on stdout -- the
   // exact parser breakage this issue exists to close. Failure shape matches
   // the sibling handleResolve: {ok: false, error}.
-  const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings);
+  const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings, conflictedJourneys(root));
   if (target.kind === "missing") {
     // T-478: an incomplete arrangement scan means this id might be one of
     // the unreadable entries, not genuinely nonexistent -- repair-oriented
@@ -403,7 +409,7 @@ export async function handleConflictsShow(
   } else if (target.kind === "roadmap") {
     holder = state.roadmap as Record<string, unknown>;
     label = "roadmap.json";
-  } else if (target.kind === "arrangement" || target.kind === "ruling") {
+  } else if (target.kind === "arrangement" || target.kind === "ruling" || target.kind === "journey") {
     holder = target.entity as unknown as Record<string, unknown>;
     label = target.entity.id;
   } else {
@@ -590,7 +596,7 @@ export async function handleResolve(
     // actually held (same TOCTOU class closed elsewhere in this plan).
     const arrangementScan = loadArrangementsSafe(root);
     const rulingScan = loadRulingsSafe(root);
-    const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings);
+    const target = resolveConflictTarget(state, id, arrangementScan.arrangements, rulingScan.rulings, conflictedJourneys(root));
 
     if (target.kind === "missing") {
       const message = notFoundMessage(id, arrangementScan.warnings, rulingScan.warnings);
@@ -647,6 +653,13 @@ export async function handleResolve(
       const mutable = { ...target.entity };
       result = resolveConflicts(mutable, resolveOptions);
       await writeArrangementUnlocked(mutable as never, root);
+      label = target.entity.id;
+    } else if (target.kind === "journey") {
+      // T-572 B: field resolution for a journey's scalar keys (the merge never conflicts on children).
+      const mutable = { ...target.entity } as Record<string, unknown>;
+      result = resolveConflicts(mutable as never, resolveOptions);
+      const { writeResolvedJourney } = await import("../../core/journey-write.js");
+      await writeResolvedJourney(root, mutable);
       label = target.entity.id;
     } else if (target.kind === "ruling") {
       // T-522: `resolve --use` swaps the whole lifecycle group; the written
@@ -705,4 +718,9 @@ export async function handleResolve(
   });
 
   return exitCode === 0 ? { output } : { output, exitCode };
+}
+
+/** T-572 B: the journeys a merge left conflicted (the loader skips them as unreadable-until-resolved). */
+function conflictedJourneys(root: string): (Record<string, unknown> & { id: string })[] {
+  return [...(loadJourneys(root).conflicted ?? [])] as (Record<string, unknown> & { id: string })[];
 }

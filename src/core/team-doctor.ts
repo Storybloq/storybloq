@@ -24,6 +24,7 @@ import { CHECKPOINT_SCHEMA_VERSION } from "./errors.js";
 import { join } from "node:path";
 import { existsSync, readdirSync } from "node:fs";
 import { ENABLE_GIT_REFS_REMEDY } from "./branch-allocation-warning.js";
+import { nodeRegistryFindings } from "./node-registry-check.js";
 
 export type DoctorSeverity = "error" | "warning" | "info";
 
@@ -868,3 +869,16 @@ registerDoctorCheck(checkCheckpointMergeAttributes);
 registerDoctorCheck(checkCheckpointMergeBinary);
 registerDoctorCheck(checkResolutionKindReadiness);
 registerDoctorCheck(checkHandoverFilenamePolicy);
+
+/** ISS-1484 (a): the node registry against the filesystem, as advice. */
+export function checkNodeRegistry(state: ProjectState, ctx: DoctorContext): DoctorFinding[] {
+  return nodeRegistryFindings(ctx.root, state.config as Record<string, unknown>).map((f) => ({
+    severity: f.level,
+    code: f.code,
+    message: f.message,
+    entity: f.node,
+    // The fix text, not an argv: a path fix carries a <new path> placeholder.
+    repair: f.level === "info" ? null : { manualSteps: [f.fix] },
+  }));
+}
+registerDoctorCheck(checkNodeRegistry);

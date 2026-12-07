@@ -38,6 +38,7 @@ import { verifyContainment } from "../../core/readdir-safe.js";
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { scanHandoverLineage } from "../../core/handover-lineage-scan.js";
+import { nodeRegistryFindings } from "../../core/node-registry-check.js";
 import type { LineageScan } from "../../core/handover-lineage.js";
 
 /** The coding recipe's default. Named here so the fallback is not a literal. */
@@ -245,6 +246,10 @@ function validateWithRulings(ctx: CommandContext): ValidationResult {
     ...arrangementFindings(ctx.root),
     ...reviewContractFindings(ctx),
     ...boardIdFindings(ctx.root),
+    // ISS-1484 (a): registry-versus-filesystem advice; warnings never fail validate.
+    ...nodeRegistryFindings(ctx.root, ctx.state.config as Record<string, unknown>).map((f) => ({
+      level: f.level, code: f.code, message: f.level === "info" ? f.message : `${f.message} Fix: ${f.fix}`, entity: null,
+    })),
   ]);
 }
 

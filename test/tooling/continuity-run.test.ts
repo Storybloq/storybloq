@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, readdirSync, chmodSync, lstatSync } from "node:fs";
@@ -30,10 +30,37 @@ const FIXTURE = resolve(__dirname, "../fixtures/continuity");
 const tmp = (p: string): string => { const d = mkdtempSync(join(tmpdir(), p)); made.push(d); return d; };
 // ISS-1497: every directory this file makes is tracked and removed when the file ends, pass or fail.
 const made: string[] = [];
+/** Removes `roots` and the work folders kept under them (a kept work folder goes first, then its root). */
+function removeRoots(roots: string[]): void {
+  removeKeptWorkdirs(roots);
+  for (const d of roots) rmSync(d, { recursive: true, force: true });
+}
+// Suite reliability: each row's directories go at its end, so afterAll no longer removes the whole file's at once
+// (that one hook ran past its 10 s budget under load). A row that did not pass (a failure or a timeout, whose child
+// may still be writing) has its directories parked and removed in afterAll instead, which then asserts none is left.
+// Directories made at file level (before the first row, such as CODEX_VERSION_ONLY's) are shared by every row and
+// stay until afterAll.
+const parked: string[] = [];
+let fileLevel: number | null = null;
+let rowStart = 0;
+let rowsNotPassed = 0;
+beforeEach(() => {
+  fileLevel ??= made.length;
+  rowStart = made.length;
+});
+afterEach((ctx) => {
+  const mine = made.splice(rowStart);
+  if (ctx.task.result?.state === "pass") removeRoots(mine);
+  else { rowsNotPassed++; parked.push(...mine); }
+});
 afterAll(() => {
-  // A work folder a row kept is named under one of these roots; it goes first, then the roots.
-  removeKeptWorkdirs(made);
-  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+  // Only a row that did not pass parks its directories; when every row passed, each row's went at its own end.
+  if (rowsNotPassed === 0) expect(parked, "directories parked although every row passed").toEqual([]);
+  removeRoots(parked.splice(0));
+  const left = made.splice(0);
+  removeRoots(left);
+  // Only the file-level directories were left for afterAll; every row's went at its end or was parked.
+  expect(left.length).toBe(fileLevel ?? 0);
 });
 
 

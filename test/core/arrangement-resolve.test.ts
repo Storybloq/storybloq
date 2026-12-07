@@ -10,6 +10,7 @@ import { mkdtemp, readFile, rm, stat, unlink } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname } from "node:path";
 import { requireOldDists } from "../compat/old-dists.js";
+import { localDateOf } from "../../src/core/local-date.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -212,7 +213,7 @@ describe("ISS-1448 (D1, U2): the open-assignments line", () => {
 describe("ISS-1448 (D2): last write is stated, the route word unchanged, nothing written", () => {
   it("status and arrangement get name the last write; JSON status carries updatedAt; reads write nothing", async () => {
     const [a0, s0] = [await readFile(aPath(), "utf-8"), await readFile(sPath(), "utf-8")];
-    const day = arrangement().updatedAt.slice(0, 10);
+    const day = localDateOf(new Date(arrangement().updatedAt));
     const md = (await handleStatus(await ctx("md"))).output;
     const row = md.split("\n").find((l) => l.startsWith(`- ${id} [active]`))!;
     expect(row).toContain(`; communication: current (native-return); last write ${day}`);
@@ -230,7 +231,7 @@ describe("ISS-1448: openAssignmentsLine on its own", () => {
   it("names the oldest by createdAt even when the list is out of order", async () => {
     const { openAssignmentsLine } = await import("../../src/core/output-formatter.js");
     const mk = (id: string, createdAt: string, status: string) => ({ input: { id }, status, createdAt }) as any;
-    const line = openAssignmentsLine([mk("late", "2026-12-05T00:00:00.000Z", "assigned"), mk("early", "2026-11-01T00:00:00.000Z", "needs-review"), mk("done", "2026-10-01T00:00:00.000Z", "resolved")]);
+    const line = openAssignmentsLine([mk("late", "2026-12-05T12:00:00.000Z", "assigned"), mk("early", "2026-11-01T12:00:00.000Z", "needs-review"), mk("done", "2026-10-01T00:00:00.000Z", "resolved")]);
     expect(line).toMatch(/^Open assignments: 2 \(oldest early, 2026-11-01\)\./);
     expect(openAssignmentsLine([mk("done", "2026-10-01T00:00:00.000Z", "resolved")])).toBeNull();
   });

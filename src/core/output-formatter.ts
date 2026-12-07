@@ -1,4 +1,5 @@
 import { computeIssueFlow, formatIssueFlow, ISSUE_FLOW_SEMANTICS } from "./issue-flow.js";
+import { localDateOf } from "./local-date.js";
 import { excludedCounts, excludedLine } from "./record-diagnostics.js";
 import { ExitCode } from "./exit-codes.js";
 export { ExitCode, type ExitCodeValue } from "./exit-codes.js";
@@ -629,7 +630,7 @@ function arrangementsSection(arrangements: StatusArrangements): string[] {
   for (const a of arrangements.items) {
     const parties = a.parties.map((p) => `${p.role} (${p.client})`).join(", ");
     lines.push(
-      `- ${escapeMarkdownInline(a.id)} [${a.lifecycle}] -- bounds: ${escapeMarkdownInline(a.bounds.join(", "))}; parties: ${escapeMarkdownInline(parties)}${a.route ? `; communication: ${escapeMarkdownInline(a.route.status)}${a.route.mode ? ` (${escapeMarkdownInline(a.route.mode)})` : ""}` : ""}${a.updatedAt ? `; last write ${escapeMarkdownInline(a.updatedAt.slice(0, 10))}` : ""}`,
+      `- ${escapeMarkdownInline(a.id)} [${a.lifecycle}] -- bounds: ${escapeMarkdownInline(a.bounds.join(", "))}; parties: ${escapeMarkdownInline(parties)}${a.route ? `; communication: ${escapeMarkdownInline(a.route.status)}${a.route.mode ? ` (${escapeMarkdownInline(a.route.mode)})` : ""}` : ""}${a.updatedAt ? `; last write ${escapeMarkdownInline(localDateOf(new Date(a.updatedAt)))}` : ""}`,
     );
   }
   for (const w of arrangements.warnings) {
@@ -2117,7 +2118,7 @@ export function formatArrangement(
   ];
   // ISS-1448: when the record was last written is stated, never implied by
   // "active" or by a "current" route.
-  if (arrangement.updatedAt) lines.push(`Last write: ${escapeMarkdownInline(arrangement.updatedAt.slice(0, 10))}`);
+  if (arrangement.updatedAt) lines.push(`Last write: ${escapeMarkdownInline(localDateOf(new Date(arrangement.updatedAt)))}`);
   if (coordination) lines.push("", ...duetCoordinationLines(coordination, arrangement.lifecycle === "active"));
   return lines.join("\n") + formatCitedRulingsSection(citedRulings);
 }
@@ -2133,7 +2134,7 @@ export function openAssignmentsLine(assignments: NonNullable<DuetView["state"]>[
   if (open.length === 0) return null;
   const oldest = [...open].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]!;
   const oldestId = assignmentIdOf(oldest);
-  return `Open assignments: ${open.length} (oldest ${oldestId}, ${oldest.createdAt.slice(0, 10)}). Compaction keeps open work in full and rotate carries it. Resolve finished work in one write with a resolve event (reportId and evidence); an assignment already awaiting review is resolved by a review that acknowledges its latest reportId.`;
+  return `Open assignments: ${open.length} (oldest ${oldestId}, ${localDateOf(new Date(oldest.createdAt))}). Compaction keeps open work in full and rotate carries it. Resolve finished work in one write with a resolve event (reportId and evidence); an assignment already awaiting review is resolved by a review that acknowledges its latest reportId.`;
 }
 
 function duetCoordinationLines(view: DuetView, active = true): string[] {

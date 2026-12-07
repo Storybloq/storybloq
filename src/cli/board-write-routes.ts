@@ -26,6 +26,7 @@ export const CLI_NON_BOARD_HANDLERS: Readonly<Record<string, string>> = {
   handleBrief: "read",
   handleCapabilityCheck: "read",
   handleCapabilityGet: "read",
+  handleJourneyRead: "read",
   handleCapabilityList: "read",
   handleCapabilityMatch: "read",
   handleCheckpointList: "read",

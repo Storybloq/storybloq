@@ -116,6 +116,13 @@ describe("T-572 A: projection (Y4, Z4)", () => {
     expect(p.unresolved).toEqual([]);
     expect(s.state).toBe("In progress");
   });
+  it("an umbrella reached twice (directly and through its parent umbrella) is overlap, not a cycle", async () => {
+    const root = await board([ticket("T-0"), ticket("T-1", { parentTicket: "T-0" }), delivered("T-2", { parentTicket: "T-1" })], [journey(1, ["T-0", "T-1"])]);
+    const { p, s } = await stateOf(root);
+    expect(p.unresolved).toEqual([]);
+    expect(p.overlaps).toBe(1);
+    expect(s.state).toBe("Delivered, not proven");
+  });
   it("complete plus an unreadable ticket that could sit under a referenced umbrella: Uncertain, no Delivered", async () => {
     const root = await board([ticket("T-1"), delivered("T-2", { parentTicket: "T-1" })], [journey(1, ["T-1"])], [["tickets/T-9.json", "{broken"]]);
     const { s } = await stateOf(root);
@@ -154,10 +161,14 @@ describe("T-572 A: derived state (Y3)", () => {
     await handleCheckpointCreate({ title: "Decide", owner: "owner", kind: "decision", question: "Ship?" } as never, "md", root);
     const { state } = await loadProject(root);
     const cp = state.tickets.find((t) => t.id !== "T-1")!;
+    // Stored complete by hand, still pending: derivesComplete reads the checkpoint, not the status.
+    const file = join(root, ".story", "tickets", `${cp.id}.json`);
+    const { readFile } = await import("node:fs/promises");
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf-8")), status: "complete", completedDate: DONE }, null, 2));
     await writeFile(join(root, ".story", "journeys", `${J(1)}.json`), JSON.stringify(journey(1, ["T-1", cp.id])));
     const { s } = await stateOf(root);
     expect(s.state).toBe("In progress");
-    expect(s.detail).toContain("waiting on the owner: 1");
+    expect(s.detail).toBe("1 delivered, 0 withdrawn, 0 in progress, 1 not started; waiting on the owner: 1");
   });
 });
 

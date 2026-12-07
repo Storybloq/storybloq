@@ -11,6 +11,7 @@ import { generateCanonicalId } from "./canonical-id.js";
 import { localDateOf } from "./local-date.js";
 import { earmarkMatchesArrangement } from "./earmarks.js";
 import { ownerTaskForCurrentClient } from "../autonomous/client-profile.js";
+import { sanitizeDisplayText } from "./display-text.js";
 import { CliValidationError } from "../cli/helpers.js";
 import { loadArrangementsSafe, ARRANGEMENT_MAX_BYTES } from "./arrangement-loader.js";
 import { isArrangementConflicted } from "./arrangement-authority.js";
@@ -24,6 +25,38 @@ function refuse(message: string): never { throw new CliValidationError("invalid_
 function equal(a: unknown, b: unknown): boolean { return serializeJSON(a) === serializeJSON(b); }
 type Identity = { client: "claude" | "codex"; id: string };
 function same(a: Identity, b: Identity): boolean { return a.client === b.client && a.id === b.id; }
+
+/** T-571 P2: an id of 12 characters or more shows its first 8; a shorter one only its length. */
+function shownId(i: Identity): string {
+  return i.id.length >= 12
+    ? `${i.client}:${sanitizeDisplayText(i.id.slice(0, 8), 8)}...`
+    : `${i.client}:(short id, ${i.id.length} characters)`;
+}
+
+/**
+ * T-571 P2: refuse a caller that is not the arrangement pen, saying which of
+ * the three causes it is (no identity, another client, another id) and,
+ * for another id, where the two first differ, without printing either full
+ * id. The authority sentence stays verbatim as the tail.
+ */
+export function penIdentityRefusalMessage(actor: Identity | null, pen: Identity, verb: string): string {
+  const authority = `Only the arrangement pen may ${verb} coordination state`;
+  if (!actor) return `${verb[0]!.toUpperCase()}${verb.slice(1)} needs a resolved client task id for the arrangement pen; none was resolved (pass clientTaskId). ${authority}`;
+  if (actor.client !== pen.client) return `Identity mismatch: this arrangement's pen is a ${pen.client} task and the caller is a ${actor.client} task. ${authority}`;
+  const a = pen.id;
+  const b = actor.id;
+  const shorter = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < shorter && a[i] === b[i]) i++;
+  const where = i < shorter
+    ? `the ids first differ at character ${i + 1} (lengths ${a.length} and ${b.length})`
+    : `one id ends at character ${shorter} and the other continues (lengths ${a.length} and ${b.length})`;
+  return `Identity mismatch: this arrangement's pen is ${shownId(pen)} and the caller is ${shownId(actor)}; ${where}. Check clientTaskId. ${authority}`;
+}
+
+function refusePen(actor: Identity | null, pen: Identity, verb: string): void {
+  if (!actor || !same(actor, pen)) refuse(penIdentityRefusalMessage(actor, pen, verb));
+}
 function parties(a: Arrangement) {
   const pen = a.parties.find(p => p.role === "pen")!;
   const worker = a.parties.find(p => p.role === "worker")!;
@@ -167,7 +200,7 @@ export async function compactArrangementCheckpoint(root: string, id: string, cli
     if (isArrangementConflicted(arrangement)) refuse(`Arrangement ${id} has unresolved merge conflicts; resolve them before compacting`);
     const pair = parties(arrangement);
     const actor = ownerTaskForCurrentClient(clientTaskId);
-    if (!actor || !same(actor, pair.pen)) refuse("Only the arrangement pen may compact coordination state");
+    refusePen(actor, pair.pen, "compact");
     const stored = arrangement.coordinationCheckpoint;
     if (!stored) refuse(`Arrangement ${id} has no coordination checkpoint to compact`);
     const before = arrangementCapacity(arrangement);
@@ -267,7 +300,7 @@ export async function rotateArrangement(root: string, id: string, clientTaskId?:
     if (arrangement.lifecycle !== "active") refuse("Rotation requires an active arrangement");
     const pair = parties(arrangement);
     const actor = ownerTaskForCurrentClient(clientTaskId);
-    if (!actor || !same(actor, pair.pen)) refuse("Only the arrangement pen may rotate coordination state");
+    refusePen(actor, pair.pen, "rotate");
     if (arrangement.bounds.some(ref => CROSS_NODE_REF_CAPTURE_REGEX.test(ref))) {
       refuse(`Arrangement ${id} has node-qualified bounds; rotation cannot carry federated earmarks. Run storybloq arrangement compact ${id}, or close it and create a successor manually`);
     }
@@ -557,7 +590,7 @@ export async function coordinateDuet(root: string, input: DuetOperation): Promis
     if (arrangement.lifecycle !== "active" || isArrangementConflicted(arrangement)) refuse("Coordination requires an active, unconflicted arrangement");
     const pair = parties(arrangement);
     const actor = ownerTaskForCurrentClient(op.clientTaskId);
-    if (!actor || !same(actor, pair.pen)) refuse("Only the arrangement pen may record coordination state");
+    refusePen(actor, pair.pen, "record");
     let state: DuetState | null = null;
     let recoveryBackup: string | undefined;
     try { state = loadRuntime(root, op.id); } catch {

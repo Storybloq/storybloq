@@ -91,6 +91,7 @@ export const CLI_NON_BOARD_HANDLERS: Readonly<Record<string, string>> = {
   handleBusToolHook: "Bus hook delivery: bus mailbox state, not a board item",
   handleCodexReview: "runs an external review; writes no board item",
   handleDuetSpawn: "spawns a worker session; writes spawn/ state (gitignored)",
+  handleFeedbackExport: "writes a feedback bundle and its marker under .story/cache (gitignored); writes no board item",
   handleFeedbackCreate: "files product feedback outside the project",
   handleFeedbackOpen: "opens a feedback page",
   handleFeedbackVote: "votes on product feedback outside the project",

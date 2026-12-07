@@ -272,4 +272,24 @@ describe("T-572 A review: B1 to B6", () => {
     expect(line).toBeDefined();
     expect(line).toContain("line");
   });
+  it("C-pre-1: a dangling journeys symlink is a containment warning and Partial, never an empty complete result", async () => {
+    const root = await board([]);
+    await rm(join(root, ".story", "journeys"), { recursive: true });
+    await symlink(join(root, "nowhere"), join(root, ".story", "journeys"));
+    const load = loadJourneys(root);
+    expect(load).toMatchObject({ journeys: [], incomplete: "directory" });
+    expect(load.warnings[0]).toMatchObject({ reason: "containment" });
+    expect((await handleJourneyRead(root, {}, "md")).output).toMatch(/^Partial: /);
+  });
+  it("C-pre-2: stored child references in validate messages are one escaped line", async () => {
+    const bad = "T-9\n\u001b[31mX";
+    const root = await board([], [journey(1, [bad, bad])]);
+    const { state } = await loadProject(root);
+    const msgs = journeyFindings(root, state).filter((f) => f.entity === J(1)).map((f) => f.message);
+    expect(msgs.length).toBeGreaterThanOrEqual(2);
+    for (const m of msgs) {
+      expect(m).not.toContain("\n");
+      expect(m).not.toContain("\u001b");
+    }
+  });
 });

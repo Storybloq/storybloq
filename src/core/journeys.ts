@@ -5,7 +5,7 @@
  * Journeys are read here, by the journey commands and validate, and are not
  * part of ProjectState in this slice. Nothing in this file writes.
  */
-import { existsSync, lstatSync, opendirSync, realpathSync } from "node:fs";
+import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { JourneySchema, type Journey } from "../models/journey.js";
 import { JOURNEY_CANONICAL_ID_REGEX } from "../models/types.js";
@@ -62,7 +62,14 @@ export function loadJourneys(root: string, budget = JOURNEY_SCAN_BUDGET): Journe
   }
   const story = join(canon, ".story");
   const dir = join(story, "journeys");
-  if (!existsSync(dir) && isRealDir(story)) return { journeys: [], warnings, incomplete: null };
+  // Empty and complete only when the directory is truly absent (ENOENT on lstat): a dangling symlink is not absence.
+  let absent = false;
+  try {
+    lstatSync(dir);
+  } catch (err) {
+    absent = (err as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  if (absent && isRealDir(story)) return { journeys: [], warnings, incomplete: null };
   if (!isRealDir(story) || !isRealDir(dir)) {
     return { journeys: [], warnings: [{ file: ".story/journeys", reason: "containment", message: "not a real directory under the project root (a symlink or another file type); no journey is read" }], incomplete: "directory" };
   }
@@ -297,12 +304,12 @@ export function journeyFindings(root: string, state: ProjectState): JourneyFindi
     if (isActiveJourney(j) && (titles.get(journeyTitleKey(j.title)) ?? 0) > 1) out.push({ level: "warning", code: "journey_ambiguous_title", message: `the title is shared by another active journey; refer to it by hash`, entity: j.id });
     const seen = new Set<string>();
     for (const c of j.children) {
-      if (seen.has(c)) out.push({ level: "warning", code: "journey_duplicate_child", message: `${c} is listed twice`, entity: j.id });
+      if (seen.has(c)) out.push({ level: "warning", code: "journey_duplicate_child", message: `${mdFieldMax(c, 200)} is listed twice`, entity: j.id });
       seen.add(c);
-      if (!ids.has(c) && ticketRefNormalizer(state.tickets)(c) !== c) out.push({ level: "warning", code: "journey_noncanonical_child", message: `${c} is not a stable ticket id; it resolves to ${ticketRefNormalizer(state.tickets)(c)}`, entity: j.id });
+      if (!ids.has(c) && ticketRefNormalizer(state.tickets)(c) !== c) out.push({ level: "warning", code: "journey_noncanonical_child", message: `${mdFieldMax(c, 200)} is not a stable ticket id; it resolves to ${mdFieldMax(ticketRefNormalizer(state.tickets)(c), 200)}`, entity: j.id });
     }
     const p = projectJourney(state, j);
-    for (const u of p.unresolved) out.push({ level: "warning", code: "journey_unresolved_child", message: `${u.ref} is unresolved (${u.reason})`, entity: j.id });
+    for (const u of p.unresolved) out.push({ level: "warning", code: "journey_unresolved_child", message: `${mdFieldMax(u.ref, 200)} is unresolved (${u.reason})`, entity: j.id });
     if (p.uncertainFiles.length > 0) out.push({ level: "warning", code: "journey_uncertain", message: `${p.uncertainFiles.length} unreadable ticket file(s) could belong to this journey`, entity: j.id });
   }
   return out;

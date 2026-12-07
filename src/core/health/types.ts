@@ -49,6 +49,7 @@ export const HEALTH_CHECK_IDS = [
   "skill-version",
   "cross-session-inbound",
   "hook-duplicates",
+  "codex-approvals",
 ] as const;
 
 export type HealthCheckId = (typeof HEALTH_CHECK_IDS)[number];
@@ -105,6 +106,7 @@ export const HEALTH_CONFIG_KEY: Readonly<Record<HealthCheckId, string>> = {
   "skill-version": "skillVersion",
   "cross-session-inbound": "crossSessionInbound",
   "hook-duplicates": "hookDuplicates",
+  "codex-approvals": "codexApprovals",
 };
 
 export interface HealthCheckConfig {

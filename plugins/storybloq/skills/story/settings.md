@@ -241,11 +241,11 @@ Full level table, the `off` semantics, and the `light` landing rule are in
 
 `storybloq health` (MCP `storybloq_health`, skill `/story health`) checks the tooling AROUND the project, not the ledger. It never edits a settings or config file, though a registry lookup may update the shared version cache; `--refresh` forces that lookup even when the cache is fresh. Every check is `ok`, `advise`, `skip`, or `error`, the run works to a 5 second soft budget, and a completed report exits 0 even when a check reports an error; only invalid arguments exit nonzero.
 
-Two roots matter. Config comes from the `.story/` root (may be absent). Settings and MCP registrations come from the INVOCATION directory: the CLI's working directory, or the directory the MCP server was launched in. It is always reported as `projectDir` in the JSON result and the text report's header line.
+Two roots matter. Config comes from the `.story/` root (may be absent). Settings and MCP registrations come from the INVOCATION directory: the CLI's working directory, or the directory the MCP server was launched in. It is reported as `projectDir` in JSON and the text header.
 
-A layer Storybloq cannot READ is never reported as absent. Where the unreadable layer could change the verdict, the check returns `skip` with `unreadable: <path>` instead, so a permission error never reads as advice. `cross-session-inbound` is the strictest case: all four of its layers must be determinate.
+A layer Storybloq cannot READ is never reported as absent. Where the unreadable layer could change the verdict, the check returns `skip` with `unreadable: <path>` instead, so a permission error never reads as advice.
 
-The six checks, with the advice each one pins:
+The seven checks, with the advice each one pins:
 
 | Check | When it advises | What it tells you to do |
 |-------|-----------------|-------------------------|
@@ -255,6 +255,7 @@ The six checks, with the advice each one pins:
 | `skill-version` | An installed `/story` skill is older than the running CLI | "Run `storybloq setup --client <claude\|codex\|all>` to refresh it." |
 | `cross-session-inbound` | Claude Code's `crossSessionInbound` is unset, or resolves to `hold` or `refuse` | Set it to `accept` in the user file; remove it from, or set it to `accept` in, any repository file that tightens it; if managed settings set it, ask your admin |
 | `hook-duplicates` | The user settings file registers the same storybloq hook more than once for one event and source (two launcher paths, or two overlapping matcher groups) | "Run `storybloq setup-skill` to keep the global binary's row and drop the rest." |
+| `codex-approvals` | A Codex scope with approval policy `never` leaves Storybloq writes unapproved | "Run `storybloq setup --client codex --approve-writes`"; your own values stay |
 
 `cross-session-inbound` is a Claude Code setting, so it is skipped under Codex. It merges four layers (managed, user, project, project-local); every layer must be readable or the check skips. When unset, a session running without permission prompts holds messages from your other sessions for manual review, which stalls pen/worker messaging. A session started with a `--settings` flag can replace the user value but not a managed one, and repository files only ever tighten.
 
@@ -279,7 +280,7 @@ Turn checks off in `.story/config.json`. Omitted keys default to on; a non-boole
 }
 ```
 
-Setting `enabled` to `false` skips every check with reason `disabled in .story/config.json`. There is also a global off switch in `~/.claude/storybloq/config.json` (`healthCheck.enabled = false`) for machines where the command should stay quiet everywhere.
+Setting `enabled` to `false` skips every check with reason `disabled in .story/config.json`. A global off switch, `healthCheck.enabled = false` in `~/.claude/storybloq/config.json`, silences it on a machine.
 
 When the skill runs `/story health`: relay each `advise` message and its fix verbatim, list the `skip` reasons in one line, and then stop. Do not offer to make the changes; they are the user's files.
 

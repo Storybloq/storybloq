@@ -84,6 +84,7 @@ describe("storybloq_health registration", () => {
       "skill-version",
       "cross-session-inbound",
       "hook-duplicates",
+      "codex-approvals",
     ]);
     expect(result.projectDir).toBe(launchDir);
   });
@@ -93,7 +94,7 @@ describe("storybloq_health registration", () => {
     const { registry, server } = makeRegistry();
     registerDegradedTools(server, undefined, { launchDir });
     const result = await callHealth(registry);
-    expect(result.checks).toHaveLength(6);
+    expect(result.checks).toHaveLength(7);
     expect(result.projectDir).toBe(launchDir);
   });
 
@@ -128,7 +129,7 @@ describe("storybloq_health registration", () => {
     expect(registry.registrations.filter((n) => n === "storybloq_health")).toHaveLength(2);
 
     const result = await callHealth(registry);
-    expect(result.checks).toHaveLength(6);
+    expect(result.checks).toHaveLength(7);
     // The ledger root is now set; the inspected directory is UNCHANGED, and is
     // not the directory init happened in.
     expect(result.projectDir).toBe(launchDir);

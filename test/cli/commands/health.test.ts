@@ -101,7 +101,7 @@ describe("storybloq health (CLI)", () => {
     expect(Object.keys(body).sort()).toEqual(["data", "version"]);
     expect(body.version).toBe(1);
     expect(body.data.projectDir).toBe(root);
-    expect(body.data.checks).toHaveLength(6);
+    expect(body.data.checks).toHaveLength(7);
     // The write seam's --raw unwrap accepts this shape; before ISS-1223 it
     // rejected health as a deviant top-level shape.
     configureRawMode(true, "json");
@@ -128,6 +128,7 @@ describe("storybloq health (CLI)", () => {
       "skill-version",
       "cross-session-inbound",
       "hook-duplicates",
+      "codex-approvals",
     ]);
     expect(body.projectDir).toBe(root);
   });
@@ -138,7 +139,7 @@ describe("storybloq health (CLI)", () => {
     const result = await handleHealth({ ledgerRoot: root, projectDir: root }, "md", { deps: await pinnedDeps() });
     expect(result.output).toContain("# Health check");
     expect(result.output).toContain(`settings inspected for ${root}`);
-    for (const id of ["usage-window", "cli-version", "codex-bridge", "skill-version", "cross-session-inbound", "hook-duplicates"]) {
+    for (const id of ["usage-window", "cli-version", "codex-bridge", "skill-version", "cross-session-inbound", "hook-duplicates", "codex-approvals"]) {
       expect(result.output).toMatch(new RegExp(`\\[(ok|advise|skip|error)\\] ${id}:`));
     }
   });
@@ -147,7 +148,7 @@ describe("storybloq health (CLI)", () => {
     const dir = await tempDir("health-cli-bare-");
     const result = await handleHealth({ ledgerRoot: null, projectDir: dir }, "json", { deps: await pinnedDeps() });
     expect(result.exitCode ?? 0).toBe(0);
-    expect(parsed(result.output).checks).toHaveLength(6);
+    expect(parsed(result.output).checks).toHaveLength(7);
   });
 
   it("reads the project layers of the INVOCATION directory, not the ledger root", async () => {

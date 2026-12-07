@@ -614,7 +614,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "health",
-    description: "Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session messaging, duplicate hook rows",
+    description: "Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session messaging, duplicate hook rows, Codex write approvals",
     usage: "storybloq health [--only <ids>] [--refresh] [--format json|md] [--raw]",
     flags: ["--only", "--refresh", "--format"],
   },

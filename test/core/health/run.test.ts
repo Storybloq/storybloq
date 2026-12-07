@@ -45,10 +45,10 @@ describe("T-502 runHealth", () => {
     expect(ids(result)).toEqual([...HEALTH_CHECK_IDS]);
   });
 
-  it("a disabled project config produces six skips that stay in the list", async () => {
+  it("a disabled project config produces seven skips that stay in the list", async () => {
     const config = { ...allChecksOn(), enabled: false };
     const result = await runHealth(ctxFor({ config }), stubDeps());
-    expect(result.checks).toHaveLength(6);
+    expect(result.checks).toHaveLength(7);
     for (const check of result.checks) {
       expect(check.status).toBe("skip");
       expect(check.detail.reason).toBe(PROJECT_DISABLED_REASON);
@@ -66,7 +66,7 @@ describe("T-502 runHealth", () => {
     expect(result.checks.find((c) => c.id === "cli-version")!.detail.reason).not.toBe(PROJECT_DISABLED_REASON);
   });
 
-  it("the global kill switch produces six skips with the global reason", async () => {
+  it("the global kill switch produces seven skips with the global reason", async () => {
     const deps = stubDeps({ globalConfig: () => ({ healthCheck: { enabled: false } }) });
     const result = await runHealth(ctxFor(), deps);
     for (const check of result.checks) {
@@ -103,14 +103,15 @@ describe("T-502 runHealth", () => {
     });
     const result = await runHealth(ctxFor({ deadline: 5_000 }), deps);
     const skipped = result.checks.filter((c) => c.detail.reason === BUDGET_REASON);
-    expect(skipped.map((c) => c.id)).toEqual(["skill-version", "cross-session-inbound", "hook-duplicates"]);
+    expect(skipped.map((c) => c.id)).toEqual(["skill-version", "cross-session-inbound", "hook-duplicates", "codex-approvals"]);
     expect(skipped[0]!.message).toBe("Skipped: the 5 second health budget was exhausted before this check ran.");
     expect(result.budgetExhausted).toBe(true);
   });
 
   it("reports budgetExhausted with no skips when only the last check overran", async () => {
-    // The clock is advanced by the LAST check's settings read (hook-duplicates;
-    // cross-session-inbound, the other reader, is switched off here), so every
+    // The clock is advanced by hook-duplicates' settings read, the last check
+    // that runs here (cross-session-inbound and codex-approvals, the other
+    // readers, are switched off), so every
     // check started inside the budget and only the run as a whole overran.
     let clock = 1_000;
     const deps = stubDeps({
@@ -121,7 +122,7 @@ describe("T-502 runHealth", () => {
       },
     });
     const config = allChecksOn();
-    const result = await runHealth(ctxFor({ deadline: 5_000, config: { ...config, checks: { ...config.checks, "cross-session-inbound": false } } }), deps);
+    const result = await runHealth(ctxFor({ deadline: 5_000, config: { ...config, checks: { ...config.checks, "cross-session-inbound": false, "codex-approvals": false } } }), deps);
     expect(result.checks.some((c) => c.detail.reason === BUDGET_REASON)).toBe(false);
     expect(result.budgetExhausted).toBe(true);
     expect(result.durationMs).toBe(98_999);

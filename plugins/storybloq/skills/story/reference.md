@@ -108,7 +108,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **recommend** (--format?, --count?, --with-actionability?) - Context-aware work suggestions
 - **reference** (--format?) - Print CLI command and MCP tool reference
 - **selftest** (--format?) - Run integration smoke test: create/update/delete cycle across all entity types
-- **health** (--only?, --refresh?, --format?) - Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session messaging, duplicate hook rows
+- **health** (--only?, --refresh?, --format?) - Tooling check: auto-compact window, CLI version, Codex review bridge, /story skill, cross-session messaging, duplicate hook rows, Codex write approvals
 - **codex-review <kind>** (--session, --format?) - Run native Codex plan or code review for an autonomous session
 - **setup-review <gate|run|status>** (--setup?, --backend?, --new-cycle?, --reason, --skipped?) - Setup plan review
 - **setup-apply** (--setup?, --resume?, --resolve?) - stdin payload; --setup with --resume/--resolve

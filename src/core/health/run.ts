@@ -19,6 +19,7 @@ import { checkCliVersion } from "./cli-version.js";
 import { checkCodexBridge } from "./codex-bridge.js";
 import { checkCrossSessionInbound } from "./cross-session-inbound.js";
 import { checkHookDuplicates } from "./hook-duplicates.js";
+import { checkCodexApprovals } from "./codex-approvals.js";
 import { checkSkillVersion } from "./skill-version.js";
 import { checkUsageWindow } from "./usage-window.js";
 import {
@@ -115,6 +116,8 @@ function runOne(
       return checkCrossSessionInbound(ctx, deps);
     case "hook-duplicates":
       return checkHookDuplicates(ctx, deps);
+    case "codex-approvals":
+      return checkCodexApprovals(ctx, deps);
   }
 }
 

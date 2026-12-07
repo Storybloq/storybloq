@@ -62,6 +62,9 @@ const KIND_BY_PATTERN: Readonly<Record<string, ProseHygieneKind>> = {
   "socket path": "socket-path",
 };
 
+/** Test seam: characters the scan has examined, in total (a counted proxy for its cost). */
+export const proseHygieneIo = { examined: 0 };
+
 /** Test seam: runs at the start of every scan (an injected throw must not reach the write). */
 export const proseHygieneSeams: { beforeScan: (() => void) | null } = { beforeScan: null };
 
@@ -82,12 +85,18 @@ export function scanProseHygiene(fields: Readonly<Record<string, string | null |
       let line = 1;
       while (start <= value.length) {
         if (budget <= 0) { complete = false; break outer; }
-        const nl = value.indexOf("\n", start);
-        const end = nl === -1 ? value.length : nl;
-        const take = Math.min(end - start, budget);
-        if (take < end - start) complete = false;
-        const text = value.slice(start, start + take);
-        budget -= take + 1;
+        // Codex J1: the line end is looked for only inside the budget, never
+        // across the rest of the field.
+        const limit = Math.min(value.length, start + budget);
+        let nl = -1;
+        for (let i = start; i < limit; i++) {
+          if (value.charCodeAt(i) === 10) { nl = i; break; }
+        }
+        const end = nl === -1 ? limit : nl;
+        proseHygieneIo.examined += end - start + (nl === -1 ? 0 : 1);
+        if (nl === -1 && limit < value.length) complete = false;
+        const text = value.slice(start, end);
+        budget -= end - start + 1;
         for (const p of DEFAULT_HYGIENE_PATTERNS) {
           if (!p.test(text)) continue;
           if (entries.length >= PROSE_HYGIENE_MAX_ENTRIES) { complete = false; break outer; }

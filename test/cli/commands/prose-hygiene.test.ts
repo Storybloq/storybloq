@@ -16,7 +16,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerAllTools } from "../../../src/mcp/tools.js";
 import {
-  DEFAULT_HYGIENE_PATTERNS, PROSE_HYGIENE_MAX_ENTRIES, decorateProseHygiene, proseHygieneFormatSeams,
+  DEFAULT_HYGIENE_PATTERNS, PROSE_HYGIENE_MAX_ENTRIES, PROSE_HYGIENE_SCAN_CHARS, proseHygieneIo, decorateProseHygiene, proseHygieneFormatSeams,
   proseHygieneSeams, scanProseHygiene,
 } from "../../../src/core/command-hygiene.js";
 import { DEFAULT_HYGIENE_PATTERNS as LAND_PATTERNS } from "../../../src/core/land.js";
@@ -38,7 +38,9 @@ async function board(): Promise<string> {
   return root;
 }
 function cli(cwd: string, input: string | [], ...args: string[]): { status: number | null; stdout: string } {
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: ENV, ...(typeof input === "string" ? { input } : {}) });
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: ENV, maxBuffer: 64 * 1024 * 1024, ...(typeof input === "string" ? { input } : {}) });
+  // Codex J2: a spawn that never ran (E2BIG and the like) is a failure, never an empty reply.
+  if (r.error) throw new Error(`${args.slice(0, 3).join(" ")}: ${r.error.message}`);
   return { status: r.status, stdout: r.stdout };
 }
 const json = (cwd: string, ...args: string[]) => JSON.parse(cli(cwd, [], ...args, "--format", "json").stdout) as Record<string, any>;
@@ -108,11 +110,13 @@ describe("ISS-1481 (G1): the scan and the report are bounded, and the write pers
   it("an oversized single line and oversized multiline input: bounded entries, the cut named, the bytes on disk whole", async () => {
     const root = await board();
     const single = `${HOME} `.repeat(200_000);
-    const r1 = json(root, "note", "create", "--content", single.slice(0, 400_000));
+    const ran1 = cli(root, single, "note", "create", "--stdin", "--format", "json");
+    expect(ran1.status).toBe(0);
+    const r1 = JSON.parse(ran1.stdout);
     expect(r1.hygiene.entries.length).toBeLessThanOrEqual(PROSE_HYGIENE_MAX_ENTRIES);
     expect(r1.hygiene.complete).toBe(false);
-    const multi = Array.from({ length: 20_000 }, (_, i) => `line ${i} ${HOME}`).join("\n");
-    const r2 = cli(root, [], "note", "create", "--content", multi);
+    const multi = Array.from({ length: 50_000 }, (_, i) => `line ${i} ${HOME}`).join("\n");
+    const r2 = cli(root, multi, "note", "create", "--stdin");
     expect(r2.status).toBe(0);
     const hy = r2.stdout.split("\n").find((l) => l.startsWith("Hygiene: "))!;
     expect(hy.split(" holds ").length - 1).toBe(PROSE_HYGIENE_MAX_ENTRIES);
@@ -123,9 +127,14 @@ describe("ISS-1481 (G1): the scan and the report are bounded, and the write pers
     expect(stored.some((s) => JSON.parse(s).content === multi)).toBe(true);
   });
 
-  it("the scanner keeps no array of all lines: a 2 MB line is scanned only to the budget", () => {
-    const report = scanProseHygiene({ content: `${"x".repeat(2_000_000)}${HOME}` });
+  it("the scanner keeps no array of all lines: a 2 MB line is scanned only to the budget, its line end never looked for past it", () => {
+    proseHygieneIo.examined = 0;
+    const report = scanProseHygiene({ content: `${"x".repeat(2_000_000)}${HOME}\nmore` });
     expect(report).toEqual({ entries: [], complete: false });
+    expect(proseHygieneIo.examined).toBeLessThanOrEqual(PROSE_HYGIENE_SCAN_CHARS);
+    proseHygieneIo.examined = 0;
+    expect(scanProseHygiene({ a: "x".repeat(PROSE_HYGIENE_SCAN_CHARS + 5), b: HOME })).toEqual({ entries: [], complete: false });
+    expect(proseHygieneIo.examined).toBeLessThanOrEqual(PROSE_HYGIENE_SCAN_CHARS);
   });
 });
 

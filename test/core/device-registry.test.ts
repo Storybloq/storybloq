@@ -52,6 +52,7 @@ afterEach(async () => {
   __deviceRegistryTestHooks.deadlineMs = null;
   __deviceRegistryTestHooks.beforePublish = null;
   __deviceRegistryTestHooks.afterOpen = null;
+  __deviceRegistryTestHooks.io = {};
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
@@ -184,10 +185,53 @@ describe("D9: concurrency and interruption", () => {
     __deviceRegistryTestHooks.beforePublish = () => { throw new Error("killed mid-write"); };
     await expect(returnDevice(A, "flip5", "ok", store)).rejects.toThrow(/killed mid-write/);
     expect(bytes()).toBe(before);
+    expect(fs.readdirSync(store).filter((n) => n.includes(".tmp."))).toEqual([]);
     fs.writeFileSync(join(store, "flip5.json.tmp.123.00000000-0000-4000-8000-000000000000"), "{");
     expect(listDevices(store).entries.map((e) => e.id)).toEqual(["flip5"]);
     __deviceRegistryTestHooks.beforePublish = null;
     expect(fs.existsSync(join(store, ".lock"))).toBe(false);
+  });
+});
+
+describe("AA1/AA2: publication writes every byte and leaves no temp of its own", () => {
+  const temps = () => fs.readdirSync(store).filter((n) => n.includes(".tmp."));
+  async function returned() {
+    await holdDevice(A, first, store);
+    await returnDevice(A, "flip5", "ok", store);
+    return bytes();
+  }
+
+  it("AA1: short writes are continued until the record is complete", async () => {
+    await returned();
+    const real = fs.writeSync;
+    let calls = 0;
+    __deviceRegistryTestHooks.io = {
+      write: ((fd: number, buf: Buffer, off: number, len: number, pos: number) => { calls++; return real(fd, buf, off, Math.min(len, 7), pos); }) as never,
+    };
+    await holdDevice(B, { id: "flip5" }, store);
+    expect(calls).toBeGreaterThan(5);
+    expect(JSON.parse(bytes())).toMatchObject({ id: "flip5", holder: B });
+    expect(temps()).toEqual([]);
+  });
+
+  it("AA1: a write that makes no progress refuses and the old record stands", async () => {
+    const before = await returned();
+    __deviceRegistryTestHooks.io = { write: (() => 0) as never };
+    await expect(holdDevice(B, { id: "flip5" }, store)).rejects.toThrow(/made no progress/);
+    expect(bytes()).toBe(before);
+    expect(temps()).toEqual([]);
+  });
+
+  it.each([
+    ["write", { write: (() => { throw Object.assign(new Error("EIO write"), { code: "EIO" }); }) as never }],
+    ["fsync", { fsync: (() => { throw Object.assign(new Error("EIO fsync"), { code: "EIO" }); }) as never }],
+    ["rename", { rename: (() => { throw Object.assign(new Error("EXDEV rename"), { code: "EXDEV" }); }) as never }],
+  ])("AA2: a %s failure leaves the prior record intact and no temp of this call", async (_n, io) => {
+    const before = await returned();
+    __deviceRegistryTestHooks.io = io;
+    await expect(holdDevice(B, { id: "flip5" }, store)).rejects.toThrow(/EIO|EXDEV/);
+    expect(bytes()).toBe(before);
+    expect(temps()).toEqual([]);
   });
 });
 

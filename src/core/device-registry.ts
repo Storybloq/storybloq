@@ -39,7 +39,12 @@ export const DEVICE_SCAN_BUDGET = 1_000;
 export const DEVICE_LOCK_DEADLINE_MS = 5_000;
 
 /** Test-only seams (never set outside tests): a shorter lock deadline and a hook just before publishing. */
-export const __deviceRegistryTestHooks: { deadlineMs: number | null; beforePublish: (() => void) | null; afterOpen: ((path: string) => void) | null } = { deadlineMs: null, beforePublish: null, afterOpen: null };
+export const __deviceRegistryTestHooks: {
+  deadlineMs: number | null;
+  beforePublish: (() => void) | null;
+  afterOpen: ((path: string) => void) | null;
+  io: Partial<{ write: typeof fs.writeSync; fsync: typeof fs.fsyncSync; rename: typeof fs.renameSync }>;
+} = { deadlineMs: null, beforePublish: null, afterOpen: null, io: {} };
 export const DEVICE_KINDS = ["phone", "tablet", "slot", "simulator"] as const;
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
 
@@ -278,27 +283,38 @@ function removeOwnTemp(path: string, own: { dev: number; ino: number }): void {
  * immediately before the rename, verify the lock and the directory identity.
  */
 function publishRecord(store: StoreDir, handle: ProjectLockHandle, record: DeviceRecord): void {
+  const io = { write: fs.writeSync, fsync: fs.fsyncSync, rename: fs.renameSync, ...__deviceRegistryTestHooks.io };
   const target = join(store.root, `${record.id}.json`);
   const temp = `${target}.tmp.${process.pid}.${randomUUID()}`;
-  const fd = fs.openSync(temp, TEMP_FLAGS, 0o600);
-  let own: { dev: number; ino: number };
+  const data = Buffer.from(`${JSON.stringify(record, null, 2)}\n`, "utf-8");
+  let own: { dev: number; ino: number } | null = null;
+  let renamed = false;
   try {
-    const st = fs.fstatSync(fd);
-    own = { dev: st.dev, ino: st.ino };
-    fs.writeSync(fd, `${JSON.stringify(record, null, 2)}\n`);
-    fs.fsyncSync(fd);
+    const fd = fs.openSync(temp, TEMP_FLAGS, 0o600);
+    try {
+      const st = fs.fstatSync(fd);
+      own = { dev: st.dev, ino: st.ino };
+      // AA1: loop until every byte is written; a write that makes no progress refuses.
+      let off = 0;
+      while (off < data.length) {
+        const n = io.write(fd, data, off, data.length - off, off);
+        if (!(n > 0)) refuse("writing the device record made no progress; nothing was published");
+        off += n;
+      }
+      io.fsync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    __deviceRegistryTestHooks.beforePublish?.();
+    const changed = storeChanged(store);
+    if (changed) refuse(`device registry directory ${sanitizeDisplayText(changed, 300)} after the lock was taken; nothing was written`);
+    if (!verifyProjectLockOwnership(handle)) refuse("device registry lock was lost before publishing; nothing was written");
+    io.rename(temp, target);
+    renamed = true;
   } finally {
-    fs.closeSync(fd);
+    // AA2: whatever failed after the temp was identified, remove only this call's temp.
+    if (own && !renamed) removeOwnTemp(temp, own);
   }
-  __deviceRegistryTestHooks.beforePublish?.();
-  const changed = storeChanged(store);
-  if (changed || !verifyProjectLockOwnership(handle)) {
-    removeOwnTemp(temp, own);
-    refuse(changed
-      ? `device registry directory ${sanitizeDisplayText(changed, 300)} after the lock was taken; nothing was written`
-      : "device registry lock was lost before publishing; nothing was written");
-  }
-  fs.renameSync(temp, target);
   try {
     const dfd = fs.openSync(store.root, fs.constants.O_RDONLY);
     try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); }

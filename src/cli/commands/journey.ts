@@ -205,9 +205,27 @@ export async function handleJourneyCoverage(root: string, args: { phase?: string
   const tickets = c.uncovered.slice(0, limit);
   const empties = c.emptyJourneys.slice(0, limits.journeys);
   const others = c.notCounted.slice(0, limits.journeys);
+  /**
+   * ONE budget over all three lists: whole records are dropped until the
+   * serialised output fits, the trailing lists first (not counted, then empty
+   * journeys, then tickets), so the main result survives longest. Totals stay
+   * exact; each list reports what it omitted.
+   */
+  const fit = (render: (n: readonly [number, number, number]) => string): string => {
+    const n: [number, number, number] = [tickets.length, empties.length, others.length];
+    let text = render(n);
+    while (Buffer.byteLength(text, "utf-8") > limits.bytes) {
+      const i = n[2] > 0 ? 2 : n[1] > 0 ? 1 : n[0] > 0 ? 0 : -1;
+      if (i < 0) break;
+      n[i as 0 | 1 | 2]--;
+      text = render(n);
+    }
+    return text;
+  };
 
   if (format === "json") {
-    const body = (n: number) => ({
+    const list = <T, R>(xs: readonly T[], shown: number, total: number, map: (x: T) => R) => ({ shown: xs.slice(0, shown).map(map), total, omitted: total - shown });
+    const text = fit(([nt, ne, no]) => JSON.stringify({
       partial,
       partialReasons: reasons,
       phase: args.phase ?? null,
@@ -216,15 +234,12 @@ export async function handleJourneyCoverage(root: string, args: { phase?: string
       uncoveredInAfter: c.uncoveredInAfter,
       uncoveredInNotIn: c.uncoveredInNotIn,
       byScope: c.byScope,
-      uncovered: tickets.slice(0, n).map((t) => ({ id: t.id, title: one(t.title) })),
-      uncoveredOmitted: c.uncovered.length - Math.min(n, tickets.length),
-      emptyJourneys: { shown: empties.map((j) => ({ id: j.id, title: one(j.title) })), total: c.emptyJourneys.length },
-      notCounted: { shown: others.map((j) => ({ id: j.id, title: one(j.title), scope: j.scope, lifecycle: j.lifecycle ?? "active" })), total: c.notCounted.length },
-      truncated: n < tickets.length,
-    });
-    let n = tickets.length;
-    let text = JSON.stringify(body(n), null, 2);
-    while (n > 0 && Buffer.byteLength(text, "utf-8") > limits.bytes) text = JSON.stringify(body(--n), null, 2);
+      uncovered: tickets.slice(0, nt).map((t) => ({ id: t.id, title: one(t.title) })),
+      uncoveredOmitted: c.uncovered.length - nt,
+      emptyJourneys: list(empties, ne, c.emptyJourneys.length, (j) => ({ id: j.id, title: one(j.title) })),
+      notCounted: list(others, no, c.notCounted.length, (j) => ({ id: j.id, title: one(j.title), scope: j.scope, lifecycle: j.lifecycle ?? "active" })),
+      truncated: nt < tickets.length || ne < empties.length || no < others.length,
+    }, null, 2));
     return { output: text, exitCode: ExitCode.OK };
   }
 
@@ -241,35 +256,19 @@ export async function handleJourneyCoverage(root: string, args: { phase?: string
     `- Release journeys with no current tickets: ${c.emptyJourneys.length}`,
     `- Not counted (after, not-in, archived or deleted): ${c.notCounted.length}`,
   ];
-  const items: string[] = [];
-  if (tickets.length > 0) {
-    items.push("", `### Tickets in no release journey${partial ? " (partial)" : ""}`);
-    for (const t of tickets) items.push(`- ${t.id}: ${one(t.title)}`);
-  }
-  const listOmitted = c.uncovered.length - tickets.length;
-  const tail: string[] = [];
-  if (listOmitted > 0) tail.push(`- ... and ${listOmitted} more not shown (--limit)`);
-  if (empties.length > 0) {
-    tail.push("", "### Release journeys with no current tickets");
-    for (const j of empties) tail.push(`- ${j.id}: ${one(j.title)}`);
-    if (c.emptyJourneys.length > empties.length) tail.push(`- ... and ${c.emptyJourneys.length - empties.length} more not shown`);
-  }
-  if (others.length > 0) {
-    tail.push("", "### Not counted");
-    for (const j of others) tail.push(`- ${j.id} [${j.scope}${j.lifecycle && j.lifecycle !== "active" ? `, ${j.lifecycle}` : ""}]: ${one(j.title)}`);
-    if (c.notCounted.length > others.length) tail.push(`- ... and ${c.notCounted.length - others.length} more not shown`);
-  }
-  // Whole items only; the totals above stay exact whatever is cut.
-  const out = [...head];
-  let used = Buffer.byteLength([...head, ...tail].join("\n"), "utf-8") + 256;
-  let cut = 0;
-  for (let i = 0; i < items.length; i++) {
-    const cost = Buffer.byteLength(items[i]! + "\n", "utf-8");
-    if (used + cost > limits.bytes) { cut = items.length - i; break; }
-    out.push(items[i]!);
-    used += cost;
-  }
-  if (cut > 0) out.push(`- ... and ${cut} more not shown (output limit)`);
-  out.push(...tail);
-  return { output: out.join("\n").trimEnd(), exitCode: ExitCode.OK };
+  const tag = (j: Journey) => `${j.scope}${j.lifecycle && j.lifecycle !== "active" ? `, ${j.lifecycle}` : ""}`;
+  const text = fit(([nt, ne, no]) => {
+    const out = [...head];
+    const section = <T>(title: string, xs: readonly T[], shown: number, total: number, line: (x: T) => string, why: string) => {
+      if (total === 0) return;
+      out.push("", title);
+      for (const x of xs.slice(0, shown)) out.push(line(x));
+      if (total > shown) out.push(`- ... and ${total - shown} more not shown (${why})`);
+    };
+    section(`### Tickets in no release journey${partial ? " (partial)" : ""}`, tickets, nt, c.uncovered.length, (t) => `- ${t.id}: ${one(t.title)}`, nt < tickets.length ? "output limit" : "--limit");
+    section("### Release journeys with no current tickets", empties, ne, c.emptyJourneys.length, (j) => `- ${j.id}: ${one(j.title)}`, ne < empties.length ? "output limit" : "list limit");
+    section("### Not counted", others, no, c.notCounted.length, (j) => `- ${j.id} [${tag(j)}]: ${one(j.title)}`, no < others.length ? "output limit" : "list limit");
+    return out.join("\n").trimEnd();
+  });
+  return { output: text, exitCode: ExitCode.OK };
 }

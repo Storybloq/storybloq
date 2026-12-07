@@ -366,6 +366,38 @@ describe("T-572 D: coverage", () => {
     expect(json.partialReasons).toContain("1 counted journey(s) uncertain (an unreadable ticket could belong)");
   });
 
+  it("J1: one byte budget over all three lists: full journey lists with multibyte titles and zero uncovered tickets still fit, naming each omission", async () => {
+    const cjk = "\u65c5".repeat(200);
+    const js = [
+      ...Array.from({ length: 50 }, (_, i) => journey(i + 1, [], { title: `${cjk} ${i}` })),
+      ...Array.from({ length: 50 }, (_, i) => journey(i + 51, [], { title: `${cjk} a${i}`, scope: "after" })),
+    ];
+    const root = await board([], js);
+    const json = (await handleJourneyCoverage(root, {}, "json")).output;
+    expect(Buffer.byteLength(json, "utf-8")).toBeLessThanOrEqual(JOURNEY_COVERAGE_LIMITS.bytes);
+    const parsed = JSON.parse(json);
+    expect(parsed.uncoveredTotal).toBe(0);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.emptyJourneys.total).toBe(50);
+    expect(parsed.notCounted.total).toBe(50);
+    expect(parsed.notCounted.omitted).toBeGreaterThan(0);
+    expect(parsed.notCounted.shown.length + parsed.notCounted.omitted).toBe(50);
+    expect(parsed.emptyJourneys.shown.length + parsed.emptyJourneys.omitted).toBe(50);
+    const md = (await handleJourneyCoverage(root, {}, "md")).output;
+    expect(Buffer.byteLength(md, "utf-8")).toBeLessThanOrEqual(JOURNEY_COVERAGE_LIMITS.bytes);
+    expect(md).toContain("- Release journeys with no current tickets: 50");
+    expect(md).toContain("- Not counted (after, not-in, archived or deleted): 50");
+    // A tight budget cuts every list, each with its own notice; the totals stay.
+    const tight = (await handleJourneyCoverage(root, {}, "md", { ...JOURNEY_COVERAGE_LIMITS, bytes: 4096 })).output;
+    expect(Buffer.byteLength(tight, "utf-8")).toBeLessThanOrEqual(4096);
+    expect(tight.match(/more not shown \(output limit\)/g)?.length).toBe(2);
+    const tj = JSON.parse((await handleJourneyCoverage(root, {}, "json", { ...JOURNEY_COVERAGE_LIMITS, bytes: 8192 })).output);
+    expect(tj.emptyJourneys).toMatchObject({ total: 50 });
+    expect(tj.emptyJourneys.omitted).toBe(50 - tj.emptyJourneys.shown.length);
+    expect(tj.emptyJourneys.omitted).toBeGreaterThan(0);
+    expect(tj.notCounted).toMatchObject({ total: 50, omitted: 50, shown: [] });
+  });
+
   it("partial: a stopped scan is carried through", async () => {
     const root = await board([ticket("T-1")], [journey(1, ["T-1"])]);
     for (let i = 0; i < 5005; i++) await writeFile(join(root, ".story", "journeys", `pad-${i}.txt`), "");

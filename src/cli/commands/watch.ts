@@ -20,6 +20,8 @@ import { resolveNodeRoot, ORCHESTRATOR_NODE_SENTINEL } from "../../mcp/node-reso
 import type { Config } from "../../models/config.js";
 import type { FederationTotals } from "../../federation/state.js";
 import { formatError, successEnvelope } from "../../core/output-formatter.js";
+import { sanitizeDisplayText } from "../../core/display-text.js";
+import { redactAbsolutePaths } from "../../core/command-hygiene.js";
 import type { OutputFormat } from "../../models/types.js";
 
 /** Federation totals from the existing scan cache (never refreshed here); totals null when there is no cache. */
@@ -51,9 +53,9 @@ export async function runWatch(root: string, args: WatchArgs, now: Date = new Da
     const missing: { node: string; reason: string }[] = [];
     for (const name of nodes) {
       const r = resolveNodeRoot(root, name, config as unknown as Record<string, unknown>);
-      if (!r.ok) { missing.push({ node: name, reason: r.error }); continue; }
+      if (!r.ok) { missing.push({ node: name, reason: redactAbsolutePaths(r.error, [root]) }); continue; }
       try { boards.push(await watchBoard(name, r.root, w, limits, now)); } catch (err) {
-        missing.push({ node: name, reason: `not read: ${err instanceof Error ? err.message : String(err)}` });
+        missing.push({ node: name, reason: `not read: ${redactAbsolutePaths(err instanceof Error ? err.message : String(err), [r.root, root])}` });
       }
     }
     // Totals count only the nodes configured now and readable now: a cached
@@ -80,48 +82,62 @@ export async function runWatch(root: string, args: WatchArgs, now: Date = new Da
   return { ok: true, result: federation ? { ...merged, federation } : merged };
 }
 
+/** Longest stored string on one Markdown line. */
+export const MD_FIELD_MAX = 120;
+/**
+ * ISS-1434 V1: the ONE formatter for a stored string on a watch Markdown line:
+ * absolute paths redacted (redactAbsolutePaths), whitespace runs and line
+ * breaks collapsed to one space, then controls and the length cap with its
+ * visible cut mark (sanitizeDisplayText), then inline Markdown escaped.
+ */
+export function mdField(v: unknown): string {
+  const text = redactAbsolutePaths(typeof v === "string" ? v : String(v)).replace(/\s+/g, " ");
+  return sanitizeDisplayText(text, MD_FIELD_MAX).replace(/[\\`*_[\]<>|#~]/g, "\\$&");
+}
+const f = mdField;
+
 const timeOf = (t: { precision: "instant"; at: number } | { precision: "day"; day: string }): string => (t.precision === "instant" ? new Date(t.at).toISOString() : `${t.day} (day)`);
 const n = (c: Count) => (typeof c === "number" ? String(c) : `at least ${c.atLeast}`);
 
 export function formatWatchMd(r: WatchResult & { federation?: WatchFederation }): string {
   const out: string[] = [`# Watch ${r.window.since} to ${r.window.until}`, ""];
-  for (const c of r.completeness) out.push(`- **${c.node}**: ${c.state}${c.reasons.length ? ` (${c.reasons.join("; ")})` : ""}; counts ${c.counts}`);
+  for (const c of r.completeness) out.push(`- **${f(c.node)}**: ${c.state}${c.reasons.length ? ` (${c.reasons.map(f).join("; ")})` : ""}; counts ${c.counts}`);
   const kinds = Object.entries(r.activity.rows).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`).join(", ");
   out.push("", `## Activity: ${n(r.activity.rowCount)} rows${kinds ? ` (${kinds})` : ""}`);
   for (const g of r.activity.writers.items) {
-    out.push(`- ${g.node} ${g.writer ?? "unattributed"}: ${n(g.count)}${g.incomplete ? " (incomplete)" : ""}`);
-    for (const x of g.rows.items) out.push(`  - ${timeOf(x.time)} ${x.kind} ${x.ref} (${x.displayId}) ${x.change}${x.writer === null ? `, unattributed: ${x.unattributed ?? "no writer recorded"}` : ""}`);
+    out.push(`- ${f(g.node)} ${g.writer === null ? "unattributed" : f(g.writer)}: ${n(g.count)}${g.incomplete ? " (incomplete)" : ""}`);
+    for (const x of g.rows.items) out.push(`  - ${timeOf(x.time)} ${f(x.kind)} ${f(x.ref)} (${f(x.displayId)}) ${f(x.change)}${x.writer === null ? `, unattributed: ${f(x.unattributed ?? "no writer recorded")}` : ""}`);
     if (g.rows.truncated) out.push(`  - ${g.rows.total - g.rows.shown} more rows cut by the row limit`);
   }
   if (r.activity.writers.truncated) out.push(`- ${r.activity.writers.total - r.activity.writers.shown} more writer groups cut by the row limit`);
   if (r.activity.observations.shown > 0 || r.activity.observations.truncated) {
     out.push("", `## Observations (file times, not record times): ${r.activity.observations.total}`);
-    for (const o of r.activity.observations.items) out.push(`- ${new Date(o.mtime).toISOString()} ${o.kind} ${o.ref} (${o.displayId})`);
+    for (const o of r.activity.observations.items) out.push(`- ${new Date(o.mtime).toISOString()} ${f(o.kind)} ${f(o.ref)} (${f(o.displayId)})`);
     if (r.activity.observations.truncated) out.push(`- ${r.activity.observations.total - r.activity.observations.shown} more cut by the observation limit`);
   }
   out.push("", "## Board counts");
   for (const c of r.counts) {
     const basis = r.completeness.find((x) => x.node === c.node)?.counts ?? "whole";
     const t = c.tickets; const k = c.checkpoints;
-    out.push(`- ${c.node} (${basis}): tickets ${t.leaf} (active ${t.active}, delivered ${t.delivered}, withdrawn ${t.withdrawn}); checkpoints pending ${k.pending}, approved ${k.approved}, retired ${k.retired}${k.unrecognized ? `, unrecognized ${k.unrecognized}` : ""}`);
+    out.push(`- ${f(c.node)} (${basis}): tickets ${t.leaf} (active ${t.active}, delivered ${t.delivered}, withdrawn ${t.withdrawn}); checkpoints pending ${k.pending}, approved ${k.approved}, retired ${k.retired}${k.unrecognized ? `, unrecognized ${k.unrecognized}` : ""}`);
   }
   out.push("", `## Seats`);
-  for (const s of r.seats) out.push(`- ${s.node} ${s.arrangementRef} ${s.role} ${s.identity}: ${s.state}${s.reason ? ` (${s.reason})` : ""}${s.evidence ? ` (${s.evidence})` : ""}`);
+  for (const s of r.seats) out.push(`- ${f(s.node)} ${f(s.arrangementRef)} ${f(s.role)} ${f(s.identity)}: ${s.state}${s.reason ? ` (${f(s.reason)})` : ""}${s.evidence ? ` (${f(s.evidence)})` : ""}`);
   out.push("", `## Landings`);
-  for (const l of r.landings) out.push(`- ${l.node} ${l.key.sha.slice(0, 12)} ${l.label}${l.items.length ? ` [${l.items.map((i) => i.displayId).join(", ")}]` : ""}`);
-  for (const g of r.graph) if (g.state.status === "unknown") out.push(`- ${g.node} graph unknown: ${g.state.reason}`);
+  for (const l of r.landings) out.push(`- ${f(l.node)} ${f(l.key.sha.slice(0, 12))} ${f(l.label)}${l.items.length ? ` [${l.items.map((i) => f(i.displayId)).join(", ")}]` : ""}`);
+  for (const g of r.graph) if (g.state.status === "unknown") out.push(`- ${f(g.node)} graph unknown: ${f(g.state.reason)}`);
   out.push("", `## Owner-owed: ${r.ownerOwed.length} pending`);
-  for (const o of r.ownerOwed) out.push(`- ${o.node} ${o.displayId} ${o.summary.title}${o.summary.pastDue ? " (past due)" : ""}`);
+  for (const o of r.ownerOwed) out.push(`- ${f(o.node)} ${f(o.displayId)} ${f(o.summary.title)}${o.summary.pastDue ? " (past due)" : ""}`);
   if (r.federation) {
-    out.push("", `## Federation (scan cache ${r.federation.asOf})`);
+    out.push("", `## Federation (scan cache ${f(r.federation.asOf)})`);
     const ft = r.federation.totals;
     if (ft === null) out.push("- totals unknown: no federation scan cache");
     else out.push(`- totals (readable nodes on the current counting contract): tickets ${ft.totalTickets} (open ${ft.totalOpenTickets}, complete ${ft.totalCompleteTickets}, delivered ${ft.totalDeliveredTickets}, withdrawn ${ft.totalWithdrawnTickets}); issues ${ft.totalIssues} (open ${ft.totalOpenIssues})`);
-    for (const x of r.federation.nodesUnavailable) out.push(`- unavailable ${x.node}: ${x.reason}`);
-    for (const x of r.federation.nodesLegacy) out.push(`- legacy ${x.node}: ${x.reason}`);
-    for (const x of r.federation.nodesPartial) out.push(`- partial ${x.node}: ${x.excludedTickets} tickets excluded`);
+    for (const x of r.federation.nodesUnavailable) out.push(`- unavailable ${f(x.node)}: ${f(x.reason)}`);
+    for (const x of r.federation.nodesLegacy) out.push(`- legacy ${f(x.node)}: ${f(x.reason)}`);
+    for (const x of r.federation.nodesPartial) out.push(`- partial ${f(x.node)}: ${x.excludedTickets} tickets excluded`);
   }
-  for (const x of r.warnings) out.push(`- warning: ${x}`);
+  for (const x of r.warnings) out.push(`- warning: ${f(x)}`);
   out.push("", r.notShown);
   return out.join("\n");
 }

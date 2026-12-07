@@ -4,7 +4,7 @@
  * surfaces, the acceptance fixture, read-only, errors, federation, runtime.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, symlink, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -173,6 +173,55 @@ describe("watch surface (ISS-1434 D2)", () => {
     expect(readLastMcpCall(sessionDir(root, session.sessionId))).not.toBeNull();
   });
 
+  it("V1: stored strings reach Markdown bounded, single-line, escaped and with no absolute path; composed reasons carry none in json either", async () => {
+    const now = new Date().toISOString();
+    const t = (id: string, displayId: string, extra: Record<string, unknown> = {}) => writeFile(join(root, ".story", "tickets", `${id}.json`), JSON.stringify({
+      id, displayId, title: "x", description: "", type: "task", status: "open", phase: null, order: 10,
+      createdDate: now.slice(0, 10), createdAt: now, createdBy: "claude:task-a", completedDate: null, blockedBy: [], parentTicket: null, ...extra,
+    }, null, 2));
+    await t("t-0000000000000001", "D".repeat(5_000));
+    await t("t-0000000000000002", "T-9\n# evil [x](y) *b* /Users/alice/secret");
+    await t("t-0000000000000003", "T-10", { createdBy: "claude:/Users/alice/x" });
+    await t("t-0000000000000004", "T-11", { ownerCheckpoint: { history: [{ event: "resolved\n# owned /Users/alice/x", at: now, by: "claude:task-a" }] } });
+    await writeFile(join(root, ".story", "tickets", "T-0099.json"), "{ not json");
+    // An arrangement linked to a file outside the board.
+    await writeFile(join(home, "outside.json"), "{}");
+    await mkdir(join(root, ".story", "arrangements"), { recursive: true });
+    await symlink(join(home, "outside.json"), join(root, ".story", "arrangements", "a-1111111111111111.json"));
+    // A read error's system message names the file by its absolute path.
+    const locked = join(root, ".story", "tickets", "T-0098.json");
+    await writeFile(locked, "{}");
+    await chmod(locked, 0o000);
+    let md: string; let j: any;
+    try {
+      md = (await cli(root, ["--since", "1d"])).stdout;
+      j = data((await cli(root, ["--since", "1d", "--format", "json"])).stdout);
+    } finally { await chmod(locked, 0o644); }
+    const lines = md.split("\n");
+    // Bounded: no line near the 5,000-character id; the cut is visible.
+    expect(Math.max(...lines.map((l) => l.length))).toBeLessThan(700);
+    expect(md).toContain("... (truncated)");
+    // Single line: the injected heading never starts a line, and Markdown is escaped.
+    expect(lines.some((l) => /^#+ (evil|owned)/.test(l))).toBe(false);
+    expect(md).toContain("T-9 \\# evil \\[x\\](y) \\*b\\*");
+    // The unknown event is a fixed label.
+    expect(md).toContain("checkpoint event (unrecognised)");
+    expect(md).not.toContain("owned");
+    // No absolute path anywhere in Markdown: not the stored ones, not the board's own.
+    expect(md).not.toContain("/Users/");
+    expect(md).not.toContain(root);
+    expect(md).toContain("\\<path\\>");
+    // json keeps stored strings as stored data ...
+    expect(j.activity.writers.items.flatMap((g: any) => g.rows.items).some((x: any) => x.displayId.length === 5_000)).toBe(true);
+    // ... but the reasons this code composes are board-relative.
+    const reasons: string[] = j.completeness[0].reasons;
+    expect(reasons.some((r) => r.startsWith("record not loaded:") && r.includes("T-0099")), JSON.stringify(reasons)).toBe(true);
+    expect(reasons.some((r) => r.startsWith("record not loaded:") && r.includes("T-0098")), JSON.stringify(reasons)).toBe(true);
+    expect(reasons.some((r) => r.startsWith("arrangement not loaded:") && r.includes("a-1111111111111111")), JSON.stringify(reasons)).toBe(true);
+    for (const r of reasons) expect(r).not.toContain(home);
+    for (const r of [...reasons, ...j.warnings]) { expect(r).not.toContain(root); expect(r).not.toMatch(/(^|[\s"'(=:])\/(?!\/)\S/); }
+  });
+
   it("errors: a bad window, an unknown node and --node all off an orchestrator are refused on both surfaces", async () => {
     for (const [args, code] of [[["--since", "yesterday"], "invalid_input"], [["--since", "1d", "--node", "nope"], "not_found"], [["--since", "1d", "--node", "all"], "invalid_input"]] as const) {
       const c = await cli(root, [...args, "--format", "json"]);
@@ -246,6 +295,7 @@ describe("watch surface (ISS-1434 D2)", () => {
     expect(d.seats.find((x: any) => x.role === "worker")).toMatchObject({ node: "alpha", state: "silent" });
     expect(d.federation.nodesUnavailable.map((x: any) => x.node)).toEqual(["broken", "ghost"]);
     expect(d.federation.nodesUnavailable[0].reason).toMatch(/^not read: /);
+    for (const x of d.federation.nodesUnavailable) { expect(x.reason).not.toContain(broken); expect(x.reason).not.toContain(home); }
     expect(d.federation.nodesUnavailable[1].reason.length).toBeGreaterThan(0);
     expect(d.federation.totals).toBeNull();
     // One node by name.

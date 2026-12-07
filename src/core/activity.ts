@@ -17,6 +17,7 @@
  *   `unknown` record whose mtime falls in the window is listed apart, never
  *   counted as activity and never used to decide silence.
  */
+import { CHECKPOINT_EVENTS } from "./owner-checkpoint.js";
 
 export class ActivityWindowError extends Error {
   constructor(message: string) {
@@ -398,7 +399,9 @@ export function recordRows(input: RecordInput, w: ActivityWindow, budget?: Event
       if (!takeEvent(budget)) return out;
       const e = h[i];
       if (!isRecord(e)) continue;
-      push(eventRow(input, kind, `checkpoint ${label(e.event, "event")}`, e.at, `history[${i}].at`, { by: e.by, source: `history[${i}].by` }, i, w));
+      // V1: only a known event name becomes the change; anything else is a fixed label.
+      const known = typeof e.event === "string" && (CHECKPOINT_EVENTS as readonly string[]).includes(e.event);
+      push(eventRow(input, kind, known ? `checkpoint ${e.event as string}` : "checkpoint event (unrecognised)", e.at, `history[${i}].at`, { by: e.by, source: `history[${i}].by` }, i, w));
     }
     return out;
   }

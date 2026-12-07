@@ -201,7 +201,11 @@ describe("review fixes (B2, B3)", () => {
   it("B3: a malformed checkpoint event label falls back instead of throwing", () => {
     const bad = { toString: null };
     const cp = rows(input("checkpoint", { ownerCheckpoint: { history: [{ event: bad, at: "2026-12-06T10:00:00Z", by: A }] } }));
-    expect(cp.map((r) => r.change)).toEqual(["checkpoint event"]);
+    expect(cp.map((r) => r.change)).toEqual(["checkpoint event (unrecognised)"]);
+    // V1: a string that is not a known event name gets the same fixed label; a known one is kept.
+    const named = (event: string) => rows(input("checkpoint", { ownerCheckpoint: { history: [{ event, at: "2026-12-06T10:00:00Z", by: A }] } }))[0]!.change;
+    expect(named("resolved\n# injected /Users/alice/x")).toBe("checkpoint event (unrecognised)");
+    expect(named("resolved")).toBe("checkpoint resolved");
   });
 });
 

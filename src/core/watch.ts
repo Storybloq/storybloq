@@ -15,6 +15,7 @@
  *   unknown with its reason while receipt rows stand;
  * - counts and owner-owed (C3b).
  */
+import { redactAbsolutePaths } from "./command-hygiene.js";
 import { execFile } from "node:child_process";
 import { loadProjectNoRecover } from "./project-loader.js";
 import { loadRulingsSafe } from "./ruling-loader.js";
@@ -112,10 +113,10 @@ export async function watchBoard(node: string, root: string, w: ActivityWindow, 
   const arr = loadArrangementsSafe(root);
   // Q1: anything the loaders skipped or could not read makes the board partial, visibly.
   const incomplete: string[] = [
-    ...loaded.warnings.map((x) => `record not loaded: ${x.message}`),
-    ...rulings.warnings.map((x) => `ruling not loaded: ${x}`),
+    ...loaded.warnings.map((x) => `record not loaded: ${redactAbsolutePaths(x.message, [root])}`),
+    ...rulings.warnings.map((x) => `ruling not loaded: ${redactAbsolutePaths(String(x), [root])}`),
     ...(rulings.scanCompleteness !== "complete" ? [`rulings: ${rulings.scanCompleteness}`] : []),
-    ...arr.warnings.map((x) => `arrangement not loaded: ${x}`),
+    ...arr.warnings.map((x) => `arrangement not loaded: ${redactAbsolutePaths(String(x), [root])}`),
   ];
   const warnings: string[] = [];
   const { all, arrangements } = boardRecords(node, {

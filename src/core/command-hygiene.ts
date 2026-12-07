@@ -9,6 +9,19 @@ export interface HygienePattern {
 }
 
 const HOME_PATH = /\/(?:Users|home)\/[^/\r\n]+/;
+/** An absolute path: a slash at the start or after a space, quote, bracket, = or :, and not a URL's `//`. */
+const ABSOLUTE_PATH = /(^|[\s"'`(\[=:])\/(?!\/)[^\s"'`)\]]*/g;
+
+/**
+ * ISS-1434 V1: `<root>/x` becomes `x` and `<root>` becomes `.`, then any other
+ * absolute path becomes `<path>`. For text this code composes from a loader
+ * message, and for every stored string on a watch Markdown line.
+ */
+export function redactAbsolutePaths(text: string, roots: readonly string[] = []): string {
+  let t = text;
+  for (const r of [...roots].sort((a, b) => b.length - a.length)) if (r.length > 1) t = t.split(`${r}/`).join("").split(r).join(".");
+  return t.replace(ABSOLUTE_PATH, "$1<path>");
+}
 const SOCKET_PATH = /\/[^/\s]*\.sock(?![A-Za-z0-9_.\-])/;
 const IPV4_CANDIDATE = /(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d|\.\d)/g;
 

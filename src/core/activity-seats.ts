@@ -23,7 +23,7 @@
  * Every party, receipt, assignment, event, archived entry and the rebind is
  * charged to the event budget; a cut read leaves every seat unknown.
  */
-import { ArchivedAssignmentSchema, CheckpointAssignmentSchema, CommunicationReceiptSchema, DuetAssignmentSchema, DuetIdentitySchema } from "../models/duet.js";
+import { ArchivedAssignmentSchema, CheckpointAssignmentSchema, CommunicationReceiptSchema, CompactedAssignmentSchema, DuetAssignmentSchema, DuetIdentitySchema } from "../models/duet.js";
 import { ArrangementRebindSchema } from "../models/arrangement.js";
 import { inWindow, takeEvent, parseInstant, writerString, type ActivityWindow, type EventBudget, type RecordInput } from "./activity.js";
 
@@ -64,6 +64,19 @@ const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typ
  * accept.
  */
 const EventEntrySchema = DuetAssignmentSchema.shape.events.element;
+
+/**
+ * H1: the constraints the shell parse drops, restored from the schemas
+ * themselves. The events array's length limits are read from each shape's
+ * own events schema (CompactedAssignmentSchema allows at most one entry; the
+ * full shape has none). The checkpoint's own refinement (models/duet.ts) bars
+ * harness cursors from tracked assignments and requires assignment ids to be
+ * unique across assignments and compactedAssignments.
+ */
+type Limits = { min: number; max: number };
+const limitsOf = (events: { _def: { minLength: { value: number } | null; maxLength: { value: number } | null } }): Limits =>
+  ({ min: events._def.minLength?.value ?? 0, max: events._def.maxLength?.value ?? Infinity });
+export const EVENT_LIMITS = { full: limitsOf(DuetAssignmentSchema.shape.events), compacted: limitsOf(CompactedAssignmentSchema.shape.events) };
 const WORKER_KINDS = new Set(["progress", "question", "report"]);
 
 interface Flags { cut: boolean; compacted: boolean; unreadable: boolean; doubt: boolean; successor: boolean; covered: boolean }
@@ -146,6 +159,7 @@ export function classifySeats(
     const penParsed = cp ? DuetIdentitySchema.safeParse(cp.pen) : undefined;
     if (penParsed && !penParsed.success) f.unreadable = true;
     const penId = penParsed?.success ? writerString(penParsed.data) : null;
+    const ids = new Set<string>();
     const assignments = cp === undefined ? [] : Array.isArray(cp.assignments) ? cp.assignments : null;
     if (assignments === null) f.unreadable = true;
     for (let i = 0; !f.cut && assignments && i < assignments.length; i++) {
@@ -155,23 +169,35 @@ export function classifySeats(
       const created = shell?.success ? parseInstant(shell.data.createdAt) : undefined;
       if (!shell?.success || created === undefined) { f.unreadable = true; continue; }
       const as = shell.data;
+      const compactedShape = "compacted" in as && as.compacted === true;
+      const id = "input" in as ? as.input.id : as.id;
+      if (ids.has(id)) f.unreadable = true;
+      ids.add(id);
       const assignee = writerString(as.assignee);
       const events = Array.isArray((raw as Record<string, unknown>).events) ? (raw as Record<string, unknown>).events as unknown[] : null;
-      let readable = events !== null;
+      const limits = compactedShape ? EVENT_LIMITS.compacted : EVENT_LIMITS.full;
+      // A stored-shape violation makes the whole assignment unreadable and its evidence is skipped.
+      if (events === null || events.length < limits.min || events.length > limits.max || ("cursor" in as && as.cursor !== undefined)) { f.unreadable = true; continue; }
+      const pending: [string | null, string][] = [];
+      let violated = false;
+      let readable = true;
       let lastEvent: number | undefined;
       for (let j = 0; events && j < events.length; j++) {
         if (!takeEvent(budget)) { f.cut = true; break; }
         const e = EventEntrySchema.safeParse(events[j]);
         const t = e.success ? parseInstant(e.data.recordedAt) : undefined;
         if (!e.success || t === undefined) { readable = false; continue; }
+        if (e.data.input.kind === "cursor" || e.data.input.cursor !== undefined) { violated = true; continue; }
         if (lastEvent === undefined || t > lastEvent) lastEvent = t;
         if (!inW(t)) continue;
         if (!own(t)) { f.doubt = true; continue; }
         const kind = e.data.input.kind;
-        note(penId, "a duet event it recorded");
-        if (WORKER_KINDS.has(kind)) note(assignee, `a duet ${kind} event`);
+        pending.push([penId, "a duet event it recorded"]);
+        if (WORKER_KINDS.has(kind)) pending.push([assignee, `a duet ${kind} event`]);
       }
       if (f.cut) break;
+      if (violated) { f.unreadable = true; continue; }
+      for (const [who, what] of pending) note(who, what);
       if (inW(created)) { if (own(created)) note(penId, "an assignment it created"); else f.doubt = true; }
       const lastWorker = parseInstant(as.lastWorkerActivityAt);
       const ended = Math.max(lastEvent ?? -Infinity, lastWorker ?? -Infinity);
@@ -187,6 +213,7 @@ export function classifySeats(
       if (!takeEvent(budget)) { f.cut = true; break; }
       const x = ArchivedAssignmentSchema.safeParse(archived[i]);
       const t = x.success ? parseInstant(x.data.resolvedAt) : undefined;
+      if (x.success) { if (ids.has(x.data.id)) f.unreadable = true; ids.add(x.data.id); }
       if (t === undefined) f.unreadable = true;
       else if (t >= w.since) f.compacted = true;
     }

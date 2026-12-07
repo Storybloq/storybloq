@@ -13,7 +13,7 @@ import { writeArrangementUnlocked, loadArrangementsSafe } from "../../src/core/a
 import { coordinateDuet, rebindArrangement, rotateArrangement } from "../../src/core/duet-coordination.js";
 import type { DuetOperation } from "../../src/models/duet.js";
 import { parseActivityWindow, type EventBudget, type RecordInput } from "../../src/core/activity.js";
-import { classifySeats, SEAT_REASONS } from "../../src/core/activity-seats.js";
+import { classifySeats, EVENT_LIMITS, SEAT_REASONS } from "../../src/core/activity-seats.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -284,6 +284,30 @@ describe("silent seats (section 3.3, option (a))", () => {
     const mixed = { ...withEvent({ id: "e1" }), rec: { ...withEvent({ id: "e1" }).rec, communicationReceipts: [{ ...good, observedAt: now }] } };
     const m = classifySeats([mixed], from(after), budget(), new Set(), true);
     expect(seat(m, "worker")).toMatchObject({ state: "active", evidence: "a communication receipt it sent" });
+  });
+
+  it("H1: the constraints the shell parse drops are restored: a compacted assignment with two valid events, a cursor event, a duplicate id", async () => {
+    // The limits come from the schemas: compacted holds at most one event, the full shape is unbounded.
+    expect(EVENT_LIMITS).toEqual({ full: { min: 0, max: Infinity }, compacted: { min: 0, max: 1 } });
+    const { after } = await dispatched();
+    const base = records().find((x) => x.ref === `this:${id}`)!;
+    const cp = base.rec.coordinationCheckpoint as any;
+    const now = new Date(Date.now() + 1000).toISOString();
+    const progress = (eid: string) => ({ input: { id: eid, kind: "progress" }, recordedAt: now });
+    const compacted = (events: unknown[]) => ({ id: "old-work", compacted: true, status: "resolved", dispatchSessionId: randomUUID(), assignee: worker, createdAt: now, lastWorkerActivityAt: now, events });
+    // The open assignment stays; a compacted one is added beside it.
+    const withCompacted = (events: unknown[]) => ({ ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments: [...cp.assignments, compacted(events)] } } });
+    const two = classifySeats([withCompacted([progress("e1"), progress("e2")])], from(after), budget(), new Set(), true);
+    expect(seat(two, "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    expect(seat(two, "pen")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    // Premise: one event is within the limit and is evidence.
+    expect(seat(classifySeats([withCompacted([progress("e1")])], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "active", evidence: "a duet progress event" });
+    // A cursor event in a tracked assignment: the whole assignment is unreadable, its progress event included.
+    const cursor = { ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments: cp.assignments.map((x: any) => ({ ...x, events: [progress("e1"), { input: { id: "c", kind: "cursor", cursor: "x" }, recordedAt: now }] })) } } };
+    expect(seat(classifySeats([cursor], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    // An id both live and archived.
+    const dup = { ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, compactedAssignments: [{ id: "work-1", resolvedAt: "2026-01-02T00:00:00.000Z" }] } } };
+    expect(seat(classifySeats([dup], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
   });
 
   it("S10: a closed arrangement has no seats", () => {

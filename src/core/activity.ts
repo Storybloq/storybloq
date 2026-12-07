@@ -224,3 +224,267 @@ export function classifyRecordTime(kind: ActivityKind, rec: Record<string, unkno
   }
   return { kind: "none" };
 }
+
+// ---------------------------------------------------------------------------
+// ISS-1434 commit B: attribution (3.2), scan bounds and truncation (3.5),
+// ordering and the federation merge (3.7).
+// ---------------------------------------------------------------------------
+
+export type RowTime = Extract<TimePoint, { precision: "instant" | "day" }>;
+
+export interface ActivityRow {
+  /** The board-qualified immutable ref; the identity and every tie-break. */
+  readonly ref: string;
+  /** Shown, never used for identity. */
+  readonly displayId: string;
+  readonly node: string;
+  readonly kind: ActivityKind;
+  readonly change: string;
+  readonly time: RowTime;
+  /** The credited writer in the ledger's `client:id` form or as stored; null when unattributed. */
+  readonly writer: string | null;
+  readonly provenance: { readonly timeSource: string; readonly precision: "instant" | "day"; readonly writerSource: string };
+  readonly unattributed?: string;
+  readonly alsoInWindow?: { readonly change: string; readonly by: string | null; readonly time: RowTime };
+  /** Event-log rows: the event's index in its log. */
+  readonly eventIndex?: number;
+  /** A worker whose activity this pen-recorded event relays (progress, question, report, or a receipt's source). */
+  readonly relayedWorker?: string;
+}
+
+/** A stored identity as the ledger's `client:id` string; a plain string as stored. */
+export function writerString(v: unknown): string | null {
+  if (typeof v === "string") return v.length > 0 ? v : null;
+  if (isRecord(v) && typeof v.client === "string") {
+    const id = typeof v.id === "string" ? v.id : typeof v.identityAnchor === "string" ? v.identityAnchor : undefined;
+    if (id) return `${v.client}:${id}`;
+  }
+  return null;
+}
+
+export interface SeatParty { readonly role: string; readonly client: string; readonly identityAnchor: string }
+
+/** A writer matches a seat only on client plus identity anchor, in `client:id` form; a display name never does. */
+export function matchSeat(writer: string | null, parties: readonly SeatParty[]): SeatParty | undefined {
+  if (writer === null) return undefined;
+  return parties.find((p) => writer === `${p.client}:${p.identityAnchor}`);
+}
+
+const known = (p: TimePoint): p is RowTime => p.precision !== "unknown";
+/** A day sorts at its UTC midnight; an instant at itself. */
+export function sortKey(t: RowTime): number {
+  return t.precision === "instant" ? t.at : t.start + DAY_LEAD_MS;
+}
+
+interface Candidate { change: "created" | "updated"; time: RowTime; writer: string | null; writerSource: string; unattributed?: string }
+
+const CREATOR: Partial<Record<ActivityKind, string>> = { ticket: "createdBy", issue: "createdBy", note: "createdBy", lesson: "createdBy", arrangement: "createdBy" };
+const MODIFIER: Partial<Record<ActivityKind, string>> = { ticket: "lastModifiedBy", issue: "lastModifiedBy" };
+
+function candidate(change: "created" | "updated", time: RowTime, rec: Record<string, unknown>, field: string | undefined, missing: string): Candidate {
+  if (field === undefined) return { change, time, writer: null, writerSource: "none", unattributed: missing };
+  const writer = writerString(rec[field]);
+  return writer === null
+    ? { change, time, writer: null, writerSource: "none", unattributed: `no ${field} recorded` }
+    : { change, time, writer, writerSource: field };
+}
+
+/**
+ * Of a plain record's in-window candidates the newest is its row, credited to
+ * its own actor; the other stays as alsoInWindow. When either is day-precise
+ * and their intervals overlap, the modification is chosen: a change never
+ * precedes its creation.
+ */
+function chooseCandidate(c: Candidate | undefined, u: Candidate | undefined): { row: Candidate; other?: Candidate } | undefined {
+  if (!c) return u ? { row: u } : undefined;
+  if (!u) return { row: c };
+  const lo = (t: RowTime) => (t.precision === "instant" ? t.at : t.start);
+  const hi = (t: RowTime) => (t.precision === "instant" ? t.at + 1 : t.end);
+  const dayOverlap = (c.time.precision === "day" || u.time.precision === "day") && lo(c.time) < hi(u.time) && lo(u.time) < hi(c.time);
+  if (dayOverlap || sortKey(u.time) >= sortKey(c.time)) return { row: u, other: c };
+  return { row: c, other: u };
+}
+
+export interface RecordInput {
+  readonly kind: ActivityKind;
+  readonly rec: Record<string, unknown>;
+  readonly ref: string;
+  readonly displayId: string;
+  readonly node: string;
+  readonly mtimeMs?: number;
+}
+
+function plainRow(input: RecordInput, w: ActivityWindow): ActivityRow[] {
+  const { kind, rec } = input;
+  const ct = creationTime(kind, rec);
+  const ut = updateTime(kind, rec);
+  const noAuthor = kind === "handover" ? "no author field" : `no creator field`;
+  const c = known(ct) && inWindow(ct, w) ? candidate("created", ct, rec, CREATOR[kind], noAuthor) : undefined;
+  const u = known(ut) && inWindow(ut, w) ? candidate("updated", ut, rec, MODIFIER[kind], "no modifier field") : undefined;
+  const chosen = chooseCandidate(c, u);
+  if (!chosen) return [];
+  const { row, other } = chosen;
+  return [{
+    ref: input.ref, displayId: input.displayId, node: input.node, kind, change: row.change, time: row.time, writer: row.writer,
+    provenance: { timeSource: row.time.field, precision: row.time.precision, writerSource: row.writerSource },
+    ...(row.unattributed ? { unattributed: row.unattributed } : {}),
+    ...(other ? { alsoInWindow: { change: other.change, by: other.writer, time: other.time } } : {}),
+  }];
+}
+
+function eventRow(input: RecordInput, kind: ActivityKind, change: string, at: unknown, timeSource: string, by: unknown, bySource: string, index: number, w: ActivityWindow, extra: Partial<ActivityRow> = {}): ActivityRow | undefined {
+  const time = timePointOf(at, timeSource);
+  if (!known(time) || !inWindow(time, w)) return undefined;
+  const writer = writerString(by);
+  return {
+    ref: input.ref, displayId: input.displayId, node: input.node, kind, change, time, writer,
+    provenance: { timeSource, precision: time.precision, writerSource: writer === null ? "none" : bySource },
+    ...(writer === null ? { unattributed: `no ${bySource} recorded` } : {}),
+    eventIndex: index,
+    ...extra,
+  };
+}
+
+const WORKER_ACTIVITY = new Set(["progress", "question", "report"]);
+
+/** Every in-window row a record contributes: one plain row, or one row per logged event. */
+export function recordRows(input: RecordInput, w: ActivityWindow): ActivityRow[] {
+  const { kind, rec } = input;
+  const out: ActivityRow[] = [];
+  const push = (r: ActivityRow | undefined) => { if (r) out.push(r); };
+  if (kind === "ruling") {
+    push(eventRow(input, kind, "created", rec.createdAt, "createdAt", rec.recordedBy, "recordedBy", 0, w));
+    (["acceptance", "withdrawal", "narrative", "ending"] as const).forEach((k, i) => {
+      const e = rec[k];
+      if (isRecord(e)) push(eventRow(input, kind, k, e.createdAt, `${k}.createdAt`, e.recordedBy, `${k}.recordedBy`, i + 1, w));
+    });
+    return out;
+  }
+  if (kind === "checkpoint") {
+    historyOf(rec).forEach((e, i) => push(eventRow(input, kind, `checkpoint ${String(e.event ?? "event")}`, e.at, `history[${i}].at`, e.by, `history[${i}].by`, i, w)));
+    return out;
+  }
+  out.push(...plainRow(input, w));
+  if (kind !== "arrangement") return out;
+  // Arrangement logs. Only the pen records coordination state, so assignment
+  // events are pen rows; progress, question and report relay worker activity.
+  let index = 0;
+  if (isRecord(rec.rebind)) push(eventRow(input, kind, "rebind", rec.rebind.at, "rebind.at", rec.rebind.recordedBy, "rebind.recordedBy", index++, w));
+  for (const r of Array.isArray(rec.communicationReceipts) ? rec.communicationReceipts.filter(isRecord) : []) {
+    const source = writerString(r.source);
+    push(eventRow(input, kind, "communication receipt", r.observedAt, "communicationReceipts[].observedAt", r.recorder, "communicationReceipts[].recorder", index++, w, source ? { relayedWorker: source } : {}));
+  }
+  const cp = isRecord(rec.coordinationCheckpoint) ? rec.coordinationCheckpoint : undefined;
+  for (const a of cp && Array.isArray(cp.assignments) ? cp.assignments.filter(isRecord) : []) {
+    const worker = writerString(a.assignee) ?? writerString(cp?.worker);
+    push(eventRow(input, kind, "assignment created", a.createdAt, "assignments[].createdAt", cp?.pen, "coordinationCheckpoint.pen", index++, w));
+    for (const e of Array.isArray(a.events) ? a.events.filter(isRecord) : []) {
+      const ev = isRecord(e.input) ? e.input : {};
+      const k = String(ev.kind ?? "event");
+      push(eventRow(input, kind, `duet ${k}`, e.recordedAt, "assignments[].events[].recordedAt", cp?.pen, "coordinationCheckpoint.pen", index++, w,
+        WORKER_ACTIVITY.has(k) && worker ? { relayedWorker: worker } : {}));
+    }
+  }
+  return out;
+}
+
+/** Newest first; ties: instant before day, then ref, then event index. */
+export function compareRows(a: ActivityRow, b: ActivityRow): number {
+  const d = sortKey(b.time) - sortKey(a.time);
+  if (d !== 0) return d;
+  if (a.time.precision !== b.time.precision) return a.time.precision === "instant" ? -1 : 1;
+  if (a.ref !== b.ref) return a.ref < b.ref ? -1 : 1;
+  return (a.eventIndex ?? -1) - (b.eventIndex ?? -1);
+}
+
+export interface Bounded<T> { readonly items: readonly T[]; readonly shown: number; readonly total: number; readonly truncated: boolean }
+export function bounded<T>(all: readonly T[], limit: number): Bounded<T> {
+  const items = all.slice(0, limit);
+  return { items, shown: items.length, total: all.length, truncated: items.length < all.length };
+}
+
+export type Count = number | { readonly atLeast: number };
+
+export interface ActivityLimits { readonly maxScan: number; readonly rows: number; readonly observations: number }
+export const DEFAULT_ACTIVITY_LIMITS: ActivityLimits = { maxScan: 20_000, rows: 500, observations: 100 };
+
+export interface NodeScan {
+  readonly node: string;
+  readonly state: "complete" | "partial";
+  readonly visited: number;
+  readonly rows: readonly ActivityRow[];
+  readonly observations: readonly (RecordInput & { readonly mtime: number })[];
+}
+
+/** One board's scan: every record up to maxScan (0 is refused); at the limit the scan is partial. */
+export function scanNode(node: string, records: Iterable<RecordInput>, w: ActivityWindow, maxScan: number): NodeScan {
+  if (!Number.isInteger(maxScan) || maxScan < 1) throw new ActivityWindowError("maxScan must be a positive whole number.");
+  const rows: ActivityRow[] = [];
+  const observations: (RecordInput & { mtime: number })[] = [];
+  let visited = 0;
+  let state: "complete" | "partial" = "complete";
+  for (const input of records) {
+    if (visited === maxScan) { state = "partial"; break; }
+    visited++;
+    const t = classifyRecordTime(input.kind, input.rec, w, input.mtimeMs);
+    if (t.kind === "observation") observations.push({ ...input, mtime: t.mtime });
+    else if (t.kind === "activity" || input.kind === "ruling" || input.kind === "checkpoint" || input.kind === "arrangement") rows.push(...recordRows(input, w));
+  }
+  return { node, state, visited, rows, observations };
+}
+
+export interface WriterGroup {
+  readonly node: string;
+  /** Null for the unattributed group. */
+  readonly writer: string | null;
+  /** On a partial board a group may be missing rows. */
+  readonly incomplete: boolean;
+  readonly count: Count;
+  readonly rows: Bounded<ActivityRow>;
+}
+
+export interface MergedActivity {
+  readonly scans: readonly { readonly node: string; readonly state: "complete" | "partial"; readonly visited: number }[];
+  readonly writers: Bounded<WriterGroup>;
+  readonly rowCount: Count;
+  readonly observations: Bounded<RecordInput & { readonly mtime: number }>;
+}
+
+/**
+ * Merges per-node scans: rows stay node-qualified and writer groups are never
+ * merged across nodes. Groups by row count (descending), then node and
+ * writer; rows newest first. The row limit is applied once, after the merge,
+ * across the groups in order; totals stay exact on complete scans.
+ */
+export function mergeActivity(scans: readonly NodeScan[], limits: Pick<ActivityLimits, "rows" | "observations"> = DEFAULT_ACTIVITY_LIMITS): MergedActivity {
+  const partial = new Set(scans.filter((s) => s.state === "partial").map((s) => s.node));
+  const groups = new Map<string, { node: string; writer: string | null; rows: ActivityRow[] }>();
+  for (const s of scans) {
+    for (const r of s.rows) {
+      const key = JSON.stringify([r.node, r.writer]);
+      const g = groups.get(key) ?? { node: r.node, writer: r.writer, rows: [] };
+      g.rows.push(r);
+      groups.set(key, g);
+    }
+  }
+  const ordered = [...groups.values()].sort((a, b) =>
+    b.rows.length - a.rows.length || (a.node < b.node ? -1 : a.node > b.node ? 1 : 0) || ((a.writer ?? "￿") < (b.writer ?? "￿") ? -1 : (a.writer ?? "￿") > (b.writer ?? "￿") ? 1 : 0));
+  let room = limits.rows;
+  const out: WriterGroup[] = [];
+  for (const g of ordered) {
+    const rows = [...g.rows].sort(compareRows);
+    const b = bounded(rows, Math.max(room, 0));
+    room -= b.shown;
+    const incomplete = partial.has(g.node);
+    out.push({ node: g.node, writer: g.writer, incomplete, count: incomplete ? { atLeast: rows.length } : rows.length, rows: b });
+  }
+  const total = scans.reduce((n, s) => n + s.rows.length, 0);
+  const shownGroups = out.filter((g) => g.rows.shown > 0);
+  const obs = scans.flatMap((s) => s.observations).sort((a, b) => b.mtime - a.mtime || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+  return {
+    scans: scans.map((s) => ({ node: s.node, state: s.state, visited: s.visited })),
+    writers: { items: shownGroups, shown: shownGroups.length, total: out.length, truncated: shownGroups.length < out.length },
+    rowCount: partial.size > 0 ? { atLeast: total } : total,
+    observations: bounded(obs, limits.observations),
+  };
+}

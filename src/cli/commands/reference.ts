@@ -19,7 +19,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "status",
     description:
-      "Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to enabled, daemonState, deliveryMode, pendingMessages, unacknowledgedCritical, nextActions.",
+      "Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to a delivery summary.",
     usage: "storybloq status [--format <json|md>] [--client-task-id <value>] [--compact]",
     flags: ["--format", "--client-task-id", "--compact"],
   },
@@ -1031,6 +1031,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     description: "Bundle storybloq-feedback notes locally; sends nothing",
     usage: "storybloq feedback export [--skip-secrets-scan]",
     flags: ["--skip-secrets-scan"],
+  },
+  {
+    name: "journey list",
+    description: "List; get <ref> for one",
+    usage: "storybloq journey list [--all] [--scope <value>] [--format <json|md>]",
+    flags: ["--all", "--scope", "--format"],
   },
   {
     name: "state render",

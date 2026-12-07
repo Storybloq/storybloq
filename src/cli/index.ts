@@ -143,6 +143,7 @@ async function runCli(taskLocal = false): Promise<void> {
     registerNodeCommand,
     registerFeedbackCommand,
     registerStateCommand,
+    registerJourneyCommand,
   } = await import("./register.js");
 
   // Version injected at build time by tsup define
@@ -333,6 +334,7 @@ async function runCli(taskLocal = false): Promise<void> {
   cli = registerDeviceCommand(cli);
   cli = registerFeedbackCommand(cli);
   cli = registerStateCommand(cli);
+  cli = registerJourneyCommand(cli);
 
   function handleUnexpectedError(err: unknown): void {
     if (err instanceof HandledError) return;

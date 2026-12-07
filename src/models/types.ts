@@ -45,6 +45,8 @@ export const GATE_ACK_CANONICAL_ID_REGEX = new RegExp(`^g-${CROCKFORD_CLASS}{16}
  * display-form to pair with this one.
  */
 export const RULING_CANONICAL_ID_REGEX = new RegExp(`^r-${CROCKFORD_CLASS}{16}$`);
+/** T-572: journeys are hash-only in their first slice (no display id). */
+export const JOURNEY_CANONICAL_ID_REGEX = new RegExp(`^j-${CROCKFORD_CLASS}{16}$`);
 
 /**
  * The client-task-identity contract (T-473), duplicated from

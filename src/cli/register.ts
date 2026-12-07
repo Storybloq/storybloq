@@ -7336,6 +7336,36 @@ export function registerStateCommand(yargs: Argv): Argv {
   );
 }
 
+export function registerJourneyCommand(yargs: Argv): Argv {
+  const run = async (args: { ref?: string; all?: boolean; scope?: string }, format: unknown) => {
+    const { handleJourneyRead } = await import("./commands/journey.js");
+    const { discoverProjectRoot } = await import("../core/project-root-discovery.js");
+    const root = discoverProjectRoot(process.cwd());
+    if (!root) {
+      process.stdout.write("No .story/ project found.\n");
+      process.exitCode = 1;
+      return;
+    }
+    const result = await handleJourneyRead(root, args, format === "json" ? "json" : "md");
+    process.stdout.write(result.output + "\n");
+    if (result.exitCode) process.exitCode = result.exitCode;
+  };
+  return yargs.command(
+    "journey <subcommand>",
+    "Journeys: features over tickets",
+    (y) =>
+      y
+        .command("get <ref>", "Show a journey", (sub) => addFormatOption(sub.positional("ref", { type: "string", demandOption: true })), (argv) => run({ ref: argv.ref as string }, argv.format))
+        .command(
+          "list",
+          "List journeys",
+          (sub) => addFormatOption(sub.option("all", { type: "boolean", default: false }).option("scope", { type: "string", choices: ["release", "after", "not-in"] })),
+          (argv) => run({ all: argv.all as boolean, scope: argv.scope as string | undefined }, argv.format),
+        ),
+    () => undefined,
+  );
+}
+
 export function registerFeedbackCommand(yargs: Argv): Argv {
   return yargs.command(
     "feedback [subcommand]",

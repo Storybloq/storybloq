@@ -1,3 +1,4 @@
+import { JourneySchema } from "../models/journey.js";
 import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { ZodType } from "zod";
@@ -59,6 +60,8 @@ const ITEM_DIRECTORIES = new Map<string, ZodType<unknown>>([
   ["tickets", TicketSchema],
   ["issues", IssueSchema],
   ["notes", NoteSchema],
+  // T-572: journeys are schema-checked like the other item directories.
+  ["journeys", JourneySchema],
   ["lessons", LessonSchema],
   ["rulings", RulingSchema],
 ]);

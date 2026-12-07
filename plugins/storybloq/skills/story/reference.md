@@ -9,7 +9,7 @@
 Positionals follow the command; ? marks optional flags. `--help` gives types and choices, `reference --format json` full usage.
 
 - **init** (--name?, --force?, --type?, --language?, --node?, --format?) - Initialize a new .story/ project
-- **status** (--format?, --client-task-id?, --compact?) - Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to enabled, daemonState, deliveryMode, pendingMessages, unacknowledgedCritical, nextActions.
+- **status** (--format?, --client-task-id?, --compact?) - Project summary: phase statuses, ticket/issue counts, blockers. --compact: JSON only, ignores --format. Drops archivedNotes, deprecatedLessons, issueFlow.semantics; trims activeSessions/resumableSessions/expiredLeaseSessions records to sessionId, sourceDir, state, mode, ownerTask, leaseState, leaseExpiresAt, compactPending; trims bus to a delivery summary.
 - **waiting** (--node?, --format?) - Pending owner checkpoints, oldest first: recommendation, default if unanswered, due date
 - **ticket list** (--status?, --phase?, --type?, --priority?, --waiting-on?, --format?, --node?) - List tickets with optional filters
 - **ticket get <id>** (--format?) - Get ticket details by ID
@@ -178,6 +178,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **feedback create** (--title, --category?, --body?) - Open a new issue (browser)
 - **feedback vote <number>** - Vote (browser)
 - **feedback export** (--skip-secrets-scan?) - Bundle storybloq-feedback notes locally; sends nothing
+- **journey list** (--all?, --scope?, --format?) - List; get <ref> for one
 - **state render** (--role, --format?) - Owner view
 - **gate-ack list** (--arrangement?, --ticket?, --format?) - List gate-acks
 - **gate-ack get <id>** (--format?) - Get a gate-ack

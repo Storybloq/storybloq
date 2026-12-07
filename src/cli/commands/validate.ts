@@ -1,3 +1,4 @@
+import { journeyFindings } from "../../core/journeys.js";
 import {
   appendValidationFindings,
   validateProject,
@@ -246,6 +247,8 @@ function validateWithRulings(ctx: CommandContext): ValidationResult {
     ...arrangementFindings(ctx.root),
     ...reviewContractFindings(ctx),
     ...boardIdFindings(ctx.root),
+    // T-572: journey warnings; a journey never fails validate in this slice.
+    ...journeyFindings(ctx.root, ctx.state),
     // ISS-1484 (a): registry-versus-filesystem advice; warnings never fail validate.
     ...nodeRegistryFindings(ctx.root, ctx.state.config as Record<string, unknown>).map((f) => ({
       level: f.level, code: f.code, message: f.level === "info" ? f.message : `${f.message} Fix: ${f.fix}`, entity: null,

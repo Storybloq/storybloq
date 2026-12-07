@@ -18,20 +18,42 @@ export interface JourneyMergeOutcome {
   readonly invalidChildren: readonly string[];
 }
 
-/** Null when a side's `children` is not an array of strings: the caller reports a conflict instead of merging. */
-export function mergeJourney(base: Record<string, unknown>, ours: Record<string, unknown>, theirs: Record<string, unknown>): JourneyMergeOutcome | null {
+/** Why a merge was refused: the driver reports it, exits 2 and leaves %A untouched. */
+export interface JourneyMergeRefusal {
+  readonly refused: string;
+}
+
+/**
+ * Refuses (never guesses) when a side carries unresolved conflict metadata,
+ * or when `children` is not an array of strings on ours, theirs or an
+ * existing base. An absent field is allowed only on the explicitly empty
+ * ancestor of an add/add merge (`emptyBase`), which has no children.
+ */
+export function mergeJourney(
+  base: Record<string, unknown>,
+  ours: Record<string, unknown>,
+  theirs: Record<string, unknown>,
+  opts: { readonly emptyBase?: boolean } = {},
+): JourneyMergeOutcome | JourneyMergeRefusal {
+  for (const [side, v] of [["base", base], ["ours", ours], ["theirs", theirs]] as const) {
+    const c = v._conflicts;
+    if (c !== undefined && !(Array.isArray(c) && c.length === 0)) {
+      return { refused: `${side} carries unresolved merge conflicts; resolve the journey first (edit the file and remove _conflicts)` };
+    }
+  }
   const kids = (o: Record<string, unknown>): string[] | null => {
     const c = o.children;
-    if (c === undefined) return [];
     return Array.isArray(c) && c.every((x) => typeof x === "string") ? (c as string[]) : null;
   };
-  const b = kids(base);
+  const b = opts.emptyBase === true && Object.keys(base).length === 0 ? [] : kids(base);
   const o = kids(ours);
   const t = kids(theirs);
-  if (b === null || o === null || t === null) return null;
-  const B = new Set(b);
-  const O = new Set(o);
-  const T = new Set(t);
+  for (const [side, v] of [["base", b], ["ours", o], ["theirs", t]] as const) {
+    if (v === null) return { refused: `${side} has no children list of ticket ids (missing or malformed)` };
+  }
+  const B = new Set(b!);
+  const O = new Set(o!);
+  const T = new Set(t!);
   // Kept by both, or added by one side; a removal by either side against the base wins.
   const children = [...new Set([...O, ...T])].filter((x) => (O.has(x) && T.has(x)) || (O.has(x) && !B.has(x)) || (T.has(x) && !B.has(x))).sort();
   const invalidChildren = children.filter((x) => !isStableTicketId(x));

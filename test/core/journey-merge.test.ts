@@ -18,19 +18,36 @@ import {
   JOURNEY_BLOCK_BEGIN, MERGE_DRIVER_V6_NAME, effectiveMergeDriver, hasCheckpointGitattributes, hasJourneyGitattributes,
   teamSetup, writeCheckpointGitattributes, writeJourneyGitattributes,
 } from "../../src/core/team-setup.js";
-import { mergeJourney } from "../../src/core/journey-merge.js";
+import { mergeJourney, type JourneyMergeOutcome } from "../../src/core/journey-merge.js";
 import { handleMergeDriver } from "../../src/cli/commands/merge-driver.js";
 import { loadJourneys } from "../../src/core/journeys.js";
 
 type Raw = Record<string, unknown>;
+/** The merge outcome, failing the row on a refusal. */
+const mj = (b: Raw, o: Raw, t: Raw, opts?: { emptyBase?: boolean }): JourneyMergeOutcome => {
+  const r = mergeJourney(b, o, t, opts);
+  if ("refused" in r) throw new Error(r.refused);
+  return r;
+};
 const J = (n: number) => `j-${String(n).padStart(16, "0")}`;
 const T = (n: number) => `T-${String(n).padStart(3, "0")}`;
 const journey = (children: string[], extra: Raw = {}): Raw => ({ id: J(1), title: "Journey 1", scope: "release", children, createdDate: "2026-12-07", ...extra });
+// Skipped only when SB1160_CLI is unset; a set path must exist and report 1.16.0 (checked in beforeAll).
 const OLD = process.env.SB1160_CLI ?? "";
-const old = OLD !== "" && existsSync(OLD) ? it : it.skip;
+const old = OLD !== "" ? it : it.skip;
 
 let fixture: E2ECliFixture;
-beforeAll(async () => { fixture = await E2ECliFixture.create(); });
+beforeAll(async () => {
+  fixture = await E2ECliFixture.create();
+  if (OLD !== "") {
+    if (!existsSync(OLD)) throw new Error(`SB1160_CLI names ${OLD}, which does not exist`);
+    const v = spawnSync(process.execPath, [OLD, "--version"], { encoding: "utf-8", env: fixture.env(), timeout: 60_000 });
+    if (v.stdout.trim().split("\n").at(-1) !== "1.16.0") throw new Error(`SB1160_CLI reports ${JSON.stringify(v.stdout.trim())}, not 1.16.0`);
+    // The version alone cannot tell the published build from an unbumped checkout: the published 1.16.0 never served protocol 6.
+    const p6 = spawnSync(process.execPath, [OLD, "merge-driver", "--protocol", "6", "--capabilities"], { encoding: "utf-8", env: fixture.env(), timeout: 60_000 });
+    if (p6.status === 0) throw new Error(`SB1160_CLI (${OLD}) serves protocol 6, so it is not the published 1.16.0`);
+  }
+});
 afterAll(async () => { await fixture.cleanup(); });
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -38,25 +55,41 @@ const temp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.pus
 
 describe("mergeJourney (stable ids only, no tickets)", () => {
   it("merges children as a set: both sides' additions kept, a removal by either side wins, sorted", () => {
-    const r = mergeJourney(journey([T(1), T(2), T(3)]), journey([T(1), T(3), T(5)]), journey([T(1), T(2), T(4)]))!;
+    const r = mj(journey([T(1), T(2), T(3)]), journey([T(1), T(3), T(5)]), journey([T(1), T(2), T(4)]))!;
     expect(r.result.clean).toBe(true);
     expect(r.result.merged.children).toEqual([T(1), T(4), T(5)]);
   });
   it("records a two-sided disagreement in _conflicts and keeps ours", () => {
-    const r = mergeJourney(journey([]), journey([], { title: "Ours" }), journey([], { title: "Theirs" }))!;
+    const r = mj(journey([]), journey([], { title: "Ours" }), journey([], { title: "Theirs" }))!;
     expect(r.result.clean).toBe(false);
     expect(r.result.merged.title).toBe("Ours");
     expect(r.result.merged._conflicts).toEqual([{ fieldPath: "title", field: "title", kind: "field", base: "Journey 1", ours: "Ours", theirs: "Theirs" }]);
   });
   it("one-sided edits merge clean; a child that is not a stable id is kept and named", () => {
-    const r = mergeJourney(journey([]), journey(["T-1 alias"], { notes: "n" }), journey([], { scope: "after" }))!;
+    const r = mj(journey([]), journey(["T-1 alias"], { notes: "n" }), journey([], { scope: "after" }))!;
     expect(r.result.clean).toBe(true);
     expect(r.result.merged).toMatchObject({ notes: "n", scope: "after", children: ["T-1 alias"] });
     expect(r.invalidChildren).toEqual(["T-1 alias"]);
   });
   it("refuses children that are not a list of strings", () => {
-    expect(mergeJourney(journey([]), journey([]), { ...journey([]), children: "T-001" })).toBeNull();
-    expect(mergeJourney(journey([]), journey([]), { ...journey([]), children: [1] })).toBeNull();
+    expect(mergeJourney(journey([]), journey([]), { ...journey([]), children: "T-001" })).toMatchObject({ refused: expect.stringContaining("theirs") });
+    expect(mergeJourney(journey([]), journey([]), { ...journey([]), children: [1] })).toMatchObject({ refused: expect.stringContaining("theirs") });
+  });
+  it("C2: a missing children field on either descendant or an existing base is refused, never read as removing every child", () => {
+    const { children: _drop, ...bare } = journey([T(1)]);
+    expect(mergeJourney(journey([T(1)]), bare, journey([T(1), T(2)]))).toMatchObject({ refused: expect.stringContaining("ours") });
+    expect(mergeJourney(journey([T(1)]), journey([T(1), T(2)]), bare)).toMatchObject({ refused: expect.stringContaining("theirs") });
+    expect(mergeJourney(bare, journey([T(1)]), journey([T(1)]))).toMatchObject({ refused: expect.stringContaining("base") });
+    // An empty object is the add/add ancestor only when the driver says so.
+    expect(mergeJourney({}, journey([T(1)]), journey([T(2)]))).toMatchObject({ refused: expect.stringContaining("base") });
+    expect(mj({}, journey([T(1)]), journey([T(2)]), { emptyBase: true }).result.merged.children).toEqual([T(1), T(2)]);
+  });
+  it("C1: any side carrying unresolved conflicts is refused; an empty _conflicts list is not a conflict", () => {
+    const held = journey([T(1)], { _conflicts: [{ fieldPath: "title", field: "title", kind: "field", base: "a", ours: "b", theirs: "c" }] });
+    for (const [b, o, t, side] of [[held, journey([T(1)]), journey([T(1)]), "base"], [journey([T(1)]), held, journey([T(1), T(2)]), "ours"], [journey([T(1)]), journey([T(1)]), held, "theirs"]] as const) {
+      expect(mergeJourney(b, o, t)).toMatchObject({ refused: expect.stringContaining(`${side} carries unresolved merge conflicts`) });
+    }
+    expect(mj(journey([]), journey([], { _conflicts: [] }), journey([T(2)])).result.clean).toBe(true);
   });
 });
 
@@ -86,6 +119,26 @@ describe("the driver's journey branch", () => {
     const g = files(journey([]), journey([], { title: "A" }), journey([], { title: "B" }));
     expect(run(g, 6)).toBe(1);
     expect(JSON.parse(readFileSync(g.a, "utf-8"))._conflicts).toHaveLength(1);
+  });
+  it("C1: ours holding a title conflict while theirs only adds a child stays conflicted; ours byte-identical, exit 2", () => {
+    const ours = journey([T(1)], { title: "Ours", _conflicts: [{ fieldPath: "title", field: "title", kind: "field", base: "Journey 1", ours: "Ours", theirs: "X" }] });
+    const f = files(journey([T(1)]), ours, journey([T(1), T(2)]));
+    const before = readFileSync(f.a, "utf-8");
+    expect(run(f, 6)).toBe(2);
+    expect(readFileSync(f.a, "utf-8")).toBe(before);
+  });
+  it("C2: children missing on ours or theirs exits 2 with ours unchanged; an empty add/add ancestor still merges", () => {
+    const { children: _drop, ...bare } = journey([T(1)]);
+    for (const [o, t] of [[bare, journey([T(1), T(2)])], [journey([T(1), T(2)]), bare]] as const) {
+      const f = files(journey([T(1)]), o, t);
+      const before = readFileSync(f.a, "utf-8");
+      expect(run(f, 6)).toBe(2);
+      expect(readFileSync(f.a, "utf-8")).toBe(before);
+    }
+    const g = files(journey([]), journey([T(1)]), journey([T(2)]));
+    writeFileSync(g.o, "");
+    expect(run(g, 6)).toBe(0);
+    expect(JSON.parse(readFileSync(g.a, "utf-8")).children).toEqual([T(1), T(2)]);
   });
   it("protocol 6 refuses an output that would not load (exit 2, nothing written)", () => {
     const f = files(journey([]), journey([], { scope: "never" }), journey([T(2)]));

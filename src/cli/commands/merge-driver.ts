@@ -309,9 +309,11 @@ function mergeJourneyFile(ancestorPath: string, oursPath: string, theirsPath: st
     return 2;
   }
   let sides: Record<string, unknown>[];
+  let emptyBase = false;
   try {
     const rawBase = readFileSync(ancestorPath, "utf-8");
-    sides = [rawBase.trim() === "" ? {} : JSON.parse(rawBase), JSON.parse(readFileSync(oursPath, "utf-8")), JSON.parse(readFileSync(theirsPath, "utf-8"))];
+    emptyBase = rawBase.trim() === "";
+    sides = [emptyBase ? {} : JSON.parse(rawBase), JSON.parse(readFileSync(oursPath, "utf-8")), JSON.parse(readFileSync(theirsPath, "utf-8"))];
   } catch (err) {
     diag(`cannot read/parse merge inputs for "${pathname}": ${err instanceof Error ? err.message : String(err)}`);
     return 2;
@@ -320,9 +322,9 @@ function mergeJourneyFile(ancestorPath: string, oursPath: string, theirsPath: st
     diag(`a side of "${pathname}" is not a JSON object`);
     return 2;
   }
-  const outcome = mergeJourney(sides[0]!, sides[1]!, sides[2]!);
-  if (outcome === null) {
-    diag(`a side of "${pathname}" has children that are not a list of ids; recording a conflict`);
+  const outcome = mergeJourney(sides[0]!, sides[1]!, sides[2]!, { emptyBase });
+  if ("refused" in outcome) {
+    diag(`"${pathname}": ${outcome.refused}; recording a conflict, nothing written`);
     return 2;
   }
   for (const c of outcome.invalidChildren) diag(`"${pathname}" keeps child ${JSON.stringify(c)}, which is not a stable ticket id; validate names it`);

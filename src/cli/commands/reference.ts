@@ -62,8 +62,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "ticket update",
     description: "Update a ticket",
-    usage: "storybloq ticket update <id> [--status <value>] [--title <value>] [--type <value>] [--phase <value>] [--order <number>] [--description <value>] [--stdin] [--parent-ticket <value>] [--keep-absent <value>] [--node <value>] [--force] [--clear-cites-rulings] [--resolution-kind <kind>] [--reason <text>] [--blocked-by <value>] [--add-blocked-by <value>] [--cross-node-blocked-by <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--git-check] [--commit] [--format <json|md>]",
-    flags: ["--status", "--title", "--type", "--phase", "--order", "--description", "--stdin", "--parent-ticket", "--keep-absent", "--node", "--force", "--clear-cites-rulings", "--resolution-kind", "--reason", "--blocked-by", "--add-blocked-by", "--cross-node-blocked-by", "--cites-ruling", "--priority", "--waiting-on", "--git-check", "--format", "--commit"],
+    usage: "storybloq ticket update <id> [--status <value>] [--title <value>] [--type <value>] [--phase <value>] [--order <number>] [--description <value>] [--stdin] [--parent-ticket <value>] [--keep-absent <value>] [--node <value>] [--force] [--clear-cites-rulings] [--add-cites-ruling <value>] [--resolution-kind <kind>] [--reason <text>] [--blocked-by <value>] [--add-blocked-by <value>] [--cross-node-blocked-by <value>] [--cites-ruling <value>] [--priority <value>] [--waiting-on <value>] [--git-check] [--commit] [--format <json|md>]",
+    flags: ["--status", "--title", "--type", "--phase", "--order", "--description", "--stdin", "--parent-ticket", "--keep-absent", "--node", "--force", "--clear-cites-rulings", "--add-cites-ruling", "--resolution-kind", "--reason", "--blocked-by", "--add-blocked-by", "--cross-node-blocked-by", "--cites-ruling", "--priority", "--waiting-on", "--git-check", "--format", "--commit"],
   },
   {
     name: "ticket meta",
@@ -164,8 +164,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "issue update",
     description: "Update an issue",
-    usage: "storybloq issue update <id> [--status <value>] [--title <value>] [--severity <value>] [--impact <value>] [--stdin] [--resolution <value>] [--order <number>] [--phase <value>] [--keep-absent <value>] [--clear-cites-rulings] [--components <value>] [--related-tickets <value>] [--location <value>] [--source-ref <value>] [--cites-ruling <value>] [--resolution-kind <kind>] [--duplicate-of <id>] [--disposition <value>] [--reason <text>] [--ref <ref>] [--clear-disposition] [--priority <value>] [--waiting-on <value>] [--commit] [--format <json|md>]",
-    flags: ["--status", "--title", "--severity", "--impact", "--stdin", "--resolution", "--order", "--phase", "--keep-absent", "--clear-cites-rulings", "--components", "--related-tickets", "--location", "--source-ref", "--cites-ruling", "--resolution-kind", "--duplicate-of", "--disposition", "--reason", "--ref", "--clear-disposition", "--priority", "--waiting-on", "--format", "--commit"],
+    usage: "storybloq issue update <id> [--status <value>] [--title <value>] [--severity <value>] [--impact <value>] [--stdin] [--resolution <value>] [--order <number>] [--phase <value>] [--keep-absent <value>] [--clear-cites-rulings] [--add-cites-ruling <value>] [--components <value>] [--related-tickets <value>] [--location <value>] [--source-ref <value>] [--cites-ruling <value>] [--resolution-kind <kind>] [--duplicate-of <id>] [--disposition <value>] [--reason <text>] [--ref <ref>] [--clear-disposition] [--priority <value>] [--waiting-on <value>] [--commit] [--format <json|md>]",
+    flags: ["--status", "--title", "--severity", "--impact", "--stdin", "--resolution", "--order", "--phase", "--keep-absent", "--clear-cites-rulings", "--add-cites-ruling", "--components", "--related-tickets", "--location", "--source-ref", "--cites-ruling", "--resolution-kind", "--duplicate-of", "--disposition", "--reason", "--ref", "--clear-disposition", "--priority", "--waiting-on", "--format", "--commit"],
   },
   {
     name: "issue append",
@@ -1219,11 +1219,11 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_note_create", description: "Create note", params: ["content","title?","tags?","commit?"] },
   { name: "storybloq_note_update", description: "Update note", params: ["id","content?","mode?","confirmReplace?","title?","tags?","status?","commit?"] },
   { name: "storybloq_ticket_create", description: "Create ticket", params: ["title","type","phase?","description?","blockedBy?","parentTicket?","citesRuling?","priority?","waitingOn?","node?","commit?"] },
-  { name: "storybloq_ticket_update", description: "Update ticket", params: ["id","status?","title?","type?","order?","description?","phase?","parentTicket?","blockedBy?","addBlockedBy?","crossNodeBlockedBy?","force?","citesRuling?","clearCitesRulings?","resolutionKind?","reason?","priority?","waitingOn?","noGitCheck?","node?","commit?"] },
+  { name: "storybloq_ticket_update", description: "Update ticket", params: ["id","status?","title?","type?","order?","description?","phase?","parentTicket?","blockedBy?","addBlockedBy?","crossNodeBlockedBy?","force?","citesRuling?","clearCitesRulings?","addCitesRuling?","resolutionKind?","reason?","priority?","waitingOn?","noGitCheck?","node?","commit?"] },
   { name: "storybloq_ticket_meta_set", description: "Set custom passthrough metadata on a ticket", params: ["id","path","value?","commit?"] },
   { name: "storybloq_ticket_meta_unset", description: "Unset custom passthrough metadata from a ticket", params: ["id","path","commit?"] },
   { name: "storybloq_issue_create", description: "Create issue; optional review provenance and retry dedupe", params: ["title","severity","impact","components?","relatedTickets?","location?","sourceRefs?","dedupeKey?","createdBy?","phase?","citesRuling?","priority?","waitingOn?","forceNew?","node?","commit?"] },
-  { name: "storybloq_issue_update", description: "Update issue", params: ["id","status?","title?","severity?","impact?","resolution?","components?","relatedTickets?","location?","sourceRefs?","order?","phase?","citesRuling?","clearCitesRulings?","resolutionKind?","duplicateOf?","disposition?","dispositionReason?","dispositionRef?","priority?","waitingOn?","node?","commit?"] },
+  { name: "storybloq_issue_update", description: "Update issue", params: ["id","status?","title?","severity?","impact?","resolution?","components?","relatedTickets?","location?","sourceRefs?","order?","phase?","citesRuling?","clearCitesRulings?","addCitesRuling?","resolutionKind?","duplicateOf?","disposition?","dispositionReason?","dispositionRef?","priority?","waitingOn?","node?","commit?"] },
   { name: "storybloq_issue_meta_set", description: "Set custom passthrough metadata on an issue", params: ["id","path","value?","commit?"] },
   { name: "storybloq_issue_append", description: "Add a finding to an open issue", params: ["id","finding","location?","appendKey?","createdBy?","commit?"] },
   { name: "storybloq_issue_meta_unset", description: "Unset custom passthrough metadata from an issue", params: ["id","path","commit?"] },

@@ -16,7 +16,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ticket next** (--format?, --count?) - Suggest next ticket(s) to work on
 - **ticket blocked** (--format?) - List blocked tickets with their blocking dependencies
 - **ticket create** (--title, --type, --phase?, --description?, --stdin?, --parent-ticket?, --blocked-by?, --cites-ruling?, --priority?, --waiting-on?, --format?, --node?, --commit?) - Create a new ticket
-- **ticket update <id>** (--status?, --title?, --type?, --phase?, --order?, --description?, --stdin?, --parent-ticket?, --keep-absent?, --node?, --force?, --clear-cites-rulings?, --resolution-kind?, --reason?, --blocked-by?, --add-blocked-by?, --cross-node-blocked-by?, --cites-ruling?, --priority?, --waiting-on?, --git-check?, --format?, --commit?) - Update a ticket
+- **ticket update <id>** (--status?, --title?, --type?, --phase?, --order?, --description?, --stdin?, --parent-ticket?, --keep-absent?, --node?, --force?, --clear-cites-rulings?, --add-cites-ruling?, --resolution-kind?, --reason?, --blocked-by?, --add-blocked-by?, --cross-node-blocked-by?, --cites-ruling?, --priority?, --waiting-on?, --git-check?, --format?, --commit?) - Update a ticket
 - **ticket meta <operation> <id> [path] [value]** (--format?, --commit?) - Get, set, or unset custom passthrough metadata on a ticket
 - **ticket delete <id>** (--force?, --hard?, --format?, --commit?) - Delete a ticket
 - **checkpoint enable** (--immutable-evidence?, --format?, --commit?) - Turn owner checkpoints on (schemaVersion 4; 5 with --immutable-evidence; a team ledger must merge them first)
@@ -33,7 +33,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **issue search** (--title?, --finding?, --location?, --components?, --format?) - Find possible duplicates of a new finding
 - **issue get <id>** (--format?) - Get issue details by ID
 - **issue create** (--title, --severity, --impact?, --stdin?, --phase?, --dedupe-key?, --created-by?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --priority?, --waiting-on?, --force-new?, --format?, --commit?) | **issue create** (--template, --format?) - Create a new issue
-- **issue update <id>** (--status?, --title?, --severity?, --impact?, --stdin?, --resolution?, --order?, --phase?, --keep-absent?, --clear-cites-rulings?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --resolution-kind?, --duplicate-of?, --disposition?, --reason?, --ref?, --clear-disposition?, --priority?, --waiting-on?, --format?, --commit?) - Update an issue
+- **issue update <id>** (--status?, --title?, --severity?, --impact?, --stdin?, --resolution?, --order?, --phase?, --keep-absent?, --clear-cites-rulings?, --add-cites-ruling?, --components?, --related-tickets?, --location?, --source-ref?, --cites-ruling?, --resolution-kind?, --duplicate-of?, --disposition?, --reason?, --ref?, --clear-disposition?, --priority?, --waiting-on?, --format?, --commit?) - Update an issue
 - **issue append <id>** (--finding?, --stdin?, --location?, --key?, --created-by?, --commit?, --format?) - Add a finding to an issue
 - **issue meta <operation> <id> [path] [value]** (--format?, --commit?) - Get, set, or unset custom passthrough metadata on an issue
 - **issue delete <id>** (--hard?, --format?, --commit?) - Delete an issue
@@ -239,11 +239,11 @@ Base tools below register in full mode (a .story/ project); storybloq_bus_* alwa
 - **storybloq_note_create** (content, title?, tags?, commit?) - Create note
 - **storybloq_note_update** (id, content?, mode?, confirmReplace?, title?, tags?, status?, commit?) - Update note
 - **storybloq_ticket_create** (title, type, phase?, description?, blockedBy?, parentTicket?, citesRuling?, priority?, waitingOn?, node?, commit?) - Create ticket
-- **storybloq_ticket_update** (id, status?, title?, type?, order?, description?, phase?, parentTicket?, blockedBy?, addBlockedBy?, crossNodeBlockedBy?, force?, citesRuling?, clearCitesRulings?, resolutionKind?, reason?, priority?, waitingOn?, noGitCheck?, node?, commit?) - Update ticket
+- **storybloq_ticket_update** (id, status?, title?, type?, order?, description?, phase?, parentTicket?, blockedBy?, addBlockedBy?, crossNodeBlockedBy?, force?, citesRuling?, clearCitesRulings?, addCitesRuling?, resolutionKind?, reason?, priority?, waitingOn?, noGitCheck?, node?, commit?) - Update ticket
 - **storybloq_ticket_meta_set** (id, path, value?, commit?) - Set custom passthrough metadata on a ticket
 - **storybloq_ticket_meta_unset** (id, path, commit?) - Unset custom passthrough metadata from a ticket
 - **storybloq_issue_create** (title, severity, impact, components?, relatedTickets?, location?, sourceRefs?, dedupeKey?, createdBy?, phase?, citesRuling?, priority?, waitingOn?, forceNew?, node?, commit?) - Create issue; optional review provenance and retry dedupe
-- **storybloq_issue_update** (id, status?, title?, severity?, impact?, resolution?, components?, relatedTickets?, location?, sourceRefs?, order?, phase?, citesRuling?, clearCitesRulings?, resolutionKind?, duplicateOf?, disposition?, dispositionReason?, dispositionRef?, priority?, waitingOn?, node?, commit?) - Update issue
+- **storybloq_issue_update** (id, status?, title?, severity?, impact?, resolution?, components?, relatedTickets?, location?, sourceRefs?, order?, phase?, citesRuling?, clearCitesRulings?, addCitesRuling?, resolutionKind?, duplicateOf?, disposition?, dispositionReason?, dispositionRef?, priority?, waitingOn?, node?, commit?) - Update issue
 - **storybloq_issue_meta_set** (id, path, value?, commit?) - Set custom passthrough metadata on an issue
 - **storybloq_issue_append** (id, finding, location?, appendKey?, createdBy?, commit?) - Add a finding to an open issue
 - **storybloq_issue_meta_unset** (id, path, commit?) - Unset custom passthrough metadata from an issue

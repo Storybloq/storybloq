@@ -1114,6 +1114,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       force: z.boolean().optional().describe("Bypass the ownership guard: complete a ticket claimed by another session, or reopen a complete one (ISS-981). Does not take over a claim; reopening leaves existing claim material unchanged."),
       citesRuling: z.array(RulingIdSchema).optional().describe("Replaces existing cited rulings. Mutually exclusive with clearCitesRulings."),
       clearCitesRulings: z.boolean().optional().describe("Clear all cited rulings"),
+      addCitesRuling: z.array(RulingIdSchema).optional().describe("Added to the existing cited rulings. Not with citesRuling or clearCitesRulings."),
       resolutionKind: z.enum(["withdrawn"]).optional().describe(
         "Close the ticket as withdrawn, not delivered. Needs reason and a complete ticket (pass status complete to complete it now). " +
           "Refused while a live ticket waits on it or on an umbrella above it. Without it, status complete on a withdrawn ticket makes it delivered, and reopening drops the withdrawal.",
@@ -1145,6 +1146,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
           crossNodeBlockedBy: args.crossNodeBlockedBy,
           citesRuling: args.citesRuling,
           clearCitesRulings: args.clearCitesRulings,
+          addCitesRuling: args.addCitesRuling,
           ...(args.noGitCheck === true ? { noGitCheck: true } : {}),
           resolutionKind: args.resolutionKind,
           reason: args.reason,
@@ -1279,6 +1281,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       phase: z.string().nullable().optional().describe("Phase ID; null clears the phase"),
       citesRuling: z.array(RulingIdSchema).optional().describe("Replaces existing cited rulings. Mutually exclusive with clearCitesRulings."),
       clearCitesRulings: z.boolean().optional().describe("Clear all cited rulings"),
+      addCitesRuling: z.array(RulingIdSchema).optional().describe("Added to the existing cited rulings. Not with citesRuling or clearCitesRulings."),
       resolutionKind: z.enum(ISSUE_RESOLUTION_KINDS).optional().describe("Why the issue was closed; needs a resolved issue with a resolution"),
       duplicateOf: z.string().optional().describe("Ticket or issue this one duplicates"),
       disposition: z.enum(ISSUE_DISPOSITIONS).nullable().optional().describe("Why this issue is not work; needs dispositionReason and dispositionRef. null clears all three"),
@@ -1310,6 +1313,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
           phase: args.phase,
           citesRuling: args.citesRuling,
           clearCitesRulings: args.clearCitesRulings,
+          addCitesRuling: args.addCitesRuling,
           resolutionKind: args.resolutionKind,
           duplicateOf: args.duplicateOf,
           disposition: args.disposition,

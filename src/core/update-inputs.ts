@@ -23,6 +23,8 @@ export interface TicketUpdateInput {
   parentTicket?: string | null;
   citesRuling?: string[];
   clearCitesRulings?: boolean;
+  /** ISS-1429: ruling ids added to the stored citations (a union), never replacing them. */
+  addCitesRuling?: string[];
   /** T-486 U2-6: "withdrawn" closes the ticket as withdrawn rather than delivered. */
   resolutionKind?: string;
   reason?: string;
@@ -46,6 +48,8 @@ export interface IssueUpdateInput {
   phase?: string | null;
   citesRuling?: string[];
   clearCitesRulings?: boolean;
+  /** ISS-1429: ruling ids added to the stored citations (a union), never replacing them. */
+  addCitesRuling?: string[];
   resolutionKind?: string;
   duplicateOf?: string;
   /** A disposition value, or null to clear it with its evidence. */

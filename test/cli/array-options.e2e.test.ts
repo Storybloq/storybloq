@@ -1413,6 +1413,18 @@ const MATRIX: Coverage[] = [
     },
   },
   {
+    // ISS-1429: the union form splits like the replacing one; both ids land after the stored one.
+    key: "ticket update --add-cites-ruling",
+    check: (dir) => {
+      seedTickets(dir, 1);
+      const id = (byDisplayId(dir, "tickets", "T-001").id) as string;
+      expect(run(dir, "ticket", "update", id, "--cites-ruling", "r-aaaaaaaaaaaaaaaa").code).toBe(0);
+      const res = run(dir, "ticket", "update", id, "--add-cites-ruling", "r-bbbbbbbbbbbbbbbb,r-cccccccccccccccc");
+      expect(res.code, res.out).toBe(0);
+      expect(byDisplayId(dir, "tickets", "T-001").citesRulings).toEqual(["r-aaaaaaaaaaaaaaaa", "r-bbbbbbbbbbbbbbbb", "r-cccccccccccccccc"]);
+    },
+  },
+  {
     key: "issue create --cites-ruling",
     check: (dir) => {
       const ruling = run(dir, "ruling", "create", "--text", RULE_A, "--attribution", "owner-direct",
@@ -1435,6 +1447,18 @@ const MATRIX: Coverage[] = [
       const res = run(dir, "issue", "update", id, "--cites-ruling", rulingId);
       expect(res.code, res.out).toBe(0);
       expect(byDisplayId(dir, "issues", "ISS-001").citesRulings).toEqual([rulingId]);
+    },
+  },
+  {
+    // ISS-1429: the union form splits like the replacing one; both ids land after the stored one.
+    key: "issue update --add-cites-ruling",
+    check: (dir) => {
+      seedIssue(dir);
+      const id = (byDisplayId(dir, "issues", "ISS-001").id) as string;
+      expect(run(dir, "issue", "update", id, "--cites-ruling", "r-aaaaaaaaaaaaaaaa").code).toBe(0);
+      const res = run(dir, "issue", "update", id, "--add-cites-ruling", "r-bbbbbbbbbbbbbbbb,r-cccccccccccccccc");
+      expect(res.code, res.out).toBe(0);
+      expect(byDisplayId(dir, "issues", "ISS-001").citesRulings).toEqual(["r-aaaaaaaaaaaaaaaa", "r-bbbbbbbbbbbbbbbb", "r-cccccccccccccccc"]);
     },
   },
   {

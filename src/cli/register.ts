@@ -1779,7 +1779,8 @@ export function registerTicketCommand(yargs: Argv): Argv {
                 .option("impact", { type: "string", hidden: true, describe: "Alias for --description" })
                 .conflicts("impact", "stdin")
                 .conflicts("description", "stdin")
-                .conflicts("cites-ruling", "clear-cites-rulings"),
+                .conflicts("cites-ruling", "clear-cites-rulings")
+                .conflicts("add-cites-ruling", ["cites-ruling", "clear-cites-rulings"]),
               {
                 "blocked-by": { ...SPLIT_LIST, describe: "IDs of blocking tickets" },
                 "add-blocked-by": { ...SPLIT_LIST, describe: "IDs to add to the blocking tickets, keeping the existing ones (not with --blocked-by)" },
@@ -1791,6 +1792,7 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   ...LEGACY_SPLIT_LIST,
                   describe: "Cross-node blocking refs (e.g. engine:T-001). Bare flag clears.",
                 },
+                "add-cites-ruling": { ...SPLIT_LIST, describe: "Ruling IDs added to the existing ones" },
                 "cites-ruling": {
                   ...SPLIT_LIST,
                   describe: "Ruling IDs this ticket cites (replaces existing)",
@@ -1851,6 +1853,7 @@ export function registerTicketCommand(yargs: Argv): Argv {
                   crossNodeBlockedBy,
                   parentTicket: argv["parent-ticket"] === "" ? null : argv["parent-ticket"] as string | undefined,
                   citesRuling: argv["cites-ruling"] as string[] | undefined,
+                  addCitesRuling: argv["add-cites-ruling"] as string[] | undefined,
                   clearCitesRulings: argv["clear-cites-rulings"] as boolean | undefined,
                   resolutionKind: argv["resolution-kind"] as string | undefined,
                   reason: argv.reason as string | undefined,
@@ -2617,7 +2620,8 @@ export function registerIssueCommand(yargs: Argv): Argv {
                 .conflicts("description", "stdin")
                 .conflicts("impact", "stdin")
                 .conflicts("disposition", "clear-disposition")
-                .conflicts("cites-ruling", "clear-cites-rulings"),
+                .conflicts("cites-ruling", "clear-cites-rulings")
+                .conflicts("add-cites-ruling", ["cites-ruling", "clear-cites-rulings"]),
               {
                 components: { ...SPLIT_LIST, describe: "Affected components" },
                 "related-tickets": { ...SPLIT_LIST, describe: "Related ticket IDs" },
@@ -2630,6 +2634,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   ...LITERAL_KEEP_BLANK,
                   describe: "Replacement source ref (JSON object)",
                 },
+                "add-cites-ruling": { ...SPLIT_LIST, describe: "Ruling IDs added to the existing ones" },
                 "cites-ruling": {
                   ...SPLIT_LIST,
                   describe: "Ruling IDs this issue cites (replaces existing)",
@@ -2680,6 +2685,7 @@ export function registerIssueCommand(yargs: Argv): Argv {
                   order: argv.order as number | undefined,
                   phase: argv.phase === "" ? null : argv.phase as string | undefined,
                   citesRuling: argv["cites-ruling"] as string[] | undefined,
+                  addCitesRuling: argv["add-cites-ruling"] as string[] | undefined,
                   clearCitesRulings: argv["clear-cites-rulings"] as boolean | undefined,
                   resolutionKind: argv["resolution-kind"] as string | undefined,
                   duplicateOf: argv["duplicate-of"] as string | undefined,

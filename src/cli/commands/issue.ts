@@ -39,7 +39,7 @@ import { reserveDisplayId } from "../../core/remote-refs.js";
 import { checkBranchAllocationWarning } from "../../core/branch-allocation-warning.js";
 import { loadItemCitationContext, loadRulingsSafe } from "../../core/ruling-loader.js";
 import { computeTargetedActionability } from "../../core/classification-context.js";
-import { citationMapFor, resolveEntityCitations, resolveCitesRulingsInput } from "../../core/ruling.js";
+import { citationMapFor, resolveEntityCitations, resolveCitesRulingsInput, resolveAddCitesRulingsInput, unionCitations } from "../../core/ruling.js";
 import {
   formatIssueList,
   formatIssue,
@@ -654,7 +654,7 @@ export async function handleIssueUpdate(
   assertUpdateHasFields(
     updates,
     "issue",
-    "status, title, severity, impact, resolution, components, relatedTickets, location, sourceRefs, order, phase, citesRuling, clearCitesRulings, resolutionKind, duplicateOf, disposition, dispositionReason, dispositionRef, priority, waitingOn",
+    "status, title, severity, impact, resolution, components, relatedTickets, location, sourceRefs, order, phase, citesRuling, addCitesRuling, clearCitesRulings, resolutionKind, duplicateOf, disposition, dispositionReason, dispositionRef, priority, waitingOn",
   );
   assertDispositionInput(updates);
   const priority = updates.priority !== undefined ? parsePriority(updates.priority) : undefined;
@@ -686,6 +686,11 @@ export async function handleIssueUpdate(
     const checked = checkEnum("issue", "severity", updates.severity);
     if (checked.note) statusNotes.push(checked.note);
     updates.severity = checked.value as string;
+  }
+  // ISS-1429: exclusivity is on presence, so it is judged before the replacing form's own checks.
+  const addCitesResolution = resolveAddCitesRulingsInput(updates.addCitesRuling, updates.citesRuling, updates.clearCitesRulings);
+  if (!addCitesResolution.ok) {
+    throw new CliValidationError("invalid_input", addCitesResolution.message);
   }
   const citesRulingsResolution = resolveCitesRulingsInput(updates.citesRuling, updates.clearCitesRulings);
   if (!citesRulingsResolution.ok) {
@@ -754,6 +759,8 @@ export async function handleIssueUpdate(
       ...(updates.order !== undefined && { order: updates.order }),
       ...(updates.phase !== undefined && { phase: updates.phase }),
       ...(citesRulingsResolution.citesRulings !== undefined && { citesRulings: citesRulingsResolution.citesRulings }),
+      // ISS-1429: the union goes through the same built record as the replacing form, so it meets the same guards and stamps.
+      ...(addCitesResolution.add !== undefined && { citesRulings: unionCitations(existing.citesRulings, addCitesResolution.add) }),
     }, { priority, waitingOn });
 
     if (updates.duplicateOf !== undefined) {

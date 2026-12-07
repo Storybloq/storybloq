@@ -31,7 +31,7 @@ import { assertWithdrawable } from "../../core/ticket-withdrawal.js";
 import { ticketJsonBody } from "../../core/resolution-kind.js";
 import { ProjectState } from "../../core/project-state.js";
 import { loadItemCitationContext } from "../../core/ruling-loader.js";
-import { citationMapFor, resolveEntityCitations, resolveCitesRulingsInput } from "../../core/ruling.js";
+import { citationMapFor, resolveEntityCitations, resolveCitesRulingsInput, resolveAddCitesRulingsInput, unionCitations } from "../../core/ruling.js";
 import { computeTargetedActionability } from "../../core/classification-context.js";
 import { readFederationCache } from "../../federation/cache.js";
 import { crossNodeStatusRecord, observeProject } from "../../federation/cross-node-observation.js";
@@ -646,7 +646,7 @@ export async function handleTicketUpdate(
   assertUpdateHasFields(
     updates,
     "ticket",
-    "status, title, type, phase, order, description, blockedBy, addBlockedBy, crossNodeBlockedBy, parentTicket, citesRuling, clearCitesRulings, resolutionKind (with reason), priority, waitingOn",
+    "status, title, type, phase, order, description, blockedBy, addBlockedBy, crossNodeBlockedBy, parentTicket, citesRuling, addCitesRuling, clearCitesRulings, resolutionKind (with reason), priority, waitingOn",
   );
   if (updates.blockedBy !== undefined && updates.addBlockedBy !== undefined) {
     throw new CliValidationError("invalid_input", "Use either --blocked-by (replaces the prerequisites) or --add-blocked-by (adds to them), not both");
@@ -675,6 +675,11 @@ export async function handleTicketUpdate(
     const checked = checkEnum("ticket", "type", updates.type);
     if (checked.note) statusNotes.push(checked.note);
     updates.type = checked.value as string;
+  }
+  // ISS-1429: exclusivity is on presence, so it is judged before the replacing form's own checks.
+  const addCitesResolution = resolveAddCitesRulingsInput(updates.addCitesRuling, updates.citesRuling, updates.clearCitesRulings);
+  if (!addCitesResolution.ok) {
+    throw new CliValidationError("invalid_input", addCitesResolution.message);
   }
   const citesRulingsResolution = resolveCitesRulingsInput(updates.citesRuling, updates.clearCitesRulings);
   if (!citesRulingsResolution.ok) {
@@ -768,6 +773,8 @@ export async function handleTicketUpdate(
       ...(updates.crossNodeBlockedBy !== undefined && { crossNodeBlockedBy: updates.crossNodeBlockedBy ?? undefined }),
       ...(updates.parentTicket !== undefined && { parentTicket: resolvedParent }),
       ...(citesRulingsResolution.citesRulings !== undefined && { citesRulings: citesRulingsResolution.citesRulings }),
+      // ISS-1429: the union goes through the same built record as the replacing form, so it meets the same guards and stamps.
+      ...(addCitesResolution.add !== undefined && { citesRulings: unionCitations(existing.citesRulings, addCitesResolution.add) }),
       ...statusChanges,
     }, { priority, waitingOn });
 

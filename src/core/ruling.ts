@@ -802,6 +802,37 @@ export type CitesRulingsInputResolution =
  * refused too so an MCP caller cannot achieve "clear" through a path the CLI
  * has no equivalent for.
  */
+/**
+ * ISS-1429: `addCitesRuling` ADDS ruling ids to an item's citations, where
+ * `citesRuling` replaces them. Exclusive with both other forms on PRESENCE (an
+ * explicit empty list counts as given), never empty, ids checked exactly as
+ * `citesRuling` checks them (forward references allowed, as there). The union
+ * itself is computed by the update handler from the stored item, under the
+ * item's own lock, so a concurrent writer is never overwritten.
+ */
+export function resolveAddCitesRulingsInput(
+  addCitesRuling: readonly string[] | undefined,
+  citesRuling: readonly string[] | undefined,
+  clearCitesRulings: boolean | undefined,
+): { ok: true; add: string[] | undefined } | { ok: false; message: string } {
+  if (addCitesRuling === undefined) return { ok: true, add: undefined };
+  if (citesRuling !== undefined || clearCitesRulings) {
+    return { ok: false, message: "--add-cites-ruling cannot be combined with --cites-ruling or --clear-cites-rulings" };
+  }
+  const resolved = resolveCitesRulingsInput(addCitesRuling, undefined);
+  if (!resolved.ok) {
+    return { ok: false, message: resolved.message.replace("citesRuling cannot be empty; use --clear-cites-rulings to clear", "--add-cites-ruling cannot be empty") };
+  }
+  return { ok: true, add: resolved.citesRulings };
+}
+
+/** ISS-1429: the stored citations plus `add`, in order, without duplicates. */
+export function unionCitations(existing: readonly string[] | undefined, add: readonly string[]): string[] {
+  const out = [...(existing ?? [])];
+  for (const id of add) if (!out.includes(id)) out.push(id);
+  return out;
+}
+
 export function resolveCitesRulingsInput(
   citesRuling: readonly string[] | undefined,
   clearCitesRulings: boolean | undefined,

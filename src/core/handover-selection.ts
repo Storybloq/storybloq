@@ -505,9 +505,13 @@ export function readHandoverHeadingCapped(handoversDir: string, name: string): s
       got += n;
     }
     pointerIo.bodyBytes += got;
-    const text = buf.subarray(0, got).toString("utf-8");
+    const whole = got >= st.size;
+    let text = buf.subarray(0, got).toString("utf-8");
+    // Codex H1: a cut read ends in an incomplete line, possibly mid-character;
+    // drop it so a heading crossing the cap is omitted, never shown cut.
+    if (!whole) text = text.slice(0, text.lastIndexOf("\n") + 1);
     // A whole file may end in its lineage line; only a whole file can be split safely.
-    return extractHandoverHeading(got >= st.size ? splitLineage(text).body : text);
+    return extractHandoverHeading(whole ? splitLineage(text).body : text);
   } catch {
     return null;
   } finally {

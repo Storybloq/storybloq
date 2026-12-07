@@ -131,6 +131,20 @@ describe("ISS-1483 (P1): the pointer's reads are bounded", () => {
     expect(pointer(root, "task-x")[1]).toBe(`Board latest: ${newest} (${newest.slice(0, 10)}) -- big`);
   });
 
+  it("a heading crossing the cap is omitted, ASCII or multibyte, never shown cut", async () => {
+    const root = await board();
+    handover(root, "a-by-x");
+    const names = (await readdir(join(root, ".story", "handovers"))).sort();
+    const only = names[names.length - 1]!;
+    for (const title of ["A".repeat(200), "\u00e9".repeat(200)]) {
+      // The heading line starts 20 bytes before the cap and runs past it.
+      await writeFile(join(root, ".story", "handovers", only), `${"x".repeat(POINTER_HEADING_CAP - 21)}\n# ${title}\nbody\n`);
+      const info = await findLineHandover(root, null);
+      expect(info?.heading, title.slice(0, 1)).toBeNull();
+      expect(pointer(root, "")).toEqual([`Latest handover file: ${only} (${only.slice(0, 10)})`, BOARD]);
+    }
+  });
+
   it("a heading past the cap is omitted, never read for, and the line still prints", async () => {
     const root = await board();
     handover(root, "a-by-x");

@@ -7383,11 +7383,10 @@ export function registerJourneyCommand(yargs: Argv): Argv {
         .command(
           "create",
           "Create a journey",
-          (sub) => addCommitOption(addFormatOption(sub
+          (sub) => addCommitOption(addFormatOption(arrayOptions(sub
             .option("title", { type: "string", demandOption: true })
             .option("scope", { type: "string", demandOption: true, choices: ["release", "after", "not-in"] })
-            .option("child", { type: "string", array: true, describe: "A ticket (canonical or display id), stored as its stable id" })
-            .option("notes", { type: "string" }))),
+            .option("notes", { type: "string" }), { child: { ...SPLIT_LIST, describe: "A ticket (canonical or display id), stored as its stable id" } }))),
           (argv) => write(argv, (root, format, md) => runBoardWrite(argv, format, async () => {
             const { handleJourneyCreate } = await import("./commands/journey.js");
             return handleJourneyCreate(root, { title: argv.title as string, scope: argv.scope as string, child: argv.child as string[] | undefined, notes: argv.notes as string | undefined }, md);
@@ -7396,14 +7395,15 @@ export function registerJourneyCommand(yargs: Argv): Argv {
         .command(
           "update <ref>",
           "Update a journey",
-          (sub) => addCommitOption(addFormatOption(sub
+          (sub) => addCommitOption(addFormatOption(arrayOptions(sub
             .positional("ref", { type: "string", demandOption: true })
             .option("title", { type: "string" })
             .option("scope", { type: "string", choices: ["release", "after", "not-in"] })
-            .option("add-child", { type: "string", array: true, describe: "A ticket, stored as its stable id" })
-            .option("remove-child", { type: "string", array: true, describe: "The exact stored child id" })
             .option("notes", { type: "string" })
-            .option("lifecycle", { type: "string", choices: ["active", "archived", "deleted"] }))),
+            .option("lifecycle", { type: "string", choices: ["active", "archived", "deleted"] }), {
+            "add-child": { ...SPLIT_LIST, describe: "A ticket, stored as its stable id" },
+            "remove-child": { ...SPLIT_LIST, describe: "The exact stored child id" },
+          }))),
           (argv) => write(argv, (root, format, md) => runBoardWrite(argv, format, async () => (await import("./commands/journey.js")).handleJourneyUpdate(root, argv.ref as string, {
             title: argv.title as string | undefined,
             scope: argv.scope as string | undefined,

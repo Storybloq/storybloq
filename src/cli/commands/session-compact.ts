@@ -312,6 +312,20 @@ async function buildCompactionBreadcrumb(root: string, clientTaskId: string | nu
       const date = latest.date ? ` (${sanitizeForContext(latest.date, 20)})` : "";
       const heading = latest.heading ? ` -- ${sanitizeForContext(latest.heading)}` : "";
       lines.push(`Latest handover file: ${file}${date}${heading}`);
+      // ISS-1483: say whose pointer this is. Only the caller's own selected
+      // continuation goes unqualified; beside it the board's newest is named.
+      if (latest.ownContinuation === true) {
+        const b = latest.boardLatest;
+        if (b) {
+          const bDate = b.date ? ` (${sanitizeForContext(b.date, 20)})` : "";
+          const bHeading = b.heading ? ` -- ${sanitizeForContext(b.heading)}` : "";
+          lines.push(`Board latest: ${sanitizeForContext(b.filename)}${bDate}${bHeading}`);
+        }
+      } else {
+        lines.push(latest.isBoardLatest === true
+          ? "This is the board's latest handover, not necessarily yours."
+          : "This is the default-line handover, not necessarily yours.");
+      }
     }
     for (const notice of latest?.notices ?? []) lines.push(sanitizeForContext(notice, 400));
     lines.push("To reload full project state, run: storybloq recap");

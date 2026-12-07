@@ -463,6 +463,56 @@ export interface LineHandoverInfo {
   readonly date: string | null;
   readonly heading: string | null;
   readonly notices: readonly string[];
+  /**
+   * ISS-1483: the shown file is the tip of the caller's active memo, the
+   * continuation this task selected. That is not proof of authorship.
+   */
+  readonly ownContinuation?: boolean;
+  /** ISS-1483: the shown file is the newest name in the listing. */
+  readonly isBoardLatest?: boolean;
+  /** ISS-1483: the newest name, given only beside an own continuation that is not it. */
+  readonly boardLatest?: { readonly filename: string; readonly date: string | null; readonly heading: string | null } | null;
+}
+
+/** ISS-1483 (P1): the compact pointer reads at most this many bytes of a handover for its heading. */
+export const POINTER_HEADING_CAP = 8192;
+
+/** ISS-1483 (P1): the pointer's I/O, counted apart from the tail reads. Tests reset it. */
+export const pointerIo = { listings: 0, bodyBytes: 0 };
+
+/**
+ * ISS-1483 (P1): a handover's heading from at most `POINTER_HEADING_CAP`
+ * bytes of its start, read through one non-blocking descriptor. Anything
+ * that is not a regular file, any read error, or no heading inside the cap
+ * gives null; it never reads the whole of a large file.
+ */
+export function readHandoverHeadingCapped(handoversDir: string, name: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(join(handoversDir, name), constants.O_RDONLY | O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    const want = Math.min(st.size, POINTER_HEADING_CAP);
+    const buf = Buffer.alloc(want);
+    let got = 0;
+    while (got < want) {
+      const n = readSync(fd, buf, got, want - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    pointerIo.bodyBytes += got;
+    const text = buf.subarray(0, got).toString("utf-8");
+    // A whole file may end in its lineage line; only a whole file can be split safely.
+    return extractHandoverHeading(got >= st.size ? splitLineage(text).body : text);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The pointer's notice when none of the names it read is on the default line. */
@@ -480,6 +530,7 @@ export function noneSelectableNotice(walked: number): string {
  */
 export async function findLineHandover(root: string, taskId: string | null): Promise<LineHandoverInfo | null> {
   const handoversDir = join(root, ".story", "handovers");
+  pointerIo.listings++;
   const listing = handoverNamesNewestFirst(await readdir(handoversDir));
   if (listing.length === 0) return null;
   const tails = new TailReader(handoversDir, listing);
@@ -496,12 +547,11 @@ export async function findLineHandover(root: string, taskId: string | null): Pro
     if (name === null) notices.push(noneSelectableNotice(sel.walked));
   }
   if (name === null) return { filename: null, date: null, heading: null, notices };
-  let heading: string | null = null;
-  try {
-    const content = readHandoverBody(handoversDir, name);
-    heading = extractHandoverHeading(tails.isCached(name) && tails.state(name).state === "linked" ? splitLineage(content).body : content);
-  } catch {
-    heading = null;
-  }
-  return { filename: name, date: handoverNameDate(name), heading, notices };
+  const heading = readHandoverHeadingCapped(handoversDir, name);
+  const newest = listing[0]!;
+  const ownContinuation = memo.kind === "active" && name === memo.tip;
+  const boardLatest = ownContinuation && name !== newest
+    ? { filename: newest, date: handoverNameDate(newest), heading: readHandoverHeadingCapped(handoversDir, newest) }
+    : null;
+  return { filename: name, date: handoverNameDate(name), heading, notices, ownContinuation, isBoardLatest: name === newest, boardLatest };
 }

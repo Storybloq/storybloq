@@ -1051,6 +1051,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--title", "--scope", "--add-child", "--remove-child", "--notes", "--lifecycle", "--commit", "--format"],
   },
   {
+    name: "journey coverage",
+    description: "Tickets in no journey",
+    usage: "storybloq journey coverage [--phase <value>] [--limit <value>] [--format <json|md>]",
+    flags: ["--phase", "--limit", "--format"],
+  },
+  {
     name: "journey list",
     description: "List",
     usage: "storybloq journey list [--all] [--scope <value>] [--format <json|md>]",

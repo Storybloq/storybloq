@@ -10,7 +10,8 @@ import { initProject } from "../../src/core/init.js";
 import { loadProject } from "../../src/core/project-loader.js";
 import { handleCheckpointCreate, handleCheckpointEnable } from "../../src/cli/commands/checkpoint.js";
 import { deriveJourneyState, journeyFindings, loadJourneys, lookupJourney, projectJourney } from "../../src/core/journeys.js";
-import { handleJourneyRead, JOURNEY_READ_LIMITS } from "../../src/cli/commands/journey.js";
+import { handleJourneyCoverage, handleJourneyRead, JOURNEY_COVERAGE_LIMITS, JOURNEY_READ_LIMITS } from "../../src/cli/commands/journey.js";
+import { LANDING_TEXT } from "../../src/core/owner-landing.js";
 import { findRefs } from "../../src/core/owner-fields.js";
 import { scanLedgerIntegrity } from "../../src/core/ledger-integrity.js";
 
@@ -301,5 +302,145 @@ describe("T-572 A review: B1 to B6", () => {
     } finally {
       await chmod(story, 0o755);
     }
+  });
+});
+
+describe("T-572 D: coverage", () => {
+  const cov = async (root: string, args: { phase?: string; limit?: number } = {}, limits = JOURNEY_COVERAGE_LIMITS) => {
+    const md = (await handleJourneyCoverage(root, args, "md", limits)).output;
+    const json = JSON.parse((await handleJourneyCoverage(root, args, "json", limits)).output);
+    return { md, json };
+  };
+
+  it("counts tickets in no active release journey; umbrella and direct overlap counts once; after and not-in journeys do not cover", async () => {
+    const root = await board(
+      [ticket("T-1", { type: "feature" }), ticket("T-2", { parentTicket: "T-1" }), ticket("T-3", { parentTicket: "T-1" }), ticket("T-4"), ticket("T-5"), ticket("T-6"), ticket("T-7")],
+      [journey(1, ["T-1", "T-2"]), journey(2, ["T-4"], { scope: "after" }), journey(3, ["T-5"], { scope: "not-in" }), journey(4, ["T-6"], { lifecycle: "archived" }), journey(5, [])],
+    );
+    const { md, json } = await cov(root);
+    expect(json.partial).toBe(false);
+    expect(json.eligible).toBe(6);
+    expect(json.uncoveredTotal).toBe(4);
+    expect(json.uncovered.map((t: { id: string }) => t.id)).toEqual(["T-4", "T-5", "T-6", "T-7"]);
+    expect(json.uncoveredInAfter).toBe(1);
+    expect(json.uncoveredInNotIn).toBe(1);
+    expect(json.byScope).toEqual([{ scope: "release", journeys: 2, tickets: 2 }, { scope: "after", journeys: 1, tickets: 1 }, { scope: "not-in", journeys: 1, tickets: 1 }]);
+    expect(json.emptyJourneys.total).toBe(1);
+    expect(json.notCounted.total).toBe(3);
+    expect(md).toContain("- Tickets in no release journey: 4\n");
+    expect(md).toContain(`- ${J(5)}: Journey 5`);
+    expect(md).toMatch(/### Not counted[\s\S]*\[after\][\s\S]*\[not-in\][\s\S]*\[release, archived\]/);
+  });
+
+  it("every ticket covered and nothing partial says so; the 33-gap shape gives exactly 33", async () => {
+    const all = await board([ticket("T-1"), ticket("T-2")], [journey(1, ["T-1", "T-2"])]);
+    expect((await cov(all)).md).toContain("Every counted ticket is in a release journey.");
+    const ts = Array.from({ length: 40 }, (_, i) => ticket(`T-${i + 1}`));
+    const gap = await board(ts, [journey(1, ts.slice(0, 7).map((t) => t.id as string))]);
+    expect((await cov(gap)).json.uncoveredTotal).toBe(33);
+  });
+
+  it("partial: an unreadable journey, a conflicted journey, an unreadable ticket, an incomplete counted journey each mark it, and zero never reads as full coverage", async () => {
+    const cases: [string, Raw[], Raw[], [string, string][], RegExp][] = [
+      ["unreadable journey", [ticket("T-1")], [journey(1, ["T-1"])], [["journeys/j-0000000000000009.json", "{"]], /1 journey file\(s\) unreadable/],
+      ["conflicted journey", [ticket("T-1")], [journey(1, ["T-1"]), journey(2, [], { _conflicts: [{ fieldPath: "/notes", field: "notes", kind: "field", base: "a", ours: "b", theirs: "c" }] })], [], /1 journey\(s\) with unresolved merge conflicts/],
+      ["unreadable ticket", [ticket("T-1")], [journey(1, ["T-1"])], [["tickets/T-9.json", "{"]], /1 ticket file\(s\) unreadable/],
+      ["incomplete journey", [ticket("T-1")], [journey(1, ["T-1", "T-404"])], [], /1 counted journey\(s\) incomplete/],
+    ];
+    for (const [name, ts, js, raw, reason] of cases) {
+      const root = await board(ts, js, raw);
+      const { md, json } = await cov(root);
+      expect(json.partial, name).toBe(true);
+      expect(md, name).toMatch(/^## Journey coverage \| partial/);
+      expect(md, name).toMatch(reason);
+      expect(md, name).toContain("found in what was read (partial, not a full count)");
+      expect(md, name).not.toContain("Every counted ticket is in a release journey.");
+    }
+  });
+
+  it("partial: a counted journey whose umbrella could hold an unreadable ticket is named as uncertain", async () => {
+    const root = await board([ticket("T-1"), delivered("T-2", { parentTicket: "T-1" }), ticket("T-3")], [journey(1, ["T-1"])], [["tickets/T-9.json", "{broken"]]);
+    const { md, json } = await cov(root);
+    expect(json.partial).toBe(true);
+    expect(md).toContain("1 counted journey(s) uncertain (an unreadable ticket could belong)");
+    expect(json.partialReasons).toContain("1 counted journey(s) uncertain (an unreadable ticket could belong)");
+  });
+
+  it("partial: a stopped scan is carried through", async () => {
+    const root = await board([ticket("T-1")], [journey(1, ["T-1"])]);
+    for (let i = 0; i < 5005; i++) await writeFile(join(root, ".story", "journeys", `pad-${i}.txt`), "");
+    const { md, json } = await cov(root);
+    expect(json.partial).toBe(true);
+    expect(md).toContain("the journey scan stopped early (entries limit)");
+  }, 60_000);
+
+  it("bounded: exact totals first, --limit omission notice, whole-item byte cap, --phase filter and refusals", async () => {
+    const ts = Array.from({ length: 600 }, (_, i) => ticket(`T-${i + 1}`, { title: `Ticket ${i + 1} ${"x".repeat(150)}`, phase: i < 100 ? "p1" : null }));
+    const js = Array.from({ length: 40 }, (_, i) => journey(i + 1, [`T-${i + 1}`]));
+    const root = await board(ts, js, [["roadmap.json", JSON.stringify({ title: "t", date: "2026-01-01", phases: [{ id: "p1", label: "P1", name: "One", description: "" }], blockers: [] })]]);
+    const { md, json } = await cov(root);
+    expect(json.uncoveredTotal).toBe(560);
+    expect(json.uncovered).toHaveLength(50);
+    expect(md).toContain("- Tickets in no release journey: 560");
+    expect(md).toContain("- ... and 510 more not shown (--limit)");
+    const big = (await handleJourneyCoverage(root, { limit: 500 }, "md", { ...JOURNEY_COVERAGE_LIMITS, bytes: 8 * 1024 })).output;
+    expect(Buffer.byteLength(big, "utf-8")).toBeLessThanOrEqual(8 * 1024);
+    expect(big).toMatch(/- \.\.\. and \d+ more not shown \(output limit\)/);
+    expect(big).not.toMatch(/x{150}[^\n]*\n- T-[^\n]*\.\.\.$/);
+    const bigJson = JSON.parse((await handleJourneyCoverage(root, { limit: 500 }, "json", { ...JOURNEY_COVERAGE_LIMITS, bytes: 8 * 1024 })).output);
+    expect(bigJson.truncated).toBe(true);
+    expect(bigJson.uncoveredTotal).toBe(560);
+    expect((await cov(root, { phase: "p1" })).json.uncoveredTotal).toBe(60);
+    expect((await handleJourneyCoverage(root, { phase: "nope" }, "md")).exitCode).not.toBe(0);
+    for (const limit of [0, 501, 1.5]) expect((await handleJourneyCoverage(root, { limit }, "md")).exitCode).not.toBe(0);
+  }, 60_000);
+});
+
+describe("T-572 D: landing on journey get and list", () => {
+  const view = (states: Record<string, string>) => ({
+    snapshot: { status: "ok", defaultRef: "refs/heads/main" },
+    items: new Map(), commits: new Map(),
+    stateOf: (id: string) => (states[id] === "unknown" ? { state: "unknown", reason: "git failed" } : { state: states[id] ?? "none" }),
+  });
+
+  it("shows the owner view's landing line per journey with the qualification, from ONE read per render", async () => {
+    const root = await board([ticket("T-1"), ticket("T-2"), ticket("T-3")], [journey(1, ["T-1", "T-2"]), journey(2, ["T-3"]), journey(3, [])]);
+    let reads = 0;
+    const deps = { read: async () => { reads++; return view({ "T-1": "landed", "T-2": "released", "T-3": "built" }) as never; } };
+    const md = (await handleJourneyRead(root, {}, "md", JOURNEY_READ_LIMITS, deps)).output;
+    expect(reads).toBe(1);
+    expect(md).toContain(LANDING_TEXT.qualification);
+    expect(md).toContain("Landing: 2 of 2 parts landed or released (1 landed on the local main branch, 1 released by tag); 0 built on a branch, 0 with no matching commit");
+    expect(md).toContain("Landing: 0 of 1 parts landed or released");
+    expect(md).toContain("Landing: no parts");
+    expect(md).not.toMatch(/proven/i);
+    const json = JSON.parse((await handleJourneyRead(root, { ref: J(1) }, "json", JOURNEY_READ_LIMITS, deps)).output);
+    expect(reads).toBe(2);
+    expect(json.landing).toEqual({ basis: "the local main branch", unknown: null, qualification: LANDING_TEXT.qualification });
+    expect(json.journeys[0].landing).toEqual({ state: "ok", total: 2, landed: 1, released: 1, built: 0, none: 0 });
+  });
+
+  it("an umbrella child lands as its leaves, as the owner view's path does, never as the umbrella itself", async () => {
+    const root = await board([ticket("T-1"), ticket("T-2", { parentTicket: "T-1" }), ticket("T-3", { parentTicket: "T-1" })], [journey(1, ["T-1"])]);
+    const md = (await handleJourneyRead(root, {}, "md", JOURNEY_READ_LIMITS, { read: async () => view({ "T-1": "landed", "T-2": "landed", "T-3": "none" }) as never })).output;
+    expect(md).toContain("Landing: 1 of 2 parts landed or released");
+  });
+
+  it("unknown handling matches the owner view: a failed read and one unknown child give unknown with the reason, never zero", async () => {
+    const root = await board([ticket("T-1"), ticket("T-2")], [journey(1, ["T-1", "T-2"])]);
+    const failed = (await handleJourneyRead(root, {}, "md", JOURNEY_READ_LIMITS, { read: async () => { throw new Error("boom"); } })).output;
+    expect(failed).toContain("Landing: unknown (git facts failed)");
+    const oneUnknown = (await handleJourneyRead(root, {}, "md", JOURNEY_READ_LIMITS, { read: async () => view({ "T-1": "landed", "T-2": "unknown" }) as never })).output;
+    expect(oneUnknown).toContain("Landing: unknown (git failed)");
+    const json = JSON.parse((await handleJourneyRead(root, {}, "json", JOURNEY_READ_LIMITS, { read: async () => { throw new Error("boom"); } })).output);
+    expect(json.landing).toMatchObject({ basis: null, unknown: "git facts failed" });
+    expect(json.journeys[0].landing).toEqual({ state: "unknown", reason: "git facts failed" });
+  });
+
+  it("no journeys shown: no git read at all", async () => {
+    const root = await board([ticket("T-1")], []);
+    let reads = 0;
+    await handleJourneyRead(root, {}, "md", JOURNEY_READ_LIMITS, { read: async () => { reads++; return view({}) as never; } });
+    expect(reads).toBe(0);
   });
 });

@@ -14,7 +14,7 @@ export const JOURNEY_READ_LIMITS = { journeys: 100, items: 50, warnings: 20, mat
 /** The first `n` of `xs`, with the exact total and how many were left out. */
 const capped = <T>(xs: readonly T[], n: number) => ({ shown: xs.slice(0, n), total: xs.length, omitted: Math.max(0, xs.length - n) });
 
-export async function handleJourneyRead(root: string, args: { ref?: string; all?: boolean; scope?: string }, format: "md" | "json", limits = JOURNEY_READ_LIMITS): Promise<CommandResult> {
+export async function handleJourneyRead(root: string, args: { ref?: string; all?: boolean; scope?: string }, format: "md" | "json", limits = JOURNEY_READ_LIMITS, landingDeps?: import("../../core/owner-landing.js").LandingDeps): Promise<CommandResult> {
   const { loadProjectNoRecover } = await import("../../core/project-loader.js");
   const { loadJourneys, lookupJourney, projectJourney, deriveJourneyState, isActiveJourney } = await import("../../core/journeys.js");
   const { mdFieldMax } = await import("./watch.js");
@@ -40,9 +40,13 @@ export async function handleJourneyRead(root: string, args: { ref?: string; all?
   }
   // Choose what is shown first, then project only that.
   const picked = capped(candidates, limits.journeys);
+  // T-572 D: landing from the owner view's reader, ONE budgeted read per render (none when nothing is shown).
+  const { readLanding, pathLanding, pathLandingLine, LANDING_TEXT } = await import("../../core/owner-landing.js");
+  const landing = picked.shown.length > 0 ? await readLanding(root, state, landingDeps) : null;
   const rows = picked.shown.map((j) => {
     const p = projectJourney(state, j);
-    return { journey: j, projection: p, state: deriveJourneyState(j, p) };
+    const pl = pathLanding(landing!, p.leaves.map((t) => t.id));
+    return { journey: j, projection: p, state: deriveJourneyState(j, p), landing: pl, landingLine: one(pathLandingLine(pl, landing!), 400) };
   });
   const warns = capped(load.warnings, limits.warnings);
   const partial = load.warnings.length > 0 || load.incomplete !== null;
@@ -52,12 +56,16 @@ export async function handleJourneyRead(root: string, args: { ref?: string; all?
     const body = (n: number) => ({
       partial,
       scanIncomplete: load.incomplete,
+      landing: landing === null ? null : landing.state === "ok"
+        ? { basis: one(landing.basis), unknown: null, qualification: LANDING_TEXT.qualification }
+        : { basis: null, unknown: landing.reason, qualification: LANDING_TEXT.qualification },
       journeyWarnings: { shown: warns.shown.map((w) => ({ ...w, file: one(w.file), message: one(w.message, 400) })), total: warns.total, omitted: warns.omitted },
       journeys: rows.slice(0, n).map((r) => {
         const arr = <T>(xs: readonly T[]) => capped(xs, limits.items);
         return {
           id: r.journey.id, title: r.journey.title, scope: r.journey.scope, lifecycle: r.journey.lifecycle ?? "active",
           state: r.state.state, detail: r.state.detail, counts: r.state.counts, complete: r.projection.complete,
+          landing: r.landing,
           leaves: arr(r.projection.leaves.map((t) => t.id)),
           excluded: arr(r.projection.excluded),
           unresolved: arr(r.projection.unresolved),
@@ -83,9 +91,10 @@ export async function handleJourneyRead(root: string, args: { ref?: string; all?
   }
   if (head.length > 0) head.push("");
   if (rows.length === 0 && !detail) head.push("No journeys.");
+  if (rows.length > 0) head.push(LANDING_TEXT.qualification, "");
   const blocks = rows.map((r) => {
     const j = r.journey;
-    const lines = [`- ${j.id} [${j.scope}${j.lifecycle && j.lifecycle !== "active" ? `, ${j.lifecycle}` : ""}] ${one(j.title)}`, `  - ${r.state.state}: ${r.state.detail}`];
+    const lines = [`- ${j.id} [${j.scope}${j.lifecycle && j.lifecycle !== "active" ? `, ${j.lifecycle}` : ""}] ${one(j.title)}`, `  - ${r.state.state}: ${r.state.detail}`, `  - ${r.landingLine}`];
     if (detail) {
       const list = <T>(label: string, xs: readonly T[], show: (x: T) => string) => {
         const c = capped(xs, limits.items);
@@ -157,4 +166,110 @@ export async function handleJourneyUpdate(
     removeChildren: args.removeChild ?? [],
   }, deps);
   return { output: await formatWritten("Updated", j, format), hygiene: scanProseHygiene(proseFields(args, ["title", "notes"])) };
+}
+
+/** T-572 D: coverage limits: tickets listed by default and at most; output bytes. */
+export const JOURNEY_COVERAGE_LIMITS = { defaultLimit: 50, maxLimit: 500, journeys: 50, bytes: 64 * 1024 };
+
+/**
+ * `journey coverage [--phase <id>] [--limit N]`: counted tickets in no active
+ * release journey. Exact totals come first, from the full computation; lists
+ * are cut at whole items with a count of what was left out. A partial result
+ * says so on its header and beside every total, and never reads as complete.
+ */
+export async function handleJourneyCoverage(root: string, args: { phase?: string; limit?: number }, format: "md" | "json", limits = JOURNEY_COVERAGE_LIMITS): Promise<CommandResult> {
+  const { loadProjectNoRecover } = await import("../../core/project-loader.js");
+  const { loadJourneys } = await import("../../core/journeys.js");
+  const { computeCoverage, isPartial } = await import("../../core/journey-coverage.js");
+  const { mdFieldMax } = await import("./watch.js");
+  const one = (v: string, max = 200) => mdFieldMax(v, max);
+  const limit = args.limit ?? limits.defaultLimit;
+  if (!Number.isInteger(limit) || limit < 1 || limit > limits.maxLimit) {
+    return { output: `Refused: --limit must be a whole number from 1 to ${limits.maxLimit}.`, exitCode: ExitCode.USER_ERROR };
+  }
+  const { state, warnings } = await loadProjectNoRecover(root);
+  if (args.phase !== undefined && !state.roadmap.phases.some((p) => p.id === args.phase)) {
+    return { output: `Refused: no phase "${one(args.phase)}" in the roadmap.`, exitCode: ExitCode.USER_ERROR };
+  }
+  const c = computeCoverage(state, loadJourneys(root), warnings, args.phase);
+  const partial = isPartial(c);
+  const p = c.partial;
+  const reasons = [
+    ...(p.scanIncomplete !== null ? [`the journey scan stopped early (${p.scanIncomplete} limit)`] : []),
+    ...(p.unreadableJourneys > 0 ? [`${p.unreadableJourneys} journey file(s) unreadable`] : []),
+    ...(p.conflictedJourneys > 0 ? [`${p.conflictedJourneys} journey(s) with unresolved merge conflicts`] : []),
+    ...(p.unreadableTickets > 0 ? [`${p.unreadableTickets} ticket file(s) unreadable`] : []),
+    ...(p.incompleteJourneys > 0 ? [`${p.incompleteJourneys} counted journey(s) incomplete`] : []),
+    ...(p.uncertainJourneys > 0 ? [`${p.uncertainJourneys} counted journey(s) uncertain (an unreadable ticket could belong)`] : []),
+  ];
+  const tickets = c.uncovered.slice(0, limit);
+  const empties = c.emptyJourneys.slice(0, limits.journeys);
+  const others = c.notCounted.slice(0, limits.journeys);
+
+  if (format === "json") {
+    const body = (n: number) => ({
+      partial,
+      partialReasons: reasons,
+      phase: args.phase ?? null,
+      eligible: c.eligible,
+      uncoveredTotal: c.uncovered.length,
+      uncoveredInAfter: c.uncoveredInAfter,
+      uncoveredInNotIn: c.uncoveredInNotIn,
+      byScope: c.byScope,
+      uncovered: tickets.slice(0, n).map((t) => ({ id: t.id, title: one(t.title) })),
+      uncoveredOmitted: c.uncovered.length - Math.min(n, tickets.length),
+      emptyJourneys: { shown: empties.map((j) => ({ id: j.id, title: one(j.title) })), total: c.emptyJourneys.length },
+      notCounted: { shown: others.map((j) => ({ id: j.id, title: one(j.title), scope: j.scope, lifecycle: j.lifecycle ?? "active" })), total: c.notCounted.length },
+      truncated: n < tickets.length,
+    });
+    let n = tickets.length;
+    let text = JSON.stringify(body(n), null, 2);
+    while (n > 0 && Buffer.byteLength(text, "utf-8") > limits.bytes) text = JSON.stringify(body(--n), null, 2);
+    return { output: text, exitCode: ExitCode.OK };
+  }
+
+  const qual = partial ? " found in what was read (partial, not a full count)" : "";
+  const head = [
+    `## Journey coverage${args.phase !== undefined ? ` (phase ${one(args.phase)})` : ""}${partial ? " | partial" : ""}`,
+    "",
+    ...(partial ? [`Partial: ${reasons.join("; ")}.`, ""] : []),
+    `- Tickets counted: ${c.eligible}`,
+    `- Tickets in no release journey: ${c.uncovered.length}${qual}`,
+    ...(c.uncovered.length > 0 ? [`  - of those, in an "after" journey: ${c.uncoveredInAfter}; in a "not-in" journey: ${c.uncoveredInNotIn}`] : []),
+    ...(c.uncovered.length === 0 && !partial && c.eligible > 0 ? ["- Every counted ticket is in a release journey."] : []),
+    `- By scope (active journeys, tickets reached): ${c.byScope.map((b) => `${b.scope} ${b.journeys}, ${b.tickets}`).join("; ")}`,
+    `- Release journeys with no current tickets: ${c.emptyJourneys.length}`,
+    `- Not counted (after, not-in, archived or deleted): ${c.notCounted.length}`,
+  ];
+  const items: string[] = [];
+  if (tickets.length > 0) {
+    items.push("", `### Tickets in no release journey${partial ? " (partial)" : ""}`);
+    for (const t of tickets) items.push(`- ${t.id}: ${one(t.title)}`);
+  }
+  const listOmitted = c.uncovered.length - tickets.length;
+  const tail: string[] = [];
+  if (listOmitted > 0) tail.push(`- ... and ${listOmitted} more not shown (--limit)`);
+  if (empties.length > 0) {
+    tail.push("", "### Release journeys with no current tickets");
+    for (const j of empties) tail.push(`- ${j.id}: ${one(j.title)}`);
+    if (c.emptyJourneys.length > empties.length) tail.push(`- ... and ${c.emptyJourneys.length - empties.length} more not shown`);
+  }
+  if (others.length > 0) {
+    tail.push("", "### Not counted");
+    for (const j of others) tail.push(`- ${j.id} [${j.scope}${j.lifecycle && j.lifecycle !== "active" ? `, ${j.lifecycle}` : ""}]: ${one(j.title)}`);
+    if (c.notCounted.length > others.length) tail.push(`- ... and ${c.notCounted.length - others.length} more not shown`);
+  }
+  // Whole items only; the totals above stay exact whatever is cut.
+  const out = [...head];
+  let used = Buffer.byteLength([...head, ...tail].join("\n"), "utf-8") + 256;
+  let cut = 0;
+  for (let i = 0; i < items.length; i++) {
+    const cost = Buffer.byteLength(items[i]! + "\n", "utf-8");
+    if (used + cost > limits.bytes) { cut = items.length - i; break; }
+    out.push(items[i]!);
+    used += cost;
+  }
+  if (cut > 0) out.push(`- ... and ${cut} more not shown (output limit)`);
+  out.push(...tail);
+  return { output: out.join("\n").trimEnd(), exitCode: ExitCode.OK };
 }

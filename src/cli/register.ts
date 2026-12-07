@@ -7414,6 +7414,20 @@ export function registerJourneyCommand(yargs: Argv): Argv {
           }, md))),
         )
         .command(
+          "coverage",
+          "Tickets in no journey",
+          (sub) => addFormatOption(sub.option("phase", { type: "string" }).option("limit", { type: "number" })),
+          async (argv) => {
+            const { handleJourneyCoverage } = await import("./commands/journey.js");
+            const { discoverProjectRoot } = await import("../core/project-root-discovery.js");
+            const root = discoverProjectRoot(process.cwd());
+            if (!root) { process.stdout.write("No .story/ project found.\n"); process.exitCode = 1; return; }
+            const result = await handleJourneyCoverage(root, { phase: argv.phase as string | undefined, limit: argv.limit as number | undefined }, argv.format === "json" ? "json" : "md");
+            process.stdout.write(result.output + "\n");
+            if (result.exitCode) process.exitCode = result.exitCode;
+          },
+        )
+        .command(
           "list",
           "List journeys",
           (sub) => addFormatOption(sub.option("all", { type: "boolean", default: false }).option("scope", { type: "string", choices: ["release", "after", "not-in"] })),

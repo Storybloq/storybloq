@@ -181,6 +181,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **journey get <ref>** (--format?) - Show one
 - **journey create** (--title, --scope, --child?, --notes?, --commit?, --format?) - Create
 - **journey update <ref>** (--title?, --scope?, --add-child?, --remove-child?, --notes?, --lifecycle?, --commit?, --format?) - Update
+- **journey coverage** (--phase?, --limit?, --format?) - Tickets in no journey
 - **journey list** (--all?, --scope?, --format?) - List
 - **state render** (--role, --format?) - Owner view
 - **gate-ack list** (--arrangement?, --ticket?, --format?) - List gate-acks

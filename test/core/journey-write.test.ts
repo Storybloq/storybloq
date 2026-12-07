@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { cleanupTempDirs, isolateGit, makeProjectRepo } from "../mcp/board-git-fixtures.js";
 import { E2ECliFixture } from "../helpers/e2e-cli.js";
 import { git as fixtureGit } from "../helpers/git-fixture.js";
@@ -470,19 +471,24 @@ describe("T-572 B review: one gate for every journey writer", () => {
     const writers = files.filter((f) => /["'`/]journeys["'`/]/.test(readFileSync(f, "utf-8")) && WRITE_PRIMITIVE.test(readFileSync(f, "utf-8")));
     expect(writers.map((f) => f.slice(src.length + 1)).sort()).toEqual(Object.keys(ALLOWED).sort());
     // Inside the journey writer, EVERY write primitive the outer scan recognises appears only in writeJourneyChecked.
+    // The gate's real extent comes from the TypeScript parser (its closing brace), never from "the next export".
     const outOfGate = (source: string): string[] => {
-      const start = source.indexOf("export async function writeJourneyChecked");
-      const end = source.indexOf("\nexport ", start + 1);
-      if (start < 0 || end < 0) return ["writeJourneyChecked not found"];
-      const outside = source.slice(0, start) + source.slice(end);
+      const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true);
+      const gates = sf.statements.filter((n): n is ts.FunctionDeclaration => ts.isFunctionDeclaration(n) && n.name?.text === "writeJourneyChecked" && n.body !== undefined);
+      if (gates.length !== 1) return [`writeJourneyChecked found ${gates.length} times`];
+      const g = gates[0]!;
+      const outside = source.slice(0, g.getStart(sf)) + source.slice(g.end);
       return [...outside.matchAll(WRITE_PRIMITIVE_G)].map((m) => m[0]);
     };
     expect(outOfGate(readFileSync(join(src, "core", "journey-write.ts"), "utf-8"))).toEqual([]);
-    // Negative fixture: a helper writing outside the gate is caught, for each primitive.
-    const gate = "export async function writeJourneyChecked() {\n  await atomicWrite(t, c);\n}\nexport const after = 1;\n";
+    // Negative fixtures: a helper writing outside the gate is caught, for each primitive, BEFORE the gate
+    // and BETWEEN the gate's closing brace and the next export.
+    const gate = "export async function writeJourneyChecked() {\n  if (x) { await atomicWrite(t, c); }\n}\n";
     for (const call of ["writeFileSync(p, c)", "atomicCreate(p, c)", "appendFile(p, c)", "renameSync(a, b)", "writeFile(p, c)"]) {
-      expect(outOfGate(`function sneak() { ${call}; }\n${gate}`), call).not.toEqual([]);
+      expect(outOfGate(`function sneak() { ${call}; }\n${gate}export const after = 1;\n`), call).not.toEqual([]);
+      expect(outOfGate(`${gate}function sneak() { ${call}; }\nexport const after = 1;\n`), `${call} after the gate`).not.toEqual([]);
     }
-    expect(outOfGate(gate)).toEqual([]);
+    expect(outOfGate(`${gate}export const after = 1;\n`)).toEqual([]);
+    expect(outOfGate("export const nothing = 1;\n")).toEqual(["writeJourneyChecked found 0 times"]);
   });
 });

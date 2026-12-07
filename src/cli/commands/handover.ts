@@ -1,4 +1,5 @@
 import { ledgerOptions, ledgerState, ledgerStates, withLedgerState } from "../../core/ledger-state.js";
+import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import { extractHandoverDate, listHandovers, readHandover } from "../../core/handover-parser.js";
 import { buildHandoverBrief, isFilenameAdmitted, CROSS_HANDOVER_BUDGET } from "../../core/handover-brief.js";
 import { buildBriefOtherLines, buildRawOtherLines } from "../../core/handover-other-lines.js";
@@ -1412,5 +1413,5 @@ export async function handleHandoverCreate(
   // a suppression that did not happen. ISS-1185: stampedRoot is reported
   // only when it diverges from the MCP root (formatHandoverCreateResult
   // gates on that itself).
-  return { output: formatHandoverCreateResult(filename!, format, stamped, stampedRoot, absRoot, stampReply, stampFailure, serverStale, stampBinding, lineageResult) };
+  return { hygiene: scanProseHygiene({ content }), output: formatHandoverCreateResult(filename!, format, stamped, stampedRoot, absRoot, stampReply, stampFailure, serverStale, stampBinding, lineageResult) };
 }

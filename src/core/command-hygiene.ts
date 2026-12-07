@@ -30,3 +30,122 @@ export const DEFAULT_HYGIENE_PATTERNS: readonly HygienePattern[] = [
   { name: "private IPv4", test: hasPrivateIpv4 },
   { name: "socket path", test: (line) => SOCKET_PATH.test(line) },
 ];
+
+// ---------------------------------------------------------------------------
+// ISS-1481: the write-time warning on prose writes. It reuses the boolean
+// patterns above (one copy of every regex), never refuses or alters a write,
+// and reports no matched text: only which field, which line, and what kind.
+// ---------------------------------------------------------------------------
+
+export type ProseHygieneKind = "home-path" | "private-ip" | "socket-path";
+
+export interface ProseHygieneEntry {
+  readonly field: string;
+  readonly line: number;
+  readonly kind: ProseHygieneKind;
+}
+
+export interface ProseHygieneReport {
+  readonly entries: readonly ProseHygieneEntry[];
+  /** False when a budget stopped the scan: later text may hold more. */
+  readonly complete: boolean;
+}
+
+/** Characters one write's fields are scanned for, in total. */
+export const PROSE_HYGIENE_SCAN_CHARS = 262_144;
+/** Entries one write's report keeps. */
+export const PROSE_HYGIENE_MAX_ENTRIES = 10;
+
+const KIND_BY_PATTERN: Readonly<Record<string, ProseHygieneKind>> = {
+  "home path": "home-path",
+  "private IPv4": "private-ip",
+  "socket path": "socket-path",
+};
+
+/** Test seam: runs at the start of every scan (an injected throw must not reach the write). */
+export const proseHygieneSeams: { beforeScan: (() => void) | null } = { beforeScan: null };
+
+/**
+ * Scans the given fields, in order, line by line, within the character and
+ * entry budgets, and returns null when nothing was found and the scan was
+ * complete. Never throws: any failure gives null.
+ */
+export function scanProseHygiene(fields: Readonly<Record<string, string | null | undefined>>): ProseHygieneReport | null {
+  try {
+    proseHygieneSeams.beforeScan?.();
+    const entries: ProseHygieneEntry[] = [];
+    let budget = PROSE_HYGIENE_SCAN_CHARS;
+    let complete = true;
+    outer: for (const [field, value] of Object.entries(fields)) {
+      if (typeof value !== "string" || value === "") continue;
+      let start = 0;
+      let line = 1;
+      while (start <= value.length) {
+        if (budget <= 0) { complete = false; break outer; }
+        const nl = value.indexOf("\n", start);
+        const end = nl === -1 ? value.length : nl;
+        const take = Math.min(end - start, budget);
+        if (take < end - start) complete = false;
+        const text = value.slice(start, start + take);
+        budget -= take + 1;
+        for (const p of DEFAULT_HYGIENE_PATTERNS) {
+          if (!p.test(text)) continue;
+          if (entries.length >= PROSE_HYGIENE_MAX_ENTRIES) { complete = false; break outer; }
+          entries.push({ field, line, kind: KIND_BY_PATTERN[p.name]! });
+        }
+        if (!complete) break outer;
+        if (nl === -1) break;
+        start = nl + 1;
+        line++;
+      }
+    }
+    return entries.length === 0 && complete ? null : { entries, complete };
+  } catch {
+    return null;
+  }
+}
+
+const KIND_TEXT: Readonly<Record<ProseHygieneKind, string>> = {
+  "home-path": "a home path",
+  "private-ip": "a private IPv4 address",
+  "socket-path": "a socket path",
+};
+
+/** Test seam: runs before the reply is decorated (an injected throw must leave the reply intact). */
+export const proseHygieneFormatSeams: { beforeFormat: (() => void) | null } = { beforeFormat: null };
+
+/**
+ * Adds the report to a successful write reply: a top-level `hygiene` key in
+ * the JSON envelope, beside `version` and `data` and never inside `data`, or
+ * one Markdown line. Any failure returns the reply unchanged.
+ */
+export function decorateProseHygiene(output: string, format: string, report: ProseHygieneReport | null | undefined): string {
+  if (!report) return output;
+  try {
+    proseHygieneFormatSeams.beforeFormat?.();
+    if (format === "json") {
+      const parsed: unknown = JSON.parse(output);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return output;
+      const env = parsed as Record<string, unknown>;
+      if (!("version" in env) || !("data" in env)) return output;
+      return JSON.stringify({ ...env, hygiene: { entries: report.entries, complete: report.complete } }, null, 2);
+    }
+    const parts = report.entries.map((e) => `${e.field} line ${e.line} holds ${KIND_TEXT[e.kind]}`);
+    const tail = report.complete ? "" : " The scan stopped early, so later text may hold more.";
+    const body = parts.length > 0 ? `${parts.join("; ")}. ` : "";
+    return `${output}\n\nHygiene: ${body}The write succeeded; a relative path or ~ keeps these out of a shared ledger.${tail}`;
+  } catch {
+    return output;
+  }
+}
+
+/** ISS-1481: the named string fields of a write input, in the order given; anything else is skipped. */
+export function proseFields(input: object | null | undefined, keys: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!input) return out;
+  for (const k of keys) {
+    const v = (input as Record<string, unknown>)[k];
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}

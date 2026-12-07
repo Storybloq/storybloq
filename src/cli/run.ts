@@ -1,3 +1,4 @@
+import { decorateProseHygiene, type ProseHygieneReport } from "../core/command-hygiene.js";
 import type { LandOptions } from "../core/land.js";
 import type { LandCliOutput } from "./commands/land.js";
 import { join } from "node:path";
@@ -263,7 +264,7 @@ export interface BoardWriteArgv {
   readonly _?: ReadonlyArray<string | number>;
 }
 
-type BoardWriteResult = { readonly output: string; readonly exitCode?: number; readonly errorCode?: string; readonly isError?: boolean };
+type BoardWriteResult = { readonly output: string; readonly exitCode?: number; readonly errorCode?: string; readonly isError?: boolean; readonly hygiene?: ProseHygieneReport | null };
 
 /**
  * ISS-1107: the git report on a board write's output. Markdown gets the same
@@ -309,9 +310,12 @@ export async function runBoardWrite<R extends BoardWriteResult>(
   const tool = (argv._ ?? []).map(String).join(" ");
   const { value: result, context } = await runWithBoardWriteContext(tool, argv.commit === true, async () => fn());
   if (result.errorCode || result.isError || (result.exitCode !== undefined && result.exitCode !== 0)) return result;
+  // ISS-1481: the hygiene report is its own best-effort step, before and
+  // independent of the git report; it never changes the outcome.
+  const decorated = { ...result, output: decorateProseHygiene(result.output, format, result.hygiene) };
   const report = await reportBoardWrite(context);
-  if (report.git.length === 0 && !report.gitCommit) return result;
-  return { ...result, output: applyBoardGitReport(result.output, format, report) };
+  if (report.git.length === 0 && !report.gitCommit) return decorated;
+  return { ...decorated, output: applyBoardGitReport(decorated.output, format, report) };
 }
 
 /**

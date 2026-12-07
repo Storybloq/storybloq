@@ -27,6 +27,8 @@ export interface CommandContext {
 /** Result returned by a command handler. */
 export interface CommandResult {
   readonly output: string;
+  /** ISS-1481: the write-time hygiene report of a successful prose write; added to the reply centrally. */
+  readonly hygiene?: import("../core/command-hygiene.js").ProseHygieneReport | null;
   readonly exitCode?: ExitCodeValue;
   /** Structured error code for MCP classification. CLI ignores this field. */
   readonly errorCode?: ResultErrorCode;

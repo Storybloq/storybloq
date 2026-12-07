@@ -10,6 +10,7 @@ import type { CheckpointAnswer } from "../core/checkpoint-lifecycle.js";
 import { handleReceiptAdd } from "../cli/commands/receipt.js";
 import { BRIEF_BUDGET_MAX, BRIEF_BUDGET_MIN, handleBrief } from "../cli/commands/brief.js";
 import { z } from "zod";
+import { decorateProseHygiene } from "../core/command-hygiene.js";
 import { ISSUE_RESOLUTION_KINDS } from "../core/resolution-kind.js";
 import { readFileSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -421,7 +422,9 @@ export async function runMcpWriteTool(
       return { content: [{ type: "text", text: result.output }], isError: true };
     }
 
-    let text = boardLabel ? `${result.output}\n\nBoard: ${boardLabel}` : result.output;
+    // ISS-1481: MCP write replies are text; the hygiene line is appended here, best-effort.
+    const output = decorateProseHygiene(result.output, "md", result.hygiene);
+    let text = boardLabel ? `${output}\n\nBoard: ${boardLabel}` : output;
     // ISS-1107: a board write tool reports the git state of exactly the files
     // it wrote (and commits them on request), only after an explicit success.
     // No recorder is active for any other caller, so they never get the lines.

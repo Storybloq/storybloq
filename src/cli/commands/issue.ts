@@ -1,4 +1,5 @@
 import { ledgerStateLine } from "../../core/ledger-state.js";
+import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import { checkEnum, normaliseEnum, withNotes } from "../../core/input-aliases.js";
 import { missingRefResult } from "./missing-ref.js";
 import { withListDiagnostics } from "../../core/record-diagnostics.js";
@@ -616,7 +617,8 @@ export async function handleIssueCreate(
     // are never dropped (Codex E2). On a standard envelope the result is the same.
     if (warnings) envelope.warnings = warnings;
     return {
-      output: withNotes(JSON.stringify(
+      hygiene: scanProseHygiene(proseFields(args, ["title", "impact", "resolution"])),
+    output: withNotes(JSON.stringify(
         deduplicated ? { ...envelope, meta: { deduplicated: true } } : envelope,
         null,
         2,
@@ -630,7 +632,7 @@ export async function handleIssueCreate(
   const advisory = possibleDuplicates.length > 0
     ? `\nPossible duplicates: ${possibleDuplicates.slice(0, 3).map((m) => `${oneLine(m.displayId)} (${oneLine(m.title)})`).join("; ")}. See storybloq issue search.`
     : "";
-  return { output: withNotes(`Created issue ${displayIdOf(createdIssue)}: ${createdIssue.title}${advisory}`, format, createNotes), ...(warnings && { warnings }) };
+  return { hygiene: scanProseHygiene(proseFields(args, ["title", "impact", "resolution"])), output: withNotes(`Created issue ${displayIdOf(createdIssue)}: ${createdIssue.title}${advisory}`, format, createNotes), ...(warnings && { warnings }) };
 }
 
 /** ISS-1431 plan A: the advisory for a created issue; empty when it cannot match or the matcher fails. */
@@ -784,9 +786,9 @@ export async function handleIssueUpdate(
     ? ["outer render fence removed; use --format json for round trips"]
     : undefined;
   if (format === "json") {
-    return { output: withNotes(JSON.stringify(successEnvelope(issueJsonBody(updatedIssue)), null, 2), format, statusNotes), ...(warnings && { warnings }) };
+    return { hygiene: scanProseHygiene(proseFields(updates, ["title", "impact", "resolution"])), output: withNotes(JSON.stringify(successEnvelope(issueJsonBody(updatedIssue)), null, 2), format, statusNotes), ...(warnings && { warnings }) };
   }
-  return { output: withNotes(`Updated issue ${displayIdOf(updatedIssue)}: ${updatedIssue.title}`, format, statusNotes), ...(warnings && { warnings }) };
+  return { hygiene: scanProseHygiene(proseFields(updates, ["title", "impact", "resolution"])), output: withNotes(`Updated issue ${displayIdOf(updatedIssue)}: ${updatedIssue.title}`, format, statusNotes), ...(warnings && { warnings }) };
 }
 
 /**

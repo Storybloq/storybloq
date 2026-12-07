@@ -3,6 +3,7 @@ import {
   writeNoteUnlocked,
   deleteNote,
 } from "../../core/project-loader.js";
+import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import { checkEnum } from "../../core/input-aliases.js";
 import { nextNoteID, allocateTeamNoteId } from "../../core/id-allocation.js";
 import { reserveDisplayId } from "../../core/remote-refs.js";
@@ -183,6 +184,7 @@ export async function handleNoteCreate(
     ? checkBranchAllocationWarning(root, "note", createdInState, displayIdOf(createdNote))
     : null;
   return {
+    hygiene: scanProseHygiene(proseFields(args, ["title", "content"])),
     output: formatNoteCreateResult(createdNote, format),
     ...(branchWarning && { warnings: [branchWarning] }),
   };
@@ -296,7 +298,7 @@ export async function handleNoteUpdate(
   const warnings = contentFenceStripped
     ? ["outer render fence removed; use --format json for round trips"]
     : undefined;
-  return { output: formatNoteUpdateResult(updatedNote, format), ...(warnings && { warnings }) };
+  return { hygiene: scanProseHygiene(proseFields(updates, ["title", "content", "append"])), output: formatNoteUpdateResult(updatedNote, format), ...(warnings && { warnings }) };
 }
 
 export async function handleNoteDelete(

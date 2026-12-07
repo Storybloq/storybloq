@@ -1,4 +1,5 @@
 import { displayIdOf } from "../../core/resolver.js";
+import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import { checkEnum } from "../../core/input-aliases.js";
 import {
   withProjectLock,
@@ -244,6 +245,7 @@ export async function handleLessonCreate(
     ? checkBranchAllocationWarning(root, "lesson", createdInState, displayIdOf(createdLesson))
     : null;
   return {
+    hygiene: scanProseHygiene(proseFields(args, ["title", "content", "context"])),
     output: formatLessonCreateResult(createdLesson, format),
     ...(branchWarning && { warnings: [branchWarning] }),
   };
@@ -316,7 +318,7 @@ export async function handleLessonUpdate(
   const warnings = contentFenceStripped
     ? ["outer render fence removed; use --format json for round trips"]
     : undefined;
-  return { output: formatLessonUpdateResult(updatedLesson, format), ...(warnings && { warnings }) };
+  return { hygiene: scanProseHygiene(proseFields(updates, ["title", "content", "context"])), output: formatLessonUpdateResult(updatedLesson, format), ...(warnings && { warnings }) };
 }
 
 export async function handleLessonReinforce(

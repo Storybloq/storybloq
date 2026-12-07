@@ -1,4 +1,5 @@
 import { assertPreparedWritesCurrent } from "../../core/project-loader.js";
+import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import type { PreparedContentValidation } from "../../core/update-write-hooks.js";
 import { ledgerStateLine } from "../../core/ledger-state.js";
 import { checkEnum, withNotes } from "../../core/input-aliases.js";
@@ -578,9 +579,9 @@ export async function handleTicketCreate(
     : null;
   const warnings = branchWarning ? [branchWarning] : undefined;
   if (format === "json") {
-    return { output: withNotes(JSON.stringify(successEnvelope(ticketJsonBody(createdTicket)), null, 2), format, createNotes), ...(warnings && { warnings }) };
+    return { hygiene: scanProseHygiene(proseFields(args, ["title", "description"])), output: withNotes(JSON.stringify(successEnvelope(ticketJsonBody(createdTicket)), null, 2), format, createNotes), ...(warnings && { warnings }) };
   }
-  return { output: withNotes(`Created ticket ${displayIdOf(createdTicket)}: ${createdTicket.title}${phaseNote}`, format, createNotes), ...(warnings && { warnings }) };
+  return { hygiene: scanProseHygiene(proseFields(args, ["title", "description"])), output: withNotes(`Created ticket ${displayIdOf(createdTicket)}: ${createdTicket.title}${phaseNote}`, format, createNotes), ...(warnings && { warnings }) };
 }
 
 /**
@@ -951,9 +952,9 @@ export async function handleTicketUpdate(
     ? ["outer render fence removed; use --format json for round trips"]
     : undefined;
   if (format === "json") {
-    return { output: withNotes(JSON.stringify(successEnvelope(ticketJsonBody(updatedTicket)), null, 2), format, statusNotes), ...(warnings && { warnings }) };
+    return { hygiene: scanProseHygiene(proseFields(updates, ["title", "description"])), output: withNotes(JSON.stringify(successEnvelope(ticketJsonBody(updatedTicket)), null, 2), format, statusNotes), ...(warnings && { warnings }) };
   }
-  return { output: withNotes(`Updated ticket ${displayIdOf(updatedTicket)}: ${updatedTicket.title}`, format, statusNotes), ...(warnings && { warnings }) };
+  return { hygiene: scanProseHygiene(proseFields(updates, ["title", "description"])), output: withNotes(`Updated ticket ${displayIdOf(updatedTicket)}: ${updatedTicket.title}`, format, statusNotes), ...(warnings && { warnings }) };
 }
 
 /**

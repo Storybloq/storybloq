@@ -1,4 +1,5 @@
 import { ledgerOptions, ledgerState, withLedgerState } from "../../core/ledger-state.js";
+import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import { stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -825,8 +826,9 @@ export async function handleRulingCreate(
   });
 
   if (!created) throw new Error("Ruling not created");
-  if (nodeTargets.length === 0) return { output: formatRulingCreateResult(created, format) };
-  return { output: formatCrossBoardCreate(created, nodeTargets, format) };
+  const hygiene = scanProseHygiene(proseFields(args, ["text", "context", "alternatives", "consequences", "reconsiderWhen"]));
+  if (nodeTargets.length === 0) return { hygiene, output: formatRulingCreateResult(created, format) };
+  return { hygiene, output: formatCrossBoardCreate(created, nodeTargets, format) };
 }
 
 const CREATE_NOT_IDEMPOTENT =
@@ -1022,7 +1024,7 @@ export async function handleRulingSupersede(
   });
 
   if (!result) throw new Error("Ruling supersede did not complete");
-  return { output: formatRulingSupersedeResult(result.ruling, result.noop, format) };
+  return { hygiene: scanProseHygiene(proseFields(args, ["text", "context", "alternatives", "consequences", "reconsiderWhen"])), output: formatRulingSupersedeResult(result.ruling, result.noop, format) };
 }
 
 
@@ -1112,7 +1114,7 @@ export async function handleRulingPropose(
     created = ruling;
   });
   if (!created) throw new Error("Ruling not proposed");
-  return { output: formatRulingProposeResult(created, format) };
+  return { hygiene: scanProseHygiene(proseFields(args, ["text", "context", "alternatives", "consequences", "reconsiderWhen"])), output: formatRulingProposeResult(created, format) };
 }
 
 /**

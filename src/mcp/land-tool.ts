@@ -19,6 +19,8 @@ export interface LandToolArgs {
   readonly branch?: string;
   readonly repo?: string;
   readonly item?: string;
+  /** T-576: with item, complete it in a closing commit pushed with the range. */
+  readonly close?: boolean;
   readonly trailerPatterns?: readonly string[];
   readonly hygienePatterns?: readonly string[];
   readonly noSecretsScan?: boolean;
@@ -60,6 +62,7 @@ export async function landToolCall(projectRoot: string, args: LandToolArgs, deps
     boardRoot,
     ...(boardError !== undefined ? { boardError } : {}),
     ...(args.item !== undefined ? { item: args.item } : {}),
+    ...(args.close === true ? { close: {} } : {}),
     secretsScan: args.noSecretsScan !== true,
     // Unfiltered: core refuses an empty pattern by name (ISS-1432 X8).
     trailerPatterns: [...(args.trailerPatterns ?? [])],

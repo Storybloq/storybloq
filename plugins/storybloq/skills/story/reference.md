@@ -180,7 +180,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **gate-ack get <id>** (--format?) - Get a gate-ack
 - **gate-ack create** (--arrangement, --gate, --ticket, --plan-file?, --from-staged?, --codex-session-id?, --verdict?, --rounds?, --deltas?, --format?, --commit?) - Create a gate-ack
 - **gate-ack contest <id>** (--reason, --format?, --commit?) - Mark a gate-ack contested (record + surfaced flag only)
-- **land <sha>** (--remote?, --branch?, --repo?, --item?, --secrets-scan?, --trailer-pattern?, --hygiene-pattern?, --format?) - Push one reviewed commit or base..head after checks
+- **land <sha>** (--remote?, --branch?, --repo?, --item?, --close?, --secrets-scan?, --trailer-pattern?, --hygiene-pattern?, --format?) - Push one reviewed commit or base..head after checks
 - **landings** (--since?, --limit?, --format?) - Commits that touched tickets/issues, with review coverage (CLI-only)
 - **node list** (--format?) - List configured nodes
 - **review-stats** (--fleet?, --open-window?, --close-window?, --contract?, --format?) - Review efficiency metrics over review verdict artifacts
@@ -247,7 +247,7 @@ Base tools below register in full mode (a .story/ project); storybloq_bus_* alwa
 - **storybloq_issue_meta_set** (id, path, value?, commit?) - Set custom passthrough metadata on an issue
 - **storybloq_issue_append** (id, finding, location?, appendKey?, createdBy?, commit?) - Add a finding to an open issue
 - **storybloq_issue_meta_unset** (id, path, commit?) - Unset custom passthrough metadata from an issue
-- **storybloq_land** (sha, remote?, branch?, repo?, item?, trailerPatterns?, hygienePatterns?, noSecretsScan?) - As CLI land
+- **storybloq_land** (sha, remote?, branch?, repo?, item?, close?, trailerPatterns?, hygienePatterns?, noSecretsScan?) - As CLI land
 - **storybloq_receipt_add** (target, kind, sha, result, base?, unitRef?, covers?, attestation?, supersedes?, data?, command?, evidence?, repo?, commit?) - Append a proof receipt
 - **storybloq_phase_create** (id, name, label, description, summary?, after?, atStart?, commit?) - Create phase in roadmap
 - **storybloq_lesson_list** (status?, tag?, source?) - List lessons

@@ -136,7 +136,7 @@ export interface LandOptions {
   readonly runner?: Runner;
   readonly writeReceipt?: ReceiptWriter;
   readonly hooks?: LandHooks;
-  /** T-576, internal: close the item's ticket in the same push. No CLI or MCP surface yet. */
+  /** T-576: close the item in the same push (CLI --close, MCP close). */
   readonly close?: LandCloseOptions;
 }
 

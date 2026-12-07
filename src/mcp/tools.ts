@@ -1210,6 +1210,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       branch: z.string().optional().describe("default main"),
       repo: z.string().optional().describe("Repository to land from; default this project"),
       item: z.string().optional().describe("Ticket or issue for the landing receipt"),
+      close: z.boolean().optional().describe("With item: complete it in a closing commit pushed with the range"),
       trailerPatterns: z.array(z.string()).optional(),
       hygienePatterns: z.array(z.string()).optional().describe("name=regex"),
       noSecretsScan: z.boolean().optional(),

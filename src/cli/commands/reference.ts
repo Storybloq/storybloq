@@ -1047,8 +1047,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "land",
     description: "Push one reviewed commit or base..head after checks",
-    usage: "storybloq land <sha> [--remote <value>] [--branch <value>] [--repo <value>] [--item <value>] [--secrets-scan=false] [--trailer-pattern <value>] [--hygiene-pattern <value>] [--format <json|md>]",
-    flags: ["--remote", "--branch", "--repo", "--item", "--secrets-scan", "--trailer-pattern", "--hygiene-pattern", "--format"],
+    usage: "storybloq land <sha> [--remote <value>] [--branch <value>] [--repo <value>] [--item <value>] [--close] [--secrets-scan=false] [--trailer-pattern <value>] [--hygiene-pattern <value>] [--format <json|md>]",
+    flags: ["--remote", "--branch", "--repo", "--item", "--close", "--secrets-scan", "--trailer-pattern", "--hygiene-pattern", "--format"],
   },
   {
     name: "landings",
@@ -1227,7 +1227,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_issue_meta_set", description: "Set custom passthrough metadata on an issue", params: ["id","path","value?","commit?"] },
   { name: "storybloq_issue_append", description: "Add a finding to an open issue", params: ["id","finding","location?","appendKey?","createdBy?","commit?"] },
   { name: "storybloq_issue_meta_unset", description: "Unset custom passthrough metadata from an issue", params: ["id","path","commit?"] },
-  { name: "storybloq_land", description: "As CLI land", params: ["sha","remote?","branch?","repo?","item?","trailerPatterns?","hygienePatterns?","noSecretsScan?"] },
+  { name: "storybloq_land", description: "As CLI land", params: ["sha","remote?","branch?","repo?","item?","close?","trailerPatterns?","hygienePatterns?","noSecretsScan?"] },
   { name: "storybloq_receipt_add", description: "Append a proof receipt", params: ["target","kind","sha","result","base?","unitRef?","covers?","attestation?","supersedes?","data?","command?","evidence?","repo?","commit?"] },
   { name: "storybloq_phase_create", description: "Create phase in roadmap", params: ["id","name","label","description","summary?","after?","atStart?","commit?"] },
   { name: "storybloq_lesson_list", description: "List lessons", params: ["status?","tag?","source?"] },

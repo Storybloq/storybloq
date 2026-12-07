@@ -4881,6 +4881,7 @@ export function registerLandCommand(yargs: Argv): Argv {
           .option("branch", { type: "string", default: "main", describe: "Remote branch to land on" })
           .option("repo", { type: "string", describe: "Repository to land from (default: the current directory)" })
           .option("item", { type: "string", describe: "Ticket or issue to record the landing receipt on (on the landed repository's board)" })
+          .option("close", { type: "boolean", describe: "With --item: complete the item in a closing commit on the landed head, pushed with the range in one push (T-576)" })
           .option("secrets-scan", { type: "boolean", default: true, describe: "Scan the commit with gitleaks (--no-secrets-scan skips it)" }),
       ), {
         // Comma literal and no trim, so a{1,3} reaches the handler whole; an empty
@@ -4916,6 +4917,7 @@ export function registerLandCommand(yargs: Argv): Argv {
         boardRoot,
         ...(boardError !== undefined ? { boardError } : {}),
         ...(argv.item !== undefined ? { item: String(argv.item) } : {}),
+        ...(argv.close === true ? { close: {} } : {}),
         secretsScan: argv["secrets-scan"] !== false,
         trailerPatterns: strings(argv["trailer-pattern"]),
         hygienePatterns: strings(argv["hygiene-pattern"]),

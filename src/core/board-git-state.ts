@@ -98,6 +98,10 @@ export const COMMIT_VERBS: Readonly<Record<string, string>> = {
   retire: "retired",
   coordinate: "coordinated",
   rebind: "rebound",
+  // T-577: node register, unregister and unlink (--commit commits only the root's own file).
+  register: "registered",
+  unregister: "unregistered",
+  unlink: "unlinked",
   contest: "contested",
   write: "written",
   init: "initialized",

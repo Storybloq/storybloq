@@ -9,6 +9,7 @@
  * bound is passed, the child gets SIGTERM, then SIGKILL two seconds later,
  * and no partial output is returned. The runner never throws.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { landEnv } from "../land.js";
 
@@ -41,7 +42,37 @@ export function gitFactsEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Pr
   return { ...landEnv(baseEnv), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" };
 }
 
+/**
+ * ISS-1433 S1 (D3): an optional wall-clock budget over every git facts command
+ * run inside `gitBudget.run(...)`. It is checked before each command (past the
+ * deadline the command is not spawned and the budget is marked exceeded), and a
+ * running command's own timeout is cut to the time left. Each spawned command is
+ * counted. Outside a budget nothing changes.
+ */
+export interface GitBudget {
+  readonly deadlineAt: number;
+  calls: number;
+  exceeded: boolean;
+}
+export const gitBudget = new AsyncLocalStorage<GitBudget>();
+
 export function runGitFacts(req: GitFactsRequest): Promise<GitFactsResult> {
+  const budget = gitBudget.getStore();
+  if (!budget) return runGitFactsUnbudgeted(req);
+  const left = budget.deadlineAt - Date.now();
+  if (left <= 0) {
+    budget.exceeded = true;
+    return Promise.resolve({ kind: "failed", reason: "timeout", detail: "time budget" });
+  }
+  budget.calls++;
+  const own = req.timeoutMs ?? GIT_FACTS_TIMEOUT_MS;
+  return runGitFactsUnbudgeted({ ...req, timeoutMs: Math.min(own, left) }).then((r) => {
+    if (r.kind === "failed" && r.reason === "timeout" && Date.now() >= budget.deadlineAt) budget.exceeded = true;
+    return r;
+  });
+}
+
+function runGitFactsUnbudgeted(req: GitFactsRequest): Promise<GitFactsResult> {
   const timeoutMs = req.timeoutMs ?? GIT_FACTS_TIMEOUT_MS;
   const maxBytes = req.maxBytes ?? GIT_FACTS_MAX_BYTES;
   const command = req.command ?? "git";

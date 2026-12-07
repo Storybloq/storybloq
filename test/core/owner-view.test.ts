@@ -15,6 +15,7 @@ import { handleStateRender, STATE_TEXT } from "../../src/cli/commands/state.js";
 import { OWNER_FIELD_TEXT, REF_PLACEHOLDER, goalDateProblem, ownerLineProblem } from "../../src/core/owner-fields.js";
 import { OWNER_PAGE_CAP_BYTES, OWNER_VIEW_TEXT, renderOwnerView } from "../../src/core/owner-view.js";
 import { makeTicket } from "./test-factories.js";
+import { LANDING_TEXT } from "../../src/core/owner-landing.js";
 
 /** The placeholder as it appears on the page: Markdown-escaped by the shared formatter. */
 const P = REF_PLACEHOLDER.replace(/[[\]]/g, "\\$&");
@@ -121,14 +122,16 @@ describe("T-568 V: the owner view", () => {
     expect(markdown).toContain(`> Question: Ship ${P} before ${P} lands?`);
     expect(markdown).toContain("> Recommendation: Yes, ship");
     expect(markdown).toContain("> If you do not answer: We ship on Friday");
-    expect(markdown).toContain(OWNER_VIEW_TEXT.landing);
+    // ISS-1433 S1 (L11): a caller that passes no landing read renders unknown "not computed", never zero.
+    expect(markdown).toContain("Landing: unknown (not computed)");
+    expect(markdown).toContain(LANDING_TEXT.qualification);
     expect(markdown).not.toMatch(/\b(?:T|ISS)-\d+\b/);
     expect(markdown).not.toMatch(/proven/i);
     expect(markdown).not.toContain("\u2014");
     expect(markdown).toContain("Generated: 2026-12-07T09:30:00");
     expect(markdown).toContain(OWNER_VIEW_TEXT.snapshot);
     expect(markdown).toContain(OWNER_VIEW_TEXT.quotedData);
-    expect(json).toMatchObject({ snapshot: true, landing: "not derived", generatedAt: expect.stringMatching(/^2026-12-07T09:30:00[+-]\d\d:\d\d$/) });
+    expect(json).toMatchObject({ snapshot: true, schema: "storybloq-owner-view/v2", landing: { basis: null, unknown: "not computed", openLandedOrReleased: { unknown: "not computed" } }, generatedAt: expect.stringMatching(/^2026-12-07T09:30:00[+-]\d\d:\d\d$/) });
     const q = json.queries as Record<string, number>;
     expect(markdown).toContain(`- Open tickets: ${q["tickets.open"]}`);
     expect(markdown).toContain(`- Questions waiting on you: ${q["checkpoints.pending"]}`);

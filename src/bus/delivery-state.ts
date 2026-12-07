@@ -11,7 +11,8 @@
  *   position. It does NOT prove this message was surfaced to the recipient: a poll
  *   that could not read the thread skips it and can still move the cursor past it.
  * - `queued`: the cursor has not reached this message's mailbox position.
- * - `parked`: the send was parked; no mail was published.
+ * - `parked`: the send was parked; no mail was published. Only the send reply
+ *   reports it, from the send result itself.
  * - `unknown`: the stored records cannot show it; `reason` says why.
  */
 import { resolveInitializedBusPaths } from "./admin.js";
@@ -36,6 +37,7 @@ export const DELIVERY_TEXT = {
   parked: "parked",
   acked: (disposition: string) => `acked (${disposition})`,
   unknown: (reason: string) => `unknown (${reason})`,
+  parkedReceipt: "the receipt says parked but the message is in the thread",
   notEvaluated: `not evaluated (older than the newest ${DELIVERY_EVALUATION_CAP} messages)`,
 };
 
@@ -85,7 +87,10 @@ export async function deliveryOf(
   } catch {
     return { state: "unknown", reason: "receipt unreadable" };
   }
-  if (receipt?.outcome === "parked") return { state: "parked" };
+  // A parked receipt cannot bind to a message (the schema forbids its messageId),
+  // so for a message PRESENT in the thread it is inconsistent evidence, never
+  // proof that nothing was published. Parked comes only from the send result.
+  if (receipt?.outcome === "parked") return { state: "unknown", reason: DELIVERY_TEXT.parkedReceipt };
   if (folded.state === "resolved") return { state: "unknown", reason: "thread resolved without an ack" };
   const recipient = index.byId.get(to);
   if (!recipient) return { state: "unknown", reason: "recipient endpoint not found" };

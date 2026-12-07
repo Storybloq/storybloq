@@ -169,7 +169,7 @@ describe("ISS-1447 delivery state", () => {
     expect(await snap()).toEqual(before);
   });
 
-  it("R10: a parked send reads parked, from the result and from a parked receipt", async () => {
+  it("R10: parked comes only from the parked send result; a parked receipt for a published message reads unknown", async () => {
     const f = await fixture();
     expect(await sendDelivery(f.root, { threadId: randomUUID(), messageId: null, parked: true })).toEqual({ state: "parked" });
     const sent = await sendBusMessage(f.root, input(f));
@@ -177,7 +177,20 @@ describe("ISS-1447 delivery state", () => {
     const paths = await resolveInitializedBusPaths(f.root);
     const index = deliveryIndex([f.a, f.b]);
     const parkedReader = async () => ({ ...(await readReceipt(paths, f.b.endpointId, folded.messages[0]!.idempotencyKeyHash))!, outcome: "parked" as const });
-    expect(await deliveryOf(paths, folded, folded.messages[0]!, index, parkedReader)).toEqual({ state: "parked" });
+    expect(await deliveryOf(paths, folded, folded.messages[0]!, index, parkedReader))
+      .toEqual({ state: "unknown", reason: DELIVERY_TEXT.parkedReceipt });
+  });
+
+  it("R10b: a schema-valid parked receipt on disk, through the real reader, cannot override the published message", async () => {
+    const f = await fixture();
+    const sent = await send(f);
+    const paths = await resolveInitializedBusPaths(f.root);
+    const folded = await foldBusThread(f.root, sent.threadId);
+    const path = receiptPath(paths, f.b.endpointId, folded.messages[0]!.idempotencyKeyHash);
+    const { messageId: _m, mailboxSeq: _s, ...rest } = JSON.parse(await readFile(path, "utf-8")) as Record<string, unknown>;
+    await writeFile(path, JSON.stringify({ ...rest, outcome: "parked", stateEntryHash: "a".repeat(64), threadId: randomUUID(), toEndpoint: randomUUID() }));
+    expect((await readReceipt(paths, f.b.endpointId, folded.messages[0]!.idempotencyKeyHash))?.outcome).toBe("parked");
+    expect((await thread(f, sent.threadId))[sent.messageId!]).toEqual({ state: "unknown", reason: DELIVERY_TEXT.parkedReceipt });
   });
 
   it("R3b: an ack recorded by an endpoint other than the recipient is not the recipient's ack", async () => {

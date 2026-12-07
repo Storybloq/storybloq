@@ -146,7 +146,7 @@ describe("reference command", () => {
     const lines = full.split("\n").filter((l) => l.startsWith("- **storybloq_"));
     expect(lines.length).toBe(MCP_TOOLS.length);
     for (const l of lines) expect(l, l.slice(0, 60)).toMatch(/^- \*\*storybloq_[a-z_]+\*\* - /);
-    expect(full).toContain("the client's tool schema, or `storybloq reference --format json`");
+    expect(full).toContain("Argument names: `storybloq reference --format json` (? means optional). Types and constraints: the client's tool schema.");
     const degraded = md.split("### MCP Tools (degraded mode)")[1]!.split("## Review verdict artifacts")[0]!;
     expect(degraded).toMatch(/- \*\*storybloq_[a-z_]+\*\* \([^)]+\)/);
   });

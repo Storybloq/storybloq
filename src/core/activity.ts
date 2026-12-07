@@ -250,6 +250,8 @@ export interface ActivityRow {
   readonly eventIndex?: number;
   /** A worker whose activity this pen-recorded event relays (progress, question, report, or a receipt's source). */
   readonly relayedWorker?: string;
+  /** Why a relayed worker cannot be named (the seat was rebound after the event). */
+  readonly relayedWorkerUnattributed?: string;
 }
 
 /** A stored identity as the ledger's `client:id` string; a plain string as stored. */
@@ -332,57 +334,123 @@ function plainRow(input: RecordInput, w: ActivityWindow): ActivityRow[] {
   }];
 }
 
-function eventRow(input: RecordInput, kind: ActivityKind, change: string, at: unknown, timeSource: string, by: unknown, bySource: string, index: number, w: ActivityWindow, extra: Partial<ActivityRow> = {}): ActivityRow | undefined {
+interface Actor { readonly by: unknown; readonly source: string; readonly reason?: string }
+
+function eventRow(input: RecordInput, kind: ActivityKind, change: string, at: unknown, timeSource: string, actor: Actor, index: number, w: ActivityWindow, extra: Partial<ActivityRow> = {}): ActivityRow | undefined {
   const time = timePointOf(at, timeSource);
   if (!known(time) || !inWindow(time, w)) return undefined;
-  const writer = writerString(by);
+  const writer = actor.reason === undefined ? writerString(actor.by) : null;
   return {
     ref: input.ref, displayId: input.displayId, node: input.node, kind, change, time, writer,
-    provenance: { timeSource, precision: time.precision, writerSource: writer === null ? "none" : bySource },
-    ...(writer === null ? { unattributed: `no ${bySource} recorded` } : {}),
+    provenance: { timeSource, precision: time.precision, writerSource: writer === null ? "none" : actor.source },
+    ...(writer === null ? { unattributed: actor.reason ?? `no ${actor.source} recorded` } : {}),
     eventIndex: index,
     ...extra,
   };
 }
 
 const WORKER_ACTIVITY = new Set(["progress", "question", "report"]);
+const REBOUND = "seat rebound after this event";
 
-/** Every in-window row a record contributes: one plain row, or one row per logged event. */
-export function recordRows(input: RecordInput, w: ActivityWindow): ActivityRow[] {
+/** A label from a stored value only when it is a string; a malformed value never reaches String(). */
+const label = (v: unknown, fallback: string): string => (typeof v === "string" && v.length > 0 ? v : fallback);
+
+/**
+ * The per-scan event budget. Bounds event traversal separately from maxScan,
+ * which bounds records: a single record's history can be very long.
+ */
+export interface EventBudget { left: number; exhausted: boolean }
+const take = (b: EventBudget | undefined): boolean => {
+  if (!b) return true;
+  if (b.left <= 0) { b.exhausted = true; return false; }
+  b.left--;
+  return true;
+};
+
+/**
+ * Every in-window row a record contributes: one plain row, or one row per
+ * logged event, appended one at a time. With a budget, event traversal stops
+ * when it runs out and the budget says so.
+ */
+export function recordRows(input: RecordInput, w: ActivityWindow, budget?: EventBudget): ActivityRow[] {
   const { kind, rec } = input;
   const out: ActivityRow[] = [];
   const push = (r: ActivityRow | undefined) => { if (r) out.push(r); };
   if (kind === "ruling") {
-    push(eventRow(input, kind, "created", rec.createdAt, "createdAt", rec.recordedBy, "recordedBy", 0, w));
-    (["acceptance", "withdrawal", "narrative", "ending"] as const).forEach((k, i) => {
+    if (!take(budget)) return out;
+    push(eventRow(input, kind, "created", rec.createdAt, "createdAt", { by: rec.recordedBy, source: "recordedBy" }, 0, w));
+    const lifecycle = ["acceptance", "withdrawal", "narrative", "ending"] as const;
+    for (let i = 0; i < lifecycle.length; i++) {
+      const k = lifecycle[i]!;
       const e = rec[k];
-      if (isRecord(e)) push(eventRow(input, kind, k, e.createdAt, `${k}.createdAt`, e.recordedBy, `${k}.recordedBy`, i + 1, w));
-    });
+      if (!isRecord(e)) continue;
+      if (!take(budget)) return out;
+      push(eventRow(input, kind, k, e.createdAt, `${k}.createdAt`, { by: e.recordedBy, source: `${k}.recordedBy` }, i + 1, w));
+    }
     return out;
   }
   if (kind === "checkpoint") {
-    historyOf(rec).forEach((e, i) => push(eventRow(input, kind, `checkpoint ${String(e.event ?? "event")}`, e.at, `history[${i}].at`, e.by, `history[${i}].by`, i, w)));
+    const h = historyOf(rec);
+    for (let i = 0; i < h.length; i++) {
+      if (!take(budget)) return out;
+      const e = h[i]!;
+      push(eventRow(input, kind, `checkpoint ${label(e.event, "event")}`, e.at, `history[${i}].at`, { by: e.by, source: `history[${i}].by` }, i, w));
+    }
     return out;
   }
-  out.push(...plainRow(input, w));
+  for (const r of plainRow(input, w)) out.push(r);
   if (kind !== "arrangement") return out;
   // Arrangement logs. Only the pen records coordination state, so assignment
   // events are pen rows; progress, question and report relay worker activity.
+  // A rebind successor carries its predecessor's assignments while replacing
+  // the rebound seat (the pen, or an unresolved assignment's assignee), so an
+  // event before the rebind belongs to the holder the rebind names as `from`;
+  // when the record does not name one, the row says the seat was rebound.
+  const rb = isRecord(rec.rebind) ? rec.rebind : undefined;
+  const rbAt = rb ? parseInstant(rb.at) : undefined;
+  const rbFrom = rb ? writerString(rb.from) : null;
+  const rbRole = rb && (rb.role === "pen" || rb.role === "worker") ? rb.role : undefined;
+  const beforeRebind = (at: unknown): boolean => {
+    if (!rb) return false;
+    const t = parseInstant(at);
+    // A rebind whose own time cannot be read leaves every carried event unplaced.
+    return rbAt === undefined || t === undefined || t < rbAt;
+  };
   let index = 0;
-  if (isRecord(rec.rebind)) push(eventRow(input, kind, "rebind", rec.rebind.at, "rebind.at", rec.rebind.recordedBy, "rebind.recordedBy", index++, w));
-  for (const r of Array.isArray(rec.communicationReceipts) ? rec.communicationReceipts.filter(isRecord) : []) {
+  if (rb && take(budget)) push(eventRow(input, kind, "rebind", rb.at, "rebind.at", { by: rb.recordedBy, source: "rebind.recordedBy" }, index++, w));
+  for (const r of Array.isArray(rec.communicationReceipts) ? rec.communicationReceipts : []) {
+    if (!isRecord(r)) continue;
+    if (!take(budget)) return out;
     const source = writerString(r.source);
-    push(eventRow(input, kind, "communication receipt", r.observedAt, "communicationReceipts[].observedAt", r.recorder, "communicationReceipts[].recorder", index++, w, source ? { relayedWorker: source } : {}));
+    push(eventRow(input, kind, "communication receipt", r.observedAt, "communicationReceipts[].observedAt", { by: r.recorder, source: "communicationReceipts[].recorder" }, index++, w, source ? { relayedWorker: source } : {}));
   }
   const cp = isRecord(rec.coordinationCheckpoint) ? rec.coordinationCheckpoint : undefined;
-  for (const a of cp && Array.isArray(cp.assignments) ? cp.assignments.filter(isRecord) : []) {
-    const worker = writerString(a.assignee) ?? writerString(cp?.worker);
-    push(eventRow(input, kind, "assignment created", a.createdAt, "assignments[].createdAt", cp?.pen, "coordinationCheckpoint.pen", index++, w));
-    for (const e of Array.isArray(a.events) ? a.events.filter(isRecord) : []) {
+  const penAt = (at: unknown): Actor => {
+    if (rbRole === "pen" && beforeRebind(at)) {
+      return rbFrom !== null && rbAt !== undefined ? { by: rbFrom, source: "rebind.from" } : { by: null, source: "rebind.from", reason: REBOUND };
+    }
+    return { by: cp?.pen, source: "coordinationCheckpoint.pen" };
+  };
+  for (const a of cp && Array.isArray(cp.assignments) ? cp.assignments : []) {
+    if (!isRecord(a)) continue;
+    // Only an unresolved, uncompacted assignment had its assignee replaced by a worker rebind.
+    const replaced = rbRole === "worker" && a.compacted !== true && a.status !== "resolved";
+    const current = writerString(a.assignee) ?? writerString(cp?.worker);
+    const workerAt = (at: unknown): Partial<ActivityRow> => {
+      if (replaced && beforeRebind(at)) {
+        return rbFrom !== null && rbAt !== undefined ? { relayedWorker: rbFrom } : { relayedWorkerUnattributed: REBOUND };
+      }
+      return current ? { relayedWorker: current } : {};
+    };
+    if (!take(budget)) return out;
+    push(eventRow(input, kind, "assignment created", a.createdAt, "assignments[].createdAt", penAt(a.createdAt), index++, w));
+    for (const e of Array.isArray(a.events) ? a.events : []) {
+      if (!isRecord(e)) continue;
+      if (!take(budget)) return out;
       const ev = isRecord(e.input) ? e.input : {};
-      const k = String(ev.kind ?? "event");
-      push(eventRow(input, kind, `duet ${k}`, e.recordedAt, "assignments[].events[].recordedAt", cp?.pen, "coordinationCheckpoint.pen", index++, w,
-        WORKER_ACTIVITY.has(k) && worker ? { relayedWorker: worker } : {}));
+      const k = label(ev.kind, "event");
+      push(eventRow(input, kind, `duet ${k}`, e.recordedAt, "assignments[].events[].recordedAt", penAt(e.recordedAt), index++, w,
+        WORKER_ACTIVITY.has(k) ? workerAt(e.recordedAt) : {}));
     }
   }
   return out;
@@ -405,20 +473,28 @@ export function bounded<T>(all: readonly T[], limit: number): Bounded<T> {
 
 export type Count = number | { readonly atLeast: number };
 
-export interface ActivityLimits { readonly maxScan: number; readonly rows: number; readonly observations: number }
-export const DEFAULT_ACTIVITY_LIMITS: ActivityLimits = { maxScan: 20_000, rows: 500, observations: 100 };
+export interface ActivityLimits { readonly maxScan: number; readonly maxEvents: number; readonly rows: number; readonly observations: number }
+export const DEFAULT_ACTIVITY_LIMITS: ActivityLimits = { maxScan: 20_000, maxEvents: 200_000, rows: 500, observations: 100 };
 
 export interface NodeScan {
   readonly node: string;
   readonly state: "complete" | "partial";
   readonly visited: number;
+  /** The event budget ran out: some logged events were not read, so the scan is partial. */
+  readonly eventsTruncated: boolean;
   readonly rows: readonly ActivityRow[];
   readonly observations: readonly (RecordInput & { readonly mtime: number })[];
 }
 
-/** One board's scan: every record up to maxScan (0 is refused); at the limit the scan is partial. */
-export function scanNode(node: string, records: Iterable<RecordInput>, w: ActivityWindow, maxScan: number): NodeScan {
+/**
+ * One board's scan: every record up to maxScan, every logged event up to
+ * maxEvents (each under 1 is refused). Either limit reached makes the scan
+ * partial; running out of events also sets eventsTruncated.
+ */
+export function scanNode(node: string, records: Iterable<RecordInput>, w: ActivityWindow, maxScan: number, maxEvents: number = DEFAULT_ACTIVITY_LIMITS.maxEvents): NodeScan {
   if (!Number.isInteger(maxScan) || maxScan < 1) throw new ActivityWindowError("maxScan must be a positive whole number.");
+  if (!Number.isInteger(maxEvents) || maxEvents < 1) throw new ActivityWindowError("maxEvents must be a positive whole number.");
+  const budget: EventBudget = { left: maxEvents, exhausted: false };
   const rows: ActivityRow[] = [];
   const observations: (RecordInput & { mtime: number })[] = [];
   let visited = 0;
@@ -428,9 +504,12 @@ export function scanNode(node: string, records: Iterable<RecordInput>, w: Activi
     visited++;
     const t = classifyRecordTime(input.kind, input.rec, w, input.mtimeMs);
     if (t.kind === "observation") observations.push({ ...input, mtime: t.mtime });
-    else if (t.kind === "activity" || input.kind === "ruling" || input.kind === "checkpoint" || input.kind === "arrangement") rows.push(...recordRows(input, w));
+    else if (t.kind === "activity" || input.kind === "ruling" || input.kind === "checkpoint" || input.kind === "arrangement") {
+      for (const r of recordRows(input, w, budget)) rows.push(r);
+    }
+    if (budget.exhausted) { state = "partial"; break; }
   }
-  return { node, state, visited, rows, observations };
+  return { node, state, visited, eventsTruncated: budget.exhausted, rows, observations };
 }
 
 export interface WriterGroup {
@@ -444,7 +523,7 @@ export interface WriterGroup {
 }
 
 export interface MergedActivity {
-  readonly scans: readonly { readonly node: string; readonly state: "complete" | "partial"; readonly visited: number }[];
+  readonly scans: readonly { readonly node: string; readonly state: "complete" | "partial"; readonly visited: number; readonly eventsTruncated: boolean }[];
   readonly writers: Bounded<WriterGroup>;
   readonly rowCount: Count;
   readonly observations: Bounded<RecordInput & { readonly mtime: number }>;
@@ -482,7 +561,7 @@ export function mergeActivity(scans: readonly NodeScan[], limits: Pick<ActivityL
   const shownGroups = out.filter((g) => g.rows.shown > 0);
   const obs = scans.flatMap((s) => s.observations).sort((a, b) => b.mtime - a.mtime || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
   return {
-    scans: scans.map((s) => ({ node: s.node, state: s.state, visited: s.visited })),
+    scans: scans.map((s) => ({ node: s.node, state: s.state, visited: s.visited, eventsTruncated: s.eventsTruncated })),
     writers: { items: shownGroups, shown: shownGroups.length, total: out.length, truncated: shownGroups.length < out.length },
     rowCount: partial.size > 0 ? { atLeast: total } : total,
     observations: bounded(obs, limits.observations),

@@ -1,0 +1,103 @@
+# my codex config
+model = "gpt-5" # keep
+approval_policy = "never"
+
+[mcp_servers.storybloq]
+command = "storybloq"
+args = ["--mcp"]
+
+[mcp_servers.storybloq.env]
+STORYBLOQ_CLIENT = "codex"
+
+[mcp_servers.storybloq.tools.storybloq_status]
+approval_mode = "approve"
+
+[profiles.ci]
+approval_policy = "never"
+
+[mcp_servers.storybloq.tools.storybloq_phase_list]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_phase_current]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_phase_tickets]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_ticket_list]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_ticket_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_ticket_next]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_ticket_blocked]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_ticket_meta_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_issue_list]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_issue_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_issue_meta_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_note_list]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_note_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_lesson_list]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_lesson_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_lesson_digest]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_handover_list]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_handover_latest]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_handover_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_blocker_list]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_validate]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_recap]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_recommend]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_export]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_session_report]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_session_guard]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_bus_poll]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_bus_thread_get]
+approval_mode = "approve"
+
+[mcp_servers.storybloq.tools.storybloq_node_list]
+approval_mode = "approve"

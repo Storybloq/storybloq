@@ -1,0 +1,16 @@
+# my codex config
+model = "gpt-5" # keep
+approval_policy = "never"
+
+[mcp_servers.storybloq]
+command = "storybloq"
+args = ["--mcp"]
+
+[mcp_servers.storybloq.env]
+STORYBLOQ_CLIENT = "codex"
+
+[mcp_servers.storybloq.tools.storybloq_status]
+approval_mode = "approve"
+
+[profiles.ci]
+approval_policy = "never"

@@ -41,7 +41,6 @@ export const CODEX_APPROVABLE_WRITE_TOOLS = [
   "storybloq_arrangement_create",
   "storybloq_arrangement_rebind",
   "storybloq_arrangement_update",
-  "storybloq_autonomous_guide",
   "storybloq_bus_ack",
   "storybloq_bus_redeliver",
   "storybloq_bus_send",
@@ -90,4 +89,7 @@ export const CODEX_NEVER_PREAPPROVED_TOOLS: Readonly<Record<string, string>> = O
   storybloq_register_subprocess: "registers a process with the monitors",
   storybloq_unregister_subprocess: "unregisters a process from the monitors",
   storybloq_selftest: "creates, updates and deletes entities",
+  // ISS-1489 A1: the sidecar it starts is Storybloq's own, but start also runs
+  // the project's configured test command through a shell (test baseline).
+  storybloq_autonomous_guide: "start runs the project's configured test command in a shell and starts a background liveness process",
 });

@@ -172,14 +172,20 @@ export function planApprovalEdit(raw: string, tools: readonly string[], mode: Ap
     }
     const body = next.slice(block!.start, block!.end);
     const bodyLines = linesOf(body);
-    const approvalIdx = bodyLines.findIndex((l, i) => i > 0 && /^\s*approval_mode\s*=\s*"approve"\s*(?:#.*)?\n?$/.test(l));
+    const approvalRe = /^(\s*)approval_mode\s*=\s*"approve"\s*(#.*)?(\n?)$/;
+    const approvalIdx = bodyLines.findIndex((l, i) => i > 0 && approvalRe.test(l));
     if (approvalIdx < 0) {
       const line = lineAt(next, block!.start);
       return { ok: false, line, message: `${tool}'s approval_mode at line ${line} is not on its own plain line; nothing was changed. Remove it by hand.` };
     }
+    // A2: comments are the user's. A header comment or any comment line keeps
+    // the table; an inline comment on the removed line stays as its own line.
+    const [, indent = "", inlineComment, nl = ""] = bodyLines[approvalIdx]!.match(approvalRe)!;
+    const headerCommented = bodyLines[0]!.includes("#");
     const rest = bodyLines.filter((_, i) => i !== 0 && i !== approvalIdx);
-    const onlyOurs = rest.every((l) => l.trim() === "");
-    const replacement = onlyOurs ? "" : [bodyLines[0], ...bodyLines.slice(1).filter((_, i) => i + 1 !== approvalIdx)].join("");
+    const onlyOurs = !headerCommented && inlineComment === undefined && rest.every((l) => l.trim() === "");
+    const keptLines = bodyLines.map((l, i) => (i === approvalIdx ? (inlineComment === undefined ? "" : `${indent}${inlineComment}${nl}`) : l));
+    const replacement = onlyOurs ? "" : keptLines.join("");
     next = next.slice(0, block!.start) + replacement + next.slice(block!.end);
     setExpected(tool, undefined, onlyOurs);
     if (serverDefaultApproval(doc) === "approve") stillApprovedByDefault.push(tool);

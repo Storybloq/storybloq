@@ -75,3 +75,19 @@ describe("ISS-1489: revoke", () => {
     expect((parse(r.next) as any).mcp_servers.storybloq.default_tools_approval_mode).toBe("approve");
   });
 });
+
+describe("ISS-1489 A2: revoke keeps the user's comments", () => {
+  it("a commented header keeps its table and comment; an inline comment on the approval line becomes its own line", async () => {
+    const raw = `[mcp_servers.storybloq.tools.${A}] # mine, keep\napproval_mode = "approve"\n\n[mcp_servers.storybloq.tools.${B}]\napproval_mode = "approve" # set for CI\noutput_token_limit = 5\n`;
+    const r = ok(planApprovalEdit(raw, [A, B], "revoke"));
+    expect(r.next).toContain(`[mcp_servers.storybloq.tools.${A}] # mine, keep\n`);
+    expect(r.next).toContain(`[mcp_servers.storybloq.tools.${B}]\n# set for CI\noutput_token_limit = 5\n`);
+    expect(r.next).not.toContain('approval_mode = "approve"');
+  });
+
+  it("an inline comment alone also keeps the table; a comment line inside the table keeps it", async () => {
+    const raw = `[mcp_servers.storybloq.tools.${A}]\napproval_mode = "approve" # why\n\n[mcp_servers.storybloq.tools.${B}]\n# note\napproval_mode = "approve"\n`;
+    const r = ok(planApprovalEdit(raw, [A, B], "revoke"));
+    expect(r.next).toBe(`[mcp_servers.storybloq.tools.${A}]\n# why\n\n[mcp_servers.storybloq.tools.${B}]\n# note\n`);
+  });
+});

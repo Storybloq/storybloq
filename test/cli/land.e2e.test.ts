@@ -75,9 +75,15 @@ async function buildTemplate(kind: Kind): Promise<void> {
   templates.set(kind, { root, fx });
 }
 // Setup belongs in beforeAll, with its own budget, not inside the first row's.
+// The builds run isolated from the machine's git configuration and identity, as every row is (beforeEach comes later).
 beforeAll(async () => {
-  await buildTemplate("repo");
-  await buildTemplate("separate");
+  const restore = isolateGit();
+  try {
+    await buildTemplate("repo");
+    await buildTemplate("separate");
+  } finally {
+    restore();
+  }
 }, 60_000);
 
 /** A fresh copy of the template: two git spawns (the remote URL and a status check) plus a file scan. */
@@ -127,6 +133,14 @@ async function both(setup: (fx: Fx) => string[] | Promise<string[]>): Promise<{ 
 }
 
 describe("storybloq land on the CLI (ISS-1432)", () => {
+  it("the templates were built isolated: every commit in them carries the fixture identity", () => {
+    for (const kind of ["repo", "separate"] as const) {
+      const tpl = templates.get(kind)!;
+      const ids = new Set(git(tpl.fx.repo, "log", "--all", "--format=%an <%ae> %cn <%ce>").trim().split("\n"));
+      expect([...ids]).toEqual(["Fixture <fixture@example.invalid> Fixture <fixture@example.invalid>"]);
+    }
+  });
+
   it("a copied fixture is its template: refs, hooks, config (but its own origin URL), HEAD and origin main, for each board kind", () => {
     for (const kind of ["repo", "separate"] as const) {
       const { fx, tpl } = copyOf(kind);

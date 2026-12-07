@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { threadDelivery } from "../bus/delivery-state.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   acknowledgeBusMessage,
@@ -166,7 +167,11 @@ export function registerBusTools(server: McpServer, pinnedRoot: string, onCall?:
       clientTaskId: ClientTaskIdSchema.describe("id from the storybloq-client-task marker"),
       threadId: ThreadIdSchema,
     },
-  }, (args) => invoke(async () => serializedThread(await getBusThread(pinnedRoot, args)), onCall));
+  }, (args) => invoke(async () => {
+    const folded = await getBusThread(pinnedRoot, args);
+    // ISS-1447: per-message delivery, a best-effort read-time observation (delivery-state.ts).
+    return { ...serializedThread(folded), delivery: await threadDelivery(pinnedRoot, folded) };
+  }, onCall));
 
   server.registerTool("storybloq_bus_thread_update", {
     description: "Apply one explicit park, resolve, or evidence-backed reopen transition to a participant Bus thread.",

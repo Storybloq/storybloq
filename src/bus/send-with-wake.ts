@@ -29,6 +29,7 @@ import {
   type BusSendResult,
 } from "./store.js";
 import { wakeAfterSend } from "./wake-runner.js";
+import { sendDelivery, type BusDeliveryState } from "./delivery-state.js";
 import { BUS_WAKE_TEXT, wakeTelemetry, wakeWanted } from "./wake.js";
 import { listEndpoints } from "./endpoints.js";
 
@@ -39,7 +40,8 @@ import { listEndpoints } from "./endpoints.js";
  * that never opted in, a send that committed no mail. Absence and a recorded
  * outcome are different facts and a reader must be able to tell them apart.
  */
-export type BusSendWithWakeResult = BusSendResult & { readonly wake?: string };
+/** ISS-1447: `delivery` is read after the wake, outside the store; see delivery-state.ts for what it does and does not prove. */
+export type BusSendWithWakeResult = BusSendResult & { readonly wake?: string; readonly delivery: BusDeliveryState };
 
 export async function sendBusMessageWithWake(
   root: string,
@@ -49,7 +51,9 @@ export async function sendBusMessageWithWake(
   // AFTER the send has resolved, never inside it. If this line is ever moved
   // above the await, or into `sendBusMessage`, the isolation is gone.
   const wake = await wakeForSend(root, sent);
-  return wake === null ? sent : { ...sent, wake };
+  // ISS-1447: after the wake, so an ack that lands during it reads acked.
+  const delivery = await sendDelivery(root, sent);
+  return wake === null ? { ...sent, delivery } : { ...sent, wake, delivery };
 }
 
 /**
@@ -78,7 +82,8 @@ export async function redeliverBusMessageWithWake(
   // AFTER the redelivery has resolved, never inside it, and NOT inside a try that
   // also covers the redelivery: a redeliver error must still reach the caller.
   const wake = await wakeForSend(root, sent);
-  return wake === null ? sent : { ...sent, wake };
+  const delivery = await sendDelivery(root, sent);
+  return wake === null ? { ...sent, delivery } : { ...sent, wake, delivery };
 }
 
 /**

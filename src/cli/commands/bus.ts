@@ -1,4 +1,5 @@
 import type { Argv } from "yargs";
+import { deliveryText, threadDelivery } from "../../bus/delivery-state.js";
 import {
   acknowledgeBusMessage,
   assertEndpointCaller,
@@ -1712,10 +1713,12 @@ export function registerBusCommand(yargs: Argv): Argv {
             // the wake did is a separate fact from whether the mail committed, and
             // a reader must not have to infer one from the other.
             const wake = typeof result.wake === "string" ? `\nWake: ${result.wake}.` : "";
+            // ISS-1447: its own line, after the wake, never folded into the send sentence.
+            const delivery = `\nDelivery: ${deliveryText(result.delivery)}.`;
             const summary = result.parked
               ? `Thread ${result.threadId} parked at hop ${result.hopCount}.${result.nextAction ? ` Redeliver with: storybloq bus redeliver --predecessor-thread ${result.nextAction.predecessorThreadId} --refused-entry-hash ${result.nextAction.refusedEntryHash}` : ""}`
               : `${result.replayed ? "Replayed" : "Sent"} message ${result.messageId} in thread ${result.threadId}.`;
-            const body = `${summary}${wake}`;
+            const body = `${summary}${wake}${delivery}`;
             return deprecation ? `${deprecation}\n${body}` : body;
           });
         },
@@ -1750,7 +1753,9 @@ export function registerBusCommand(yargs: Argv): Argv {
             // wake did and whether the mail committed are different facts, and a
             // reader must not have to infer one from the other.
             const wake = typeof result.wake === "string" ? `\nWake: ${result.wake}.` : "";
-            return `Redelivered onto thread ${result.threadId} as message ${result.messageId}${via}.${wake}`;
+            // ISS-1447: its own line, after the wake, never folded into the send sentence.
+            const delivery = `\nDelivery: ${deliveryText(result.delivery)}.`;
+            return `Redelivered onto thread ${result.threadId} as message ${result.messageId}${via}.${wake}${delivery}`;
           });
         },
       )
@@ -1816,15 +1821,18 @@ export function registerBusCommand(yargs: Argv): Argv {
               const format = formatValue(argv.format);
               await runBus(format, async (root) => {
                 const owned = await resolveOwnedEndpoint(root, identityFrom(argv as Record<string, unknown>));
-                return serializedThread(await getBusThread(root, {
+                const folded = await getBusThread(root, {
                   endpointId: owned.endpointId,
                   clientTaskId: owned.taskId,
                   threadId: argv["thread-id"] as string,
-                }));
+                });
+                // ISS-1447: per-message delivery, a best-effort read-time observation (delivery-state.ts).
+                return { ...serializedThread(folded), delivery: await threadDelivery(root, folded) };
               }, (thread) => [
                 `Thread ${thread.thread.threadId}: ${thread.thread.kind}`,
                 `State: ${thread.state} | Integrity: ${thread.integrity} | Hops: ${thread.hopCount}`,
                 `Entries: ${thread.validThroughSeq}`,
+                ...Object.entries(thread.delivery).map(([id, d]) => `Delivery ${id}: ${deliveryText(d)}`),
               ].join("\n"));
             },
           )

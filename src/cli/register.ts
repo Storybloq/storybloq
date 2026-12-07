@@ -4429,6 +4429,7 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   .option("answers-revision", { type: "number", describe: "With --answers: the checkpoint's revision" })
                   .option("answers-digest", { type: "string", describe: "With --answers: the checkpoint's digest" })
                   .option("answers-artifact", { type: "string", describe: "With --answers: the reviewed artifact (acceptance)" })
+                  .option("node", { type: "string", describe: "Node name (orchestrator only): record the ruling on that node's board" })
                   .options(RULING_NARRATIVE_OPTIONS)
                   .options(RULING_RELATION_OPTIONS),
                 {
@@ -4456,6 +4457,13 @@ export function registerRulingCommand(yargs: Argv): Argv {
               process.exitCode = ExitCode.USER_ERROR;
               return;
             }
+            // ISS-1429 commit 4: an explicit single-board write on a node, under allowNodeWrites.
+            const eff = resolveRootWithNode(root, argv.node as string | undefined, true, format);
+            if (!eff.ok) {
+              writeOutput(eff.output, format);
+              process.exitCode = ExitCode.USER_ERROR;
+              return;
+            }
             try {
               const result = await runBoardWrite(argv, format, async () => handleRulingCreate(
                 {
@@ -4471,11 +4479,11 @@ export function registerRulingCommand(yargs: Argv): Argv {
                   ...answerArgs(argv),
                 },
                 format,
-                root,
+                eff.root,
               ));
               writeOutput(result.output, format);
               process.exitCode = result.exitCode ?? ExitCode.OK;
-              if (process.exitCode === ExitCode.OK) await (await import("./commands/projection.js")).refreshProjectionAfterWrite(root);
+              if (process.exitCode === ExitCode.OK) await (await import("./commands/projection.js")).refreshProjectionAfterWrite(eff.root);
             } catch (err: unknown) {
               if (err instanceof CliValidationError) {
                 writeOutput(formatError(err.code, err.message, format), format);

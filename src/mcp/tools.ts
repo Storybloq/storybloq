@@ -1567,8 +1567,13 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       supersedes: rulingSupersedes,
       extends: rulingExtends,
       unrelated: rulingUnrelated,
+      node: nodeParam,
     },
-  }, (args) => runMcpWriteTool(pinnedRoot, (root, format) =>
+  }, (args) => {
+    // ISS-1429 commit 4: an explicit single-board write on a node, under allowNodeWrites.
+    const eff = resolveEffectiveRootForWrite(pinnedRoot, args.node);
+    if ("content" in eff) return eff;
+    return runMcpWriteTool(pinnedRoot, (root, format) =>
     handleRulingCreate(
       {
         text: args.text,
@@ -1590,7 +1595,8 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
       format,
       root,
     ),
-  ));
+    eff.root, boardLabelFor(pinnedRoot, args.node));
+  });
 
   registerWriteTool(server, "storybloq_ruling_supersede", {
     description:

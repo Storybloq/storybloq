@@ -349,3 +349,57 @@ describe("ISS-1429 T5: issue update --node on the CLI", () => {
     expect(cites(node, "issue", "ISS-001")).toEqual(["r-aaaaaaaaaaaaaaaa"]);
   });
 });
+
+describe("ISS-1429 commit 4: an explicit node on create is a single-board write under allowNodeWrites", () => {
+  const allowNodeWrites = async (root: string) => {
+    const cfgPath = join(root, ".story", "config.json");
+    const cfg = JSON.parse(await readFile(cfgPath, "utf-8"));
+    cfg.federation = { ...(cfg.federation ?? {}), allowNodeWrites: true };
+    await writeFile(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+  };
+
+  it("CLI --node writes the ruling into the node's board only, and a bare cite there names the node's item", async () => {
+    const { root, node } = await federation();
+    await allowNodeWrites(root);
+    const res = json(root, "ruling", "create", ...RULE, "--node", "health", "--cites", "T-002");
+    expect(res.error, JSON.stringify(res.error)).toBeUndefined();
+    expect(await rulingFiles(node)).toHaveLength(1);
+    expect(await rulingFiles(root)).toEqual([]);
+    expect(cites(node, "ticket", "T-002")).toEqual([res.data.id]);
+    expect(res.data.toCite).toBeUndefined();
+  });
+
+  it("CLI --node is refused while node writes are disabled, and nothing is written on either board", async () => {
+    const { root, node } = await federation();
+    const res = json(root, "ruling", "create", ...RULE, "--node", "health");
+    expect(res.error.message).toContain("Node writes are disabled");
+    expect([await rulingFiles(root), await rulingFiles(node)]).toEqual([[], []]);
+  });
+
+  it("CLI --node is refused on a board that is not an orchestrator; --node . is the orchestrator's own board", async () => {
+    const { root, node } = await federation();
+    const onNode = json(node, "ruling", "create", ...RULE, "--node", "health");
+    expect(onNode.error).toBeDefined();
+    expect(await rulingFiles(node)).toEqual([]);
+    expect(json(root, "ruling", "create", ...RULE, "--node", ".").error).toBeUndefined();
+    expect(await rulingFiles(root)).toHaveLength(1);
+  });
+
+  it("MCP node on storybloq_ruling_write create writes on the node; refused while node writes are disabled", async () => {
+    const { root, node } = await federation();
+    const base = { action: "create", text: "Use the shared cache for both apps.", context: "Which cache should the apps use?", attribution: "owner-direct", date: "2026-12-06", clientTaskId: "iss1429", node: "health" };
+    const c1 = await mcp(root);
+    const refused = await c1.callTool({ name: "storybloq_ruling_write", arguments: base });
+    await c1.close();
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain("Node writes disabled");
+    expect(await rulingFiles(node)).toEqual([]);
+    await allowNodeWrites(root);
+    const c2 = await mcp(root);
+    const done = await c2.callTool({ name: "storybloq_ruling_write", arguments: base });
+    await c2.close();
+    expect(done.isError ?? false, text(done)).toBe(false);
+    expect(await rulingFiles(node)).toHaveLength(1);
+    expect(await rulingFiles(root)).toEqual([]);
+  });
+});

@@ -289,7 +289,8 @@ describe("T-486 U2 collision fixture: stored keys are preserved byte for byte", 
 // --- merge group and protected keys ----------------------------------------
 
 describe("T-486 U2 merge: resolutionKind is in ticket-status (G1)", () => {
-  const MEMBERS = ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "resolutionKind"];
+  // ISS-1436 H2: the guided stamp rides in the same coupled group.
+  const MEMBERS = ["status", "completedDate", "lifecycle", "ownerCheckpoint", "checkpointEvidence", "checkpointEvidenceMode", "resolutionKind"];
 
   /** The merged group is our side member for member; a member ours lacks stays absent. */
   const groupIsOurs = (merged: Record<string, unknown>, ours: Record<string, unknown>) => {

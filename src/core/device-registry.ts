@@ -8,23 +8,34 @@
  * trust anchor). Holders are sessions from the task-identity resolver.
  *
  * Every hold, return and clear reads, decides and replaces inside one lock
- * (the path-based project-lock primitive), and verifies the lock is still
- * ours immediately before publishing. A record that cannot be read as a valid
- * record is UNAVAILABLE, never unheld. Reads are capped by a read loop, not by
- * a size check, and the directory is enumerated with an entry budget.
+ * (the path-based project-lock primitive). The new record is staged and
+ * fsynced in a temp file this call created; immediately before the rename the
+ * lock is verified as still ours and the devices directory as the one
+ * validated, and on any failure only that temp file is removed. A record that
+ * cannot be read as a valid record is UNAVAILABLE, never unheld. Reads are
+ * capped by a read loop, not by a size check, and the directory scan has a
+ * budget over every entry examined.
+ *
+ * The base is the machine-wide directory canonicalised ONCE with realpath: a
+ * symlinked ancestor (a dotfile manager linking ~/.claude, or an overridden
+ * STORYBLOQ_GLOBAL_DIR) is a legitimate setup and is followed. Beneath that
+ * base, `devices` must be a real directory, never a symlink, and its dev and
+ * inode are re-checked under the lock before publication.
  */
 import * as fs from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { storybloqGlobalDir } from "./global-config.js";
 import { acquireProjectLockAsync, releaseProjectLock, verifyProjectLockOwnership, type ProjectLockHandle } from "./project-lock.js";
-import { durableWrite } from "../bus/io.js";
 import { sanitizeDisplayText } from "./display-text.js";
 import { inspectProcessIdentitySync } from "./process-identity.js";
 import { CliValidationError } from "../cli/helpers.js";
 
 export const DEVICE_RECORD_MAX_BYTES = 16_384;
 export const DEVICE_LIST_BUDGET = 200;
+/** W3: directory entries examined per scan, whatever their names; separate from the records returned. */
+export const DEVICE_SCAN_BUDGET = 1_000;
 export const DEVICE_LOCK_DEADLINE_MS = 5_000;
 
 /** Test-only seams (never set outside tests): a shorter lock deadline and a hook just before publishing. */
@@ -53,6 +64,8 @@ const checkLabel = (v: string) => checkStoredText("label", v, LABEL_RE, 40);
 const checkNote = (field: string, v: string) => checkStoredText(field, v, TEXT_RE, 200);
 
 const HolderSchema = z.object({ client: z.enum(["claude", "codex"]), id: z.string().min(1).max(128) }).strict();
+/** W4: a bounded ISO timestamp as written by new Date().toISOString(). */
+const IsoTime = z.string().max(30).regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/).refine((v) => !Number.isNaN(Date.parse(v)));
 export type DeviceHolder = z.infer<typeof HolderSchema>;
 const RecordSchema = z.object({
   schemaVersion: z.literal(1),
@@ -60,10 +73,10 @@ const RecordSchema = z.object({
   kind: z.enum(DEVICE_KINDS),
   label: z.string().regex(LABEL_RE),
   holder: HolderSchema.nullable(),
-  heldSince: z.string().nullable(),
-  lastReturn: z.object({ at: z.string(), by: HolderSchema, check: z.string().max(200) }).strict().nullable(),
-  lastClear: z.object({ at: z.string(), previousHolder: HolderSchema, reason: z.string().max(200), check: z.string().max(200) }).strict().nullable(),
-}).strict();
+  heldSince: IsoTime.nullable(),
+  lastReturn: z.object({ at: IsoTime, by: HolderSchema, check: z.string().max(200) }).strict().nullable(),
+  lastClear: z.object({ at: IsoTime, previousHolder: HolderSchema, reason: z.string().max(200), check: z.string().max(200) }).strict().nullable(),
+}).strict().refine((r) => (r.holder === null) === (r.heldSince === null), { message: "holder and heldSince must be present together" });
 export type DeviceRecord = z.infer<typeof RecordSchema>;
 
 export type DeviceEntry =
@@ -85,19 +98,47 @@ function lstatKind(path: string): "absent" | "dir" | "other" {
   }
 }
 
-/** Each directory component must be a real directory; created 0700 when missing (only when `create`). */
-function ensureStore(root: string, create: boolean): boolean {
-  const parent = join(root, "..");
-  for (const dir of [parent, root]) {
-    const kind = lstatKind(dir);
-    if (kind === "other") refuse(`${sanitizeDisplayText(dir, 200)} is not a real directory; device custody refuses symlinks and files here`);
-    if (kind === "absent") {
-      if (!create) return false;
-      fs.mkdirSync(dir, { mode: 0o700, recursive: dir === parent });
-      if (lstatKind(dir) !== "dir") refuse(`${sanitizeDisplayText(dir, 200)} could not be created as a real directory`);
-    }
+interface StoreDir { readonly root: string; readonly dev: number; readonly ino: number }
+
+/**
+ * W2: canonicalise the base (the parent of `root`) once with realpath, then
+ * require `devices` beneath it to be a real directory. Returns null when the
+ * store is absent and `create` is false.
+ */
+function ensureStore(root: string, create: boolean): StoreDir | null {
+  let base = dirname(root);
+  if (lstatKind(base) === "absent") {
+    if (!create) return null;
+    fs.mkdirSync(base, { mode: 0o700, recursive: true });
   }
-  return true;
+  try {
+    base = fs.realpathSync(base);
+  } catch {
+    refuse(`${sanitizeDisplayText(base, 200)} cannot be resolved; device custody needs a readable machine-wide directory`);
+  }
+  if (!fs.statSync(base).isDirectory()) refuse(`${sanitizeDisplayText(base, 200)} is not a directory`);
+  const devices = join(base, basename(root));
+  let kind = lstatKind(devices);
+  if (kind === "other") refuse(`${sanitizeDisplayText(devices, 200)} is not a real directory; device custody refuses symlinks and files here`);
+  if (kind === "absent") {
+    if (!create) return null;
+    fs.mkdirSync(devices, { mode: 0o700 });
+    kind = lstatKind(devices);
+    if (kind !== "dir") refuse(`${sanitizeDisplayText(devices, 200)} could not be created as a real directory`);
+  }
+  const st = fs.lstatSync(devices);
+  return { root: devices, dev: st.dev, ino: st.ino };
+}
+
+/** null while `dir` is still the real directory validated; else the refusal reason. */
+function storeChanged(dir: StoreDir): string | null {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir.root);
+  } catch {
+    return `${dir.root} disappeared`;
+  }
+  return st.isSymbolicLink() || !st.isDirectory() || st.dev !== dir.dev || st.ino !== dir.ino ? `${dir.root} was replaced` : null;
 }
 
 /** V2: a read loop capped at max plus one byte; growth past the cap is overflow, never truncation. */
@@ -148,21 +189,32 @@ function readEntry(root: string, id: string): DeviceEntry | null {
 }
 
 /**
- * V2/V3: enumerate with an entry budget, never following, and classify each
- * candidate. Lock and temp files are excluded; anything else named `<id>.json`
+ * V2/V3/W3: enumerate without following, with a scan budget over EVERY entry
+ * examined (abandoned temps included) and a separate budget of records
+ * returned. Lock and temp files are never records; anything named `<id>.json`
  * that is not a valid record is listed UNAVAILABLE rather than skipped.
  */
-export function listDevices(root = deviceStoreRoot()): { entries: DeviceEntry[]; complete: boolean; seen: number } {
-  if (!ensureStore(root, false)) return { entries: [], complete: true, seen: 0 };
-  const dir = fs.opendirSync(root);
+export function listDevices(root = deviceStoreRoot()): { entries: DeviceEntry[]; complete: boolean; examined: number } {
+  const store = ensureStore(root, false);
+  if (!store) return { entries: [], complete: true, examined: 0 };
+  const dir = fs.opendirSync(store.root);
   const ids: string[] = [];
   let complete = true;
+  let examined = 0;
   try {
-    for (let e = dir.readSync(); e !== null; e = dir.readSync()) {
+    for (;;) {
+      if (examined >= DEVICE_SCAN_BUDGET) {
+        if (dir.readSync() !== null) complete = false;
+        break;
+      }
+      const e = dir.readSync();
+      if (e === null) break;
+      examined++;
       const m = /^([a-z][a-z0-9_-]{0,63})\.json$/.exec(e.name);
       if (!m) continue;
       if (ids.length >= DEVICE_LIST_BUDGET) {
         complete = false;
+        examined--; // this entry is neither listed nor counted as examined
         break;
       }
       ids.push(m[1]!);
@@ -171,13 +223,13 @@ export function listDevices(root = deviceStoreRoot()): { entries: DeviceEntry[];
     dir.closeSync();
   }
   ids.sort();
-  return { entries: ids.map((id) => readEntry(root, id) ?? { id, state: "unavailable", reason: "the record vanished while listing" }), complete, seen: ids.length };
+  return { entries: ids.map((id) => readEntry(store.root, id) ?? { id, state: "unavailable", reason: "the record vanished while listing" }), complete, examined };
 }
 
 export function getDevice(id: string, root = deviceStoreRoot()): DeviceEntry | null {
   checkId(id);
-  if (!ensureStore(root, false)) return null;
-  return readEntry(root, id);
+  const store = ensureStore(root, false);
+  return store ? readEntry(store.root, id) : null;
 }
 
 /** V1: keep the primitive's distinctions; name the manual step for the unrecoverable cases. */
@@ -209,9 +261,55 @@ function lockOwner(lockPath: string): "alive" | "dead" | "unknown" {
   }
 }
 
-async function underLock<T>(root: string, fn: (publish: (record: DeviceRecord) => Promise<void>) => Promise<T>): Promise<T> {
-  ensureStore(root, true);
-  const lockPath = join(root, ".lock");
+const TEMP_FLAGS = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW;
+
+/** Remove `path` only while it is still the temp file this call created (the T-569 removeOwn rule). */
+function removeOwnTemp(path: string, own: { dev: number; ino: number }): void {
+  try {
+    const st = fs.lstatSync(path);
+    if (st.isFile() && st.dev === own.dev && st.ino === own.ino) fs.unlinkSync(path);
+  } catch {
+    /* gone already, or unreadable: never remove what is not provably ours */
+  }
+}
+
+/**
+ * W1: stage and fsync the record in a temp file this call created, then,
+ * immediately before the rename, verify the lock and the directory identity.
+ */
+function publishRecord(store: StoreDir, handle: ProjectLockHandle, record: DeviceRecord): void {
+  const target = join(store.root, `${record.id}.json`);
+  const temp = `${target}.tmp.${process.pid}.${randomUUID()}`;
+  const fd = fs.openSync(temp, TEMP_FLAGS, 0o600);
+  let own: { dev: number; ino: number };
+  try {
+    const st = fs.fstatSync(fd);
+    own = { dev: st.dev, ino: st.ino };
+    fs.writeSync(fd, `${JSON.stringify(record, null, 2)}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  __deviceRegistryTestHooks.beforePublish?.();
+  const changed = storeChanged(store);
+  if (changed || !verifyProjectLockOwnership(handle)) {
+    removeOwnTemp(temp, own);
+    refuse(changed
+      ? `device registry directory ${sanitizeDisplayText(changed, 300)} after the lock was taken; nothing was written`
+      : "device registry lock was lost before publishing; nothing was written");
+  }
+  fs.renameSync(temp, target);
+  try {
+    const dfd = fs.openSync(store.root, fs.constants.O_RDONLY);
+    try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); }
+  } catch {
+    /* directory fsync is best-effort on platforms that refuse it */
+  }
+}
+
+async function underLock<T>(root: string, fn: (store: StoreDir, publish: (record: DeviceRecord) => Promise<void>) => Promise<T>): Promise<T> {
+  const store = ensureStore(root, true)!;
+  const lockPath = join(store.root, ".lock");
   let handle: ProjectLockHandle;
   try {
     handle = await acquireProjectLockAsync(lockPath, { deadlineMs: __deviceRegistryTestHooks.deadlineMs ?? DEVICE_LOCK_DEADLINE_MS });
@@ -219,13 +317,9 @@ async function underLock<T>(root: string, fn: (publish: (record: DeviceRecord) =
     lockFailure(lockPath, err);
   }
   try {
-    return await fn(async (record) => {
-      __deviceRegistryTestHooks.beforePublish?.();
-      if (!verifyProjectLockOwnership(handle)) refuse("device registry lock was lost before publishing; nothing was written");
-      const target = join(root, `${record.id}.json`);
-      await durableWrite(target, `${JSON.stringify(record, null, 2)}\n`);
-      fs.chmodSync(target, 0o600);
-    });
+    const changed = storeChanged(store);
+    if (changed) refuse(`device registry directory ${sanitizeDisplayText(changed, 300)} before the lock was taken; nothing was written`);
+    return await fn(store, async (record) => publishRecord(store, handle, record));
   } finally {
     releaseProjectLock(handle);
   }
@@ -248,14 +342,14 @@ export async function holdDevice(actor: DeviceHolder | null, input: HoldInput, r
   if (!actor) refuse("Hold needs a resolved client task id; none was resolved (pass clientTaskId)");
   checkId(input.id);
   if (input.label !== undefined) checkLabel(input.label);
-  return underLock(root, async (publish) => {
-    const existing = usable(readEntry(root, input.id), input.id);
+  return underLock(root, async (store, publish) => {
+    const existing = usable(readEntry(store.root, input.id), input.id);
     if (existing) {
       if ((input.kind !== undefined && input.kind !== existing.kind) || (input.label !== undefined && input.label !== existing.label)) {
         refuse(`device ${input.id} is registered as ${existing.kind} "${sanitizeDisplayText(existing.label, 40)}"; a different kind or label is refused`);
       }
       if (same(existing.holder, actor)) return { record: existing, changed: false };
-      if (existing.holder) refuse(`device ${input.id} is held by ${shownHolder(existing.holder)} since ${existing.heldSince}; it must be returned first`);
+      if (existing.holder) refuse(`device ${input.id} is held by ${shownHolder(existing.holder)} since ${sanitizeDisplayText(existing.heldSince ?? "", 30)}; it must be returned first`);
       const record: DeviceRecord = { ...existing, holder: { client: actor.client, id: actor.id }, heldSince: now };
       await publish(record);
       return { record, changed: true };
@@ -272,8 +366,8 @@ export async function returnDevice(actor: DeviceHolder | null, id: string, check
   checkId(id);
   if (check === undefined) refuse("Return needs check: a short description of the verification done (for example, no runner process for 10 s)");
   checkNote("check", check);
-  return underLock(root, async (publish) => {
-    const existing = usable(readEntry(root, id), id);
+  return underLock(root, async (store, publish) => {
+    const existing = usable(readEntry(store.root, id), id);
     if (!existing) refuse(`no device ${id} is registered`);
     if (!existing.holder) refuse(`device ${id} is not held; nothing to return`);
     if (!same(existing.holder, actor)) refuse(`device ${id} is held by ${shownHolder(existing.holder)}, not by the caller; only the holder returns it`);
@@ -288,8 +382,8 @@ export async function clearDevice(id: string, reason: string, check: string, roo
   checkId(id);
   checkNote("reason", reason);
   checkNote("check", check);
-  return underLock(root, async (publish) => {
-    const existing = usable(readEntry(root, id), id);
+  return underLock(root, async (store, publish) => {
+    const existing = usable(readEntry(store.root, id), id);
     if (!existing) refuse(`no device ${id} is registered`);
     if (!existing.holder) refuse(`device ${id} is not held; nothing to clear`);
     const record: DeviceRecord = { ...existing, holder: null, heldSince: null, lastClear: { at: now, previousHolder: existing.holder, reason, check } };
@@ -313,5 +407,5 @@ export function describeEntry(e: DeviceEntry, liveness?: Liveness): string {
   const what = `${r.id} (${r.kind}, "${sanitizeDisplayText(r.label, 40)}")`;
   if (!r.holder) return `${what}: registered, not held`;
   const live = liveness === undefined ? "" : liveness === "unknown" ? "; liveness unknown from this checkout" : `; holder session is ${liveness} on this checkout's roster`;
-  return `${what}: held by ${shownHolder(r.holder)} since ${r.heldSince}${live}`;
+  return `${what}: held by ${shownHolder(r.holder)} since ${sanitizeDisplayText(r.heldSince ?? "", 30)}${live}`;
 }

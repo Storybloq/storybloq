@@ -22,6 +22,7 @@ import { acquireProjectLockAsync, releaseProjectLock } from "../../src/core/proj
 import {
   __deviceRegistryTestHooks,
   DEVICE_LIST_BUDGET,
+  DEVICE_SCAN_BUDGET,
   clearDevice,
   deviceStoreRoot,
   getDevice,
@@ -241,6 +242,22 @@ describe("V1: lock failures keep their distinctions", () => {
     };
     await expect(holdDevice(B, { id: "flip5" }, store)).rejects.toThrow(/lock was lost before publishing; nothing was written/);
     expect(bytes()).toBe(before);
+    expect(fs.readdirSync(store).filter((n) => n.includes(".tmp."))).toEqual([]);
+  });
+
+  it("W1: the record is staged and fsynced before the lock check, and a lock replaced after staging leaves the record unchanged", async () => {
+    await prepared();
+    const before = bytes();
+    let staged: string[] = [];
+    __deviceRegistryTestHooks.beforePublish = () => {
+      staged = fs.readdirSync(store).filter((n) => n.startsWith("flip5.json.tmp."));
+      fs.unlinkSync(lockPath());
+      fs.writeFileSync(lockPath(), body(process.pid));
+    };
+    await expect(holdDevice(B, { id: "flip5" }, store)).rejects.toThrow(/nothing was written/);
+    expect(staged).toHaveLength(1);
+    expect(bytes()).toBe(before);
+    expect(fs.existsSync(join(store, staged[0]!))).toBe(false);
   });
 });
 
@@ -263,6 +280,46 @@ describe("unavailable records (D10, D11, V3)", () => {
     expect(listed).toContain("pipe: unavailable (the record is not a regular file)");
     expect(listed).toContain("link: unavailable (the record is a symlink)");
     expect(listed).not.toContain(".lock");
+  });
+
+  it("W2: a symlinked ancestor of the store is followed once, and the record lands in the real target", async () => {
+    const real = join(globalDir, "real-home");
+    fs.mkdirSync(real);
+    const linked = join(globalDir, "linked-home");
+    fs.symlinkSync(real, linked);
+    vi.stubEnv("STORYBLOQ_GLOBAL_DIR", linked);
+    await handleDevice("hold", { ...first, clientTaskId: A.id }, { projectRoot: null });
+    expect(fs.existsSync(join(real, "devices", "flip5.json"))).toBe(true);
+    expect(fs.lstatSync(join(real, "devices")).isDirectory()).toBe(true);
+  });
+
+  it("W2: the base is canonicalised once, so retargeting the ancestor link mid-operation does not move the write", async () => {
+    const [one, two] = [join(globalDir, "one"), join(globalDir, "two")];
+    fs.mkdirSync(one);
+    fs.mkdirSync(join(two, "devices"), { recursive: true, mode: 0o700 });
+    const linked = join(globalDir, "linked-home");
+    fs.symlinkSync(one, linked);
+    const linkedStore = join(linked, "devices");
+    __deviceRegistryTestHooks.beforePublish = () => {
+      fs.unlinkSync(linked);
+      fs.symlinkSync(two, linked);
+    };
+    await holdDevice(A, first, linkedStore);
+    expect(fs.existsSync(join(one, "devices", "flip5.json"))).toBe(true);
+    expect(fs.existsSync(join(two, "devices", "flip5.json"))).toBe(false);
+  });
+
+  it("W2: the devices directory replaced after the lock is taken refuses, nothing written", async () => {
+    await holdDevice(A, first, store);
+    await returnDevice(A, "flip5", "ok", store);
+    const before = bytes();
+    __deviceRegistryTestHooks.beforePublish = () => {
+      fs.renameSync(store, `${store}-old`);
+      fs.mkdirSync(store, { mode: 0o700 });
+    };
+    await expect(holdDevice(B, { id: "flip5" }, store)).rejects.toThrow(/was replaced after the lock was taken; nothing was written/);
+    expect(fs.readFileSync(join(`${store}-old`, "flip5.json"), "utf8")).toBe(before);
+    expect(fs.existsSync(recordPath())).toBe(false);
   });
 
   it("a symlinked devices directory is refused", async () => {
@@ -296,7 +353,36 @@ describe("V2: bounds", () => {
     expect(r.complete).toBe(false);
     expect(r.entries).toHaveLength(DEVICE_LIST_BUDGET);
     const out = await handleDevice("list", {}, { storeRoot: store, projectRoot: null });
-    expect(out).toContain(`List incomplete: showing ${DEVICE_LIST_BUDGET}; at least ${DEVICE_LIST_BUDGET + 1} records exist.`);
+    expect(out).toContain(`List incomplete: stopped after examining ${DEVICE_LIST_BUDGET} directory entries; the entries after them were not examined.`);
+  });
+
+  it("W3: the scan budget counts every entry, so a directory of abandoned temps still stops and says so with no device collected", async () => {
+    fs.mkdirSync(store, { recursive: true, mode: 0o700 });
+    for (let i = 0; i <= DEVICE_SCAN_BUDGET; i++) fs.writeFileSync(join(store, `x.json.tmp.1.${i}`), "");
+    const r = listDevices(store);
+    expect(r).toMatchObject({ complete: false, examined: DEVICE_SCAN_BUDGET });
+    expect(r.entries).toHaveLength(0);
+    const out = await handleDevice("list", {}, { storeRoot: store, projectRoot: null });
+    expect(out).toContain("No devices were found in the entries examined.");
+    expect(out).toContain(`List incomplete: stopped after examining ${DEVICE_SCAN_BUDGET} directory entries; the entries after them were not examined.`);
+    expect(out).not.toMatch(/records exist|devices exist/);
+  });
+});
+
+describe("W4: timestamps", () => {
+  const base = { schemaVersion: 1, id: "flip5", kind: "phone", label: "Flip", lastReturn: null, lastClear: null };
+  it.each([
+    ["control characters in heldSince", { ...base, holder: A, heldSince: "2026-12-07T00:00:00Z\u001b[31mX" }],
+    ["a non-ISO heldSince", { ...base, holder: A, heldSince: "yesterday" }],
+    ["a holder without heldSince", { ...base, holder: A, heldSince: null }],
+    ["heldSince without a holder", { ...base, holder: null, heldSince: "2026-12-07T00:00:00.000Z" }],
+  ])("%s is UNAVAILABLE and never echoed", async (_n, record) => {
+    fs.mkdirSync(store, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(recordPath(), JSON.stringify(record));
+    const out = await handleDevice("who", { id: "flip5" }, { storeRoot: store, projectRoot: null });
+    expect(out).toBe("flip5: unavailable (the record does not match the device schema)");
+    expect(out).not.toContain("\u001b");
+    await expect(holdDevice(B, { id: "flip5" }, store)).rejects.toThrow(/is unavailable/);
   });
 });
 

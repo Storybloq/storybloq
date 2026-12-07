@@ -75,10 +75,10 @@ export async function handleDevice(action: DeviceAction, args: DeviceArgs, deps:
       return describeEntry(entry, entry.state === "ok" && entry.record.holder ? liveness(entry.record.holder) : undefined);
     }
     case "list": {
-      const { entries, complete, seen } = listDevices(root);
-      if (entries.length === 0) return "No devices are registered on this machine.";
+      const { entries, complete, examined } = listDevices(root);
       const lines = entries.map((e) => `- ${describeEntry(e, e.state === "ok" && e.record.holder ? liveness(e.record.holder) : undefined)}`);
-      if (!complete) lines.push(`List incomplete: showing ${seen}; at least ${seen + 1} records exist.`);
+      if (entries.length === 0) lines.push(complete ? "No devices are registered on this machine." : "No devices were found in the entries examined.");
+      if (!complete) lines.push(`List incomplete: stopped after examining ${examined} directory entries; the entries after them were not examined.`);
       return lines.join("\n");
     }
   }

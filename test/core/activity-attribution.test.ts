@@ -65,11 +65,11 @@ describe("attribution (3.2)", () => {
     expect(cp.map((r) => [r.change, r.writer, r.eventIndex])).toEqual([["checkpoint resolved", "owner@example.test", 1]]);
   });
 
-  it("R6: an arrangement gives only its record-level rows: a receipt is a pen row relaying its source; assignments and duet events give no rows", () => {
+  it("R6: an arrangement gives only its plain row: no rebind, receipt, assignment or duet event rows", () => {
     const pen = { client: "claude", id: "pen-1" };
     const worker = { client: "claude", id: "worker-1" };
     const out = rows(input("arrangement", {
-      createdDate: "2026-11-01", createdBy: "claude:pen-1",
+      createdDate: "2026-11-01", createdBy: "claude:pen-1", updatedAt: "2026-12-06T10:00:00Z",
       rebind: { role: "pen", from: { client: "claude", identityAnchor: "pen-0" }, to: { client: "claude", identityAnchor: "pen-1" }, recordedBy: pen, at: "2026-12-06T07:00:00Z", evidence: "x", penLiveness: "live" },
       communicationReceipts: [{ observedAt: "2026-12-06T08:00:00Z", source: worker, recorder: pen }],
       coordinationCheckpoint: { pen, worker, assignments: [{
@@ -77,10 +77,7 @@ describe("attribution (3.2)", () => {
         events: ["progress", "question", "report"].map((k, i) => ({ input: { id: `e${i}`, kind: k }, recordedAt: `2026-12-06T09:0${i}:00Z` })),
       }] },
     }));
-    expect(out.map((r) => [r.change, r.writer, r.relayedWorker ?? null])).toEqual([
-      ["rebind", "claude:pen-1", null],
-      ["communication receipt", "claude:pen-1", "claude:worker-1"],
-    ]);
+    expect(out.map((r) => [r.change, r.writer, r.unattributed ?? null])).toEqual([["updated", null, "no modifier field"]]);
   });
 
   it("R7: a seat matches only on client plus identity anchor; a display name or a bare anchor never does", () => {
@@ -175,17 +172,12 @@ describe("ordering, grouping and bounds (3.5, 3.7)", () => {
 describe("review fixes (B2, B3)", () => {
   const scan = (recs: RecordInput[], maxEvents?: number) => scanNode("this", recs, W, 20_000, maxEvents);
 
-  it("B2b (Codex R2): malformed entries are charged to the budget, and a long log is never read past it", () => {
+  it("B2b (Codex R2): malformed checkpoint entries are charged to the budget, and a long history is never read past it", () => {
     let gets = 0;
     const counted = <T extends object>(arr: T) => new Proxy(arr, { get(t, k, r) { if (typeof k === "string" && /^\d+$/.test(k)) gets++; return Reflect.get(t, k, r); } });
     const junk = counted(Array.from({ length: 1_000_000 }, (_, i) => i));
     const cpScan = scan([input("checkpoint", { ownerCheckpoint: { history: junk } }, "b1:c-junk")], 50);
     expect(cpScan).toMatchObject({ state: "partial", eventsTruncated: true });
-    expect(gets).toBeLessThanOrEqual(60);
-    gets = 0;
-    const junkR = counted(Array.from({ length: 1_000_000 }, (_, i) => i));
-    const recScan = scan([input("arrangement", { id: "a-r", createdDate: "2026-11-01", communicationReceipts: junkR }, "b1:a-r")], 50);
-    expect(recScan).toMatchObject({ state: "partial", eventsTruncated: true });
     expect(gets).toBeLessThanOrEqual(60);
   });
 

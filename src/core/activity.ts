@@ -254,8 +254,6 @@ export interface ActivityRow {
   readonly alsoInWindow?: { readonly change: string; readonly by: string | null; readonly time: RowTime };
   /** Event-log rows: the event's index in its log. */
   readonly eventIndex?: number;
-  /** A worker whose activity this pen-recorded event relays (progress, question, report, or a receipt's source). */
-  readonly relayedWorker?: string;
 }
 
 /** A stored identity as the ledger's `client:id` string; a plain string as stored. */
@@ -403,24 +401,6 @@ export function recordRows(input: RecordInput, w: ActivityWindow, budget?: Event
     return out;
   }
   for (const r of plainRow(input, w)) out.push(r);
-  if (kind !== "arrangement") return out;
-  // An arrangement contributes only its record-level rows: the plain row, its
-  // rebind and its communication receipts, none of which a successor carries.
-  // Assignment and duet event rows are not in this version of the view.
-  let index = 0;
-  const rb = rec.rebind;
-  if (rb !== undefined) {
-    if (!take(budget)) return out;
-    if (isRecord(rb)) push(eventRow(input, kind, "rebind", rb.at, "rebind.at", { by: rb.recordedBy, source: "rebind.recordedBy" }, index++, w));
-  }
-  const receipts = Array.isArray(rec.communicationReceipts) ? rec.communicationReceipts : [];
-  for (let i = 0; i < receipts.length; i++) {
-    if (!take(budget)) return out;
-    const r = receipts[i];
-    if (!isRecord(r)) continue;
-    const source = writerString(r.source);
-    push(eventRow(input, kind, "communication receipt", r.observedAt, "communicationReceipts[].observedAt", { by: r.recorder, source: "communicationReceipts[].recorder" }, index++, w, source ? { relayedWorker: source } : {}));
-  }
   return out;
 }
 
@@ -472,7 +452,7 @@ export function scanNode(node: string, records: Iterable<RecordInput>, w: Activi
     visited++;
     const t = classifyRecordTime(input.kind, input.rec, w, input.mtimeMs);
     if (t.kind === "observation") observations.push({ ...input, mtime: t.mtime });
-    else if (t.kind === "activity" || input.kind === "ruling" || input.kind === "checkpoint" || input.kind === "arrangement") {
+    else if (t.kind === "activity" || input.kind === "ruling" || input.kind === "checkpoint") {
       for (const r of recordRows(input, w, budget)) rows.push(r);
     }
     if (budget.exhausted) { state = "partial"; break; }

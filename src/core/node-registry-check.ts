@@ -1,9 +1,12 @@
 /**
  * ISS-1484 (a): an advisory check of the federation node registry (the
- * orchestrator's `config.nodes`) against the filesystem. It never reads a
- * file inside a node: the node's `.story` and `.story/config.json` are only
- * classified by lstat, which never follows a symlink, and `.git` is only
- * lstat-ed. Findings are advice (warning, or info for the budget line), never
+ * orchestrator's `config.nodes`) against the filesystem. It never opens or
+ * reads a file in a node: the node's `.git`, `.story` and `.story/config.json`
+ * are only classified by lstat, so the final component is never followed.
+ * lstat does follow intermediate components: a `.story` swapped for a
+ * symlink during the check is detected by identity (its dev and ino are
+ * compared before and after), not prevented, and is reported as unreadable,
+ * never ok and never with init. Findings are advice (warning, or info for the budget line), never
  * errors, and a command is offered only for a key the CLI itself accepts.
  */
 import { lstatSync } from "node:fs";
@@ -28,22 +31,25 @@ export interface NodeRegistryFinding {
 }
 
 type Kind = "absent" | "dir" | "file" | "symlink" | "other" | { error: string };
+/** One lstat: the kind, and the identity (dev:ino) when the entry exists. */
+export interface Stat { readonly kind: Kind; readonly id: string | null }
 
 export interface NodeRegistryDeps {
   readonly resolve: (rawPath: string, orchestratorRoot: string) => ResolvedNode;
-  readonly lstat: (path: string) => Kind;
+  readonly lstat: (path: string) => Stat;
 }
 
-function lstatKind(path: string): Kind {
+function lstatKind(path: string): Stat {
   try {
     const st = lstatSync(path);
-    if (st.isSymbolicLink()) return "symlink";
-    if (st.isDirectory()) return "dir";
-    if (st.isFile()) return "file";
-    return "other";
+    const id = `${st.dev}:${st.ino}`;
+    if (st.isSymbolicLink()) return { kind: "symlink", id };
+    if (st.isDirectory()) return { kind: "dir", id };
+    if (st.isFile()) return { kind: "file", id };
+    return { kind: "other", id };
   } catch (err: unknown) {
     const code = (err as { code?: string } | null)?.code;
-    return code === "ENOENT" ? "absent" : { error: code ?? "unknown error" };
+    return { kind: code === "ENOENT" ? "absent" : { error: code ?? "unknown error" }, id: null };
   }
 }
 
@@ -111,16 +117,32 @@ function checkNode(root: string, key: string, entry: unknown, deps: NodeRegistry
     return finding(key, "node_path_unreadable", `its path ${show(path)} cannot be used (${show(resolved.reason)})`, updatePath, pathFix);
   }
   const nodeRoot = resolved.absolutePath!;
-  if (deps.lstat(join(nodeRoot, ".git")) === "absent") {
+  const hand = (rel: string) => `inspect ${show(join(nodeRoot, rel))} by hand`;
+  // .git: a directory, or a regular file (a gitfile, as in a linked worktree).
+  const git = deps.lstat(join(nodeRoot, ".git")).kind;
+  if (git === "absent") {
     return finding(key, "node_not_git", `its path ${show(nodeRoot)} is not a git checkout`, updatePath, "point the registry at the git checkout: {cmd} <new path>");
   }
+  if (typeof git === "object") return finding(key, "node_git_unreadable", `its .git cannot be inspected (${show(git.error)})`, null, hand(".git"));
+  if (git !== "dir" && git !== "file") return finding(key, "node_git_malformed", `its .git is ${kindText(git)}, not a directory or a gitfile`, null, hand(".git"));
+
   const absentFix = `run \`storybloq init\` in ${show(nodeRoot)}`;
-  const steps: [string, "dir" | "file"][] = [[".story", "dir"], [join(".story", "config.json"), "file"]];
-  for (const [rel, want] of steps) {
-    const kind = deps.lstat(join(nodeRoot, rel));
+  const storyRel = ".story";
+  const cfgRel = join(".story", "config.json");
+  const story = deps.lstat(join(nodeRoot, storyRel));
+  const bad = (rel: string, kind: Kind, want: string) => {
     if (kind === "absent") return finding(key, "node_config_absent", `it has no ${rel}`, null, absentFix);
-    if (typeof kind === "object") return finding(key, "node_config_unreadable", `its ${rel} cannot be inspected (${show(kind.error)})`, null, `inspect ${show(join(nodeRoot, rel))} by hand`);
-    if (kind !== want) return finding(key, "node_config_malformed", `its ${rel} is ${kindText(kind)}, not a ${want === "dir" ? "directory" : "regular file"}`, null, `inspect ${show(join(nodeRoot, rel))} by hand`);
+    if (typeof kind === "object") return finding(key, "node_config_unreadable", `its ${rel} cannot be inspected (${show(kind.error)})`, null, hand(rel));
+    return finding(key, "node_config_malformed", `its ${rel} is ${kindText(kind)}, not a ${want}`, null, hand(rel));
+  };
+  if (story.kind !== "dir") return bad(storyRel, story.kind, "directory");
+  const cfg = deps.lstat(join(nodeRoot, cfgRel));
+  // The config lstat followed .story; if .story is no longer the directory it
+  // was, what was inspected may be elsewhere: unreadable, never ok, never init.
+  const again = deps.lstat(join(nodeRoot, storyRel));
+  if (again.kind !== "dir" || again.id === null || again.id !== story.id) {
+    return finding(key, "node_config_unreadable", `its ${storyRel} changed during the check`, null, hand(storyRel));
   }
+  if (cfg.kind !== "file") return bad(cfgRel, cfg.kind, "regular file");
   return null;
 }

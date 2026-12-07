@@ -97,7 +97,7 @@ describe("ISS-1484 (a): node registry against the filesystem", () => {
     expect(f[0]!.fix).toContain("storybloq init");
   });
 
-  it("malformed .story or config.json is never followed and never offered init", () => {
+  it("malformed .story or config.json: the final component is not followed, and init is never offered", () => {
     const base = tmp("nr-malformed-");
     const outside = tmp("nr-outside-");
     fs.writeFileSync(join(outside, "config.json"), "{}");
@@ -125,7 +125,7 @@ describe("ISS-1484 (a): node registry against the filesystem", () => {
     }
   });
 
-  it("a FIFO at config.json is malformed and returns at once (lstat never opens it)", () => {
+  it("a FIFO at config.json is malformed and returns at once (lstat does not open it)", () => {
     const base = tmp("nr-fifo-");
     const n = goodNode(base, "fifo");
     fs.rmSync(join(n, ".story", "config.json"));
@@ -138,7 +138,7 @@ describe("ISS-1484 (a): node registry against the filesystem", () => {
   it("an lstat error is unreadable, with no init", () => {
     const base = tmp("nr-eacces-");
     const n = goodNode(base, "n");
-    const lstat: NodeRegistryDeps["lstat"] = (p) => (p.endsWith("config.json") ? { error: "EACCES" } : defaultNodeRegistryDeps.lstat(p));
+    const lstat: NodeRegistryDeps["lstat"] = (p) => (p.endsWith("config.json") ? { kind: { error: "EACCES" }, id: null } : defaultNodeRegistryDeps.lstat(p));
     const [f] = nodeRegistryFindings(base, orch({ n: { path: n } }), { resolve: resolveNodePath, lstat });
     expect(f!.code).toBe("node_config_unreadable");
     expect(f!.message).toContain("EACCES");
@@ -192,7 +192,7 @@ describe("ISS-1484 (a): node registry against the filesystem", () => {
     nodeRegistryFindings(base, orch({ n: { path: n } }), { resolve, lstat: defaultNodeRegistryDeps.lstat });
     const under = (s: (typeof spies)[number]) => s.mock.calls.map((c) => String(c[0])).filter((p) => p.startsWith(n));
     for (const s of spies.slice(0, 4)) expect(under(s)).toEqual([]);
-    expect(under(spies[4]!).sort()).toEqual([join(n, ".git"), join(n, ".story"), join(n, ".story", "config.json")].sort());
+    expect([...new Set(under(spies[4]!))].sort()).toEqual([join(n, ".git"), join(n, ".story"), join(n, ".story", "config.json")].sort());
   });
 
   it("R14: a non-orchestrator config or a non-object nodes gives nothing", () => {
@@ -233,5 +233,46 @@ describe("ISS-1484 (a): node registry against the filesystem", () => {
     expect(d.errorCount).toBe(0);
     expect(d.warningCount).toBe(2);
     expect(d.findings[0]!.repair).toEqual({ manualSteps: [expect.stringContaining("<new path>")] });
+  });
+
+  it("L1: .git must be a directory or a regular file; anything else is malformed, an lstat error unreadable", () => {
+    const base = tmp("nr-gitkind-");
+    const link = goodNode(base, "link");
+    fs.rmSync(join(link, ".git"), { recursive: true });
+    fs.symlinkSync(join(base, "elsewhere"), join(link, ".git"));
+    const fifo = goodNode(base, "fifo");
+    fs.rmSync(join(fifo, ".git"), { recursive: true });
+    execFileSync("mkfifo", [join(fifo, ".git")]);
+    const acc = goodNode(base, "acc");
+    const lstat: NodeRegistryDeps["lstat"] = (p) => (p === join(acc, ".git") ? { kind: { error: "EACCES" }, id: null } : defaultNodeRegistryDeps.lstat(p));
+    const f = nodeRegistryFindings(base, orch({ link: { path: link }, fifo: { path: fifo }, acc: { path: acc } }), { resolve: resolveNodePath, lstat });
+    expect(codes(f)).toEqual(["node_git_malformed", "node_git_malformed", "node_git_unreadable"]);
+    for (const x of f) expect(x.fix).toContain("by hand");
+    expect(f[2]!.message).toContain("EACCES");
+  });
+
+  it("L2: .story whose identity changes between the two lstats is unreadable, never ok and never init", () => {
+    const base = tmp("nr-swap-");
+    const n = goodNode(base, "n");
+    let calls = 0;
+    const swapId: NodeRegistryDeps["lstat"] = (p) => {
+      const real = defaultNodeRegistryDeps.lstat(p);
+      if (p !== join(n, ".story")) return real;
+      calls++;
+      return calls === 1 ? real : { kind: "dir", id: "999:999" };
+    };
+    const [f] = nodeRegistryFindings(base, orch({ n: { path: n } }), { resolve: resolveNodePath, lstat: swapId });
+    expect(f!.code).toBe("node_config_unreadable");
+    expect(f!.message).toContain("changed during the check");
+    expect(f!.fix).not.toContain("init");
+    calls = 0;
+    const absentAfterSwap: NodeRegistryDeps["lstat"] = (p) => {
+      if (p === join(n, ".story", "config.json")) return { kind: "absent", id: null };
+      if (p === join(n, ".story")) return ++calls === 1 ? defaultNodeRegistryDeps.lstat(p) : { kind: "dir", id: "999:999" };
+      return defaultNodeRegistryDeps.lstat(p);
+    };
+    const [g] = nodeRegistryFindings(base, orch({ n: { path: n } }), { resolve: resolveNodePath, lstat: absentAfterSwap });
+    expect(g!.code).toBe("node_config_unreadable");
+    expect(g!.fix).not.toContain("init");
   });
 });

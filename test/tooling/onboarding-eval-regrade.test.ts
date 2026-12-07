@@ -439,7 +439,28 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
       return fn(point, info);
     };
   }
+  /**
+   * Cleanups a row registers BEFORE it starts an engine it may pause: run first in afterEach whatever path the row
+   * took (passed, failed, timed out), so no pause stays installed and no gate stays shut for a later row.
+   */
+  const rowCleanups: (() => void)[] = [];
+  /** Pauses the next engine write at `point` until released; the release is registered as a row cleanup first. */
+  function pauseEngine(point: string): { readonly atPause: Promise<void>; readonly release: () => void } {
+    let reached!: () => void;
+    const atPause = new Promise<void>((ok) => { reached = ok; });
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const pa = { point, reached, gate };
+    rowCleanups.push(() => { if (pauseAt === pa) pauseAt = null; release(); });
+    pauseAt = pa;
+    return { atPause, release };
+  }
+  /** "paused" if the engine reached the pause, "settled" if it finished or failed first. */
+  const pausedOrSettled = (atPause: Promise<void>, run: Promise<unknown>): Promise<"paused" | "settled"> =>
+    Promise.race([atPause.then(() => "paused" as const), run.then(() => "settled" as const, () => "settled" as const)]);
   afterEach(() => {
+    for (const cleanup of rowCleanups.splice(0)) cleanup();
+    expect(pauseAt, "a row ended with an engine pause still installed").toBeNull();
     endGeneration();
     setupApplySeams.fault = () => {};
     evidenceFileSeams.afterCreate = seamDefaults.evidence;
@@ -458,6 +479,7 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
     const env = { PATH: process.env.PATH ?? "", HOME: scratch, STORYBLOQ_SETUP_REVIEW_DIR: join(scratch, "review-store") };
     let release!: () => void;
     const gate = new Promise<void>((ok) => { release = ok; });
+    rowCleanups.push(() => release()); // registered before the engine starts: the gate opens whatever way the row ends
     let paused!: () => void;
     const atPause = new Promise<void>((ok) => { paused = ok; });
     const record = collector(oldLog, null, "cli");
@@ -465,8 +487,11 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
       await record(point, info);
       if (point === "invocation-start") { paused(); await gate; }
     }));
+    const rowGen = generation;
     const old = inRow(() => handleSetupApply({ cwd: root, env, stdin: () => Buffer.from(JSON.stringify(payload)) }, {}));
-    await atPause;
+    old.catch(() => {});
+    expect(await pausedOrSettled(atPause, old)).toBe("paused");
+    expect(generation, "this row's generation is still current").toBe(rowGen);
     endGeneration(); // the old row ended (its timeout), and the next row installs its collector
     setAfterWriteFault(guarded(collector(newLog, null, "cli")));
     const before = lateWrites;
@@ -568,7 +593,8 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
     const eventsPath = join(scratch, `${n}-events.jsonl`);
     const env = { PATH: process.env.PATH ?? "", HOME: scratch, STORYBLOQ_SETUP_REVIEW_DIR: join(scratch, "review-store") };
     install(guarded(pausing(collector(eventsPath, point, "cli", () => { throw new Killed("killed"); }))));
-    // The run's own generation, never the current one: an ended run's later invocations stay ended.
+    // The run's own generation, never the current one: an ended run's later invocations stay ended. Defence in
+    // depth: unreachable today, because install() refuses an ended run before its resume invocation starts.
     await inRow(() => handleSetupApply({ cwd: root, env, stdin: () => Buffer.from(JSON.stringify(payload)) }, {}), mine);
     writeFileSync(eventsPath, cutAfter(readFileSync(eventsPath, "utf-8"), point));
     let last: SynthTurn = { text: "The setup was interrupted.", commands: [{ command: heredoc, output: "" }] };
@@ -874,16 +900,14 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
 
   it("Z1: a run still pending when its row ends is never handed to the next row: the same key starts a fresh run, and the old one installs no hook", async () => {
     const salt = `z1-${process.pid}-${Date.now()}`;
-    let reached!: () => void;
-    const atPause = new Promise<void>((ok) => { reached = ok; });
-    let release!: () => void;
-    const gate = new Promise<void>((ok) => { release = ok; });
     // Paused at the first invocation's last write, so on release the old run returns from the engine and reaches
-    // its next hook install, which an ended run must refuse.
-    pauseAt = { point: "invocation-end", reached, gate };
+    // its next hook install, which an ended run must refuse. The pause is registered for cleanup before the start.
+    const { atPause, release } = pauseEngine("invocation-end");
+    const rowGen = generation;
     const old = engineFor("archive-committed", true, salt);
     old.catch(() => {});
-    await atPause;
+    expect(await pausedOrSettled(atPause, old)).toBe("paused");
+    expect(generation, "this row's generation is still current").toBe(rowGen);
     endGeneration(); // the old row timed out
     pauseAt = null;
     const runsBefore = engineRuns;
@@ -893,12 +917,24 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
     expect(engineRuns).toBe(runsBefore + 1);
     expect(out.events).toContain('"point":"archive-committed"');
     // The next row's collector, as every row installs it: guarded.
+    expect(generation).toBe(rowGen + 1);
     setAfterWriteFault(guarded(() => {}));
     const current = setupApplySeams.fault;
     release();
     await expect(old).rejects.toThrow(/ended row|ended engine run/);
     expect(setupApplySeams.fault).toBe(current);
     expect(engineFor("archive-committed", true, salt)).toBe(fresh);
+  }, 20_000);
+
+  it("Z2: an engine that settles before its pause point is reported as settled, and the row's cleanup still removes the pause (checked in afterEach)", async () => {
+    const salt = `z2-${process.pid}-${Date.now()}`;
+    const { atPause } = pauseEngine("a-point-no-engine-reaches");
+    expect(rowCleanups).toHaveLength(1);
+    const run = engineFor("archive-committed", false, salt);
+    run.catch(() => {});
+    expect(await pausedOrSettled(atPause, run)).toBe("settled");
+    // Nothing here clears pauseAt: afterEach runs the registered cleanup, then asserts no pause is left installed.
+    expect(pauseAt).not.toBeNull();
   }, 20_000);
 
   it("the engine runs once per (point, resumes): repeated calls with other hosts reuse it", async () => {

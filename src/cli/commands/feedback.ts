@@ -144,14 +144,28 @@ export async function handleFeedbackVote(issueNumber: number): Promise<CommandRe
 }
 
 /** T-569: export this board's storybloq-feedback notes into a sanitized local bundle. Sends nothing. */
-export async function handleFeedbackExport(root: string, skipSecretsScan: boolean, cliVersion: string): Promise<CommandResult> {
-  const { loadProject } = await import("../../core/project-loader.js");
-  const { exportFeedback, resolveGitleaksOnPath } = await import("../../core/feedback-export.js");
-  const loaded = await loadProject(root);
+export async function handleFeedbackExport(
+  root: string,
+  skipSecretsScan: boolean,
+  cliVersion: string,
+  /** Tests only: injected filesystem operations. */
+  fs?: Partial<import("../../core/feedback-export.js").WriteFs>,
+): Promise<CommandResult> {
+  const { loadProjectNoRecover, transactionJournalPresent } = await import("../../core/project-loader.js");
+  const { exportFeedback, resolveGitleaksOnPath, FEEDBACK_TEXT } = await import("../../core/feedback-export.js");
+  const { join } = await import("node:path");
+  // Read-only: a pending transaction journal is refused, never recovered, so export cannot change board files.
+  if (await transactionJournalPresent(join(root, ".story"))) {
+    return { output: `Refused: ${FEEDBACK_TEXT.pendingJournal} Nothing was written.`, exitCode: ExitCode.USER_ERROR };
+  }
+  const loaded = await loadProjectNoRecover(root);
   const result = await exportFeedback(
     { root, notes: loaded.state.notes, warnings: loaded.warnings, cliVersion, skipSecretsScan },
-    { gitleaksBin: skipSecretsScan ? null : resolveGitleaksOnPath() },
+    { gitleaksBin: skipSecretsScan ? null : resolveGitleaksOnPath(), ...(fs ? { fs } : {}) },
   );
+  if (!result.ok && result.residual !== undefined) {
+    return { output: `Refused: ${result.reason}. A partial or unverified file may remain at ${result.residual}; check it and remove it by hand.`, exitCode: ExitCode.USER_ERROR };
+  }
   if (!result.ok) {
     const lines = [`Refused: ${result.reason}. Nothing was written.`, ...result.findings.map((f) => `- line ${f.line}: ${f.rule}`)];
     return { output: lines.join("\n"), exitCode: ExitCode.USER_ERROR };

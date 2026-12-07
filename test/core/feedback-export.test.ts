@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import {
-  BUNDLE_CAP_BYTES, FEEDBACK_TAG, FEEDBACK_TEXT, GITLEAKS_ARGS, NOTE_CAP_BYTES, STATUS_BUDGET,
+  BUNDLE_CAP_BYTES, MARKER_CAP_BYTES, FEEDBACK_TAG, FEEDBACK_TEXT, GITLEAKS_ARGS, NOTE_CAP_BYTES, STATUS_BUDGET,
   exportFeedback, feedbackNudge, gitleaksEnv, makeRedactor, readMarkerSync, resolveGitleaksOnPath, scanSecrets,
   type ProcRunner, type WriteFs,
 } from "../../src/core/feedback-export.js";
@@ -198,7 +198,7 @@ describe("T-569 A: writing is a transaction", () => {
   it("a partial write or a close failure removes only the file this call created", async () => {
     for (const fail of ["write", "close"] as const) {
       const root = await board();
-      const fs: WriteFs = {
+      const fs: Partial<WriteFs> = {
         open: async (p, f, m) => {
           const { open } = await import("node:fs/promises");
           const h = await open(p, f, m);
@@ -217,7 +217,7 @@ describe("T-569 A: writing is a transaction", () => {
   it("a marker rename failure warns, keeps the bundle and leaves no temp file", async () => {
     const root = await board();
     const { open, unlink } = await import("node:fs/promises");
-    const fs: WriteFs = { open: (p, f, m) => open(p, f, m), unlink, rename: async () => { throw new Error("EXDEV"); } };
+    const fs: Partial<WriteFs> = { open: (p, f, m) => open(p, f, m), unlink, rename: async () => { throw new Error("EXDEV"); } };
     const r = await exportFeedback(base(root, [note({ id: "N-001" })], ok), { gitleaksBin: null, fs });
     expect(r).toMatchObject({ ok: true });
     expect((r as { markerWarning: string }).markerWarning).toContain("rename failed");
@@ -288,5 +288,201 @@ describe("T-569 B: through status and the CLI handler", () => {
     expect(r.output).toMatch(/line \d+: private IPv4/);
     expect(r.output).not.toContain("192.168.4.9");
     expect(await files(dir)).toEqual([]);
+  });
+});
+
+// --- Code review N1 to N5 ---
+
+/** A Stats twin with another inode: the same kind of entry, a different identity. */
+function otherIdentity(st: import("node:fs").Stats): import("node:fs").Stats {
+  return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: st.ino + 1_000_000 });
+}
+async function scratchBoard(type?: string): Promise<string> {
+  const { initProject } = await import("../../src/core/init.js");
+  const dir = await mkdtemp(join(tmpdir(), "t569-rv-"));
+  roots.push(dir);
+  await initProject(dir, { name: "t", ...(type ? { type } : {}) } as never);
+  return dir;
+}
+
+describe("T-569 N1: export is read-only, a pending journal is refused, never recovered", () => {
+  it("the journal and its target files are byte-identical after the refusal", async () => {
+    const { handleFeedbackExport } = await import("../../src/cli/commands/feedback.js");
+    const dir = await scratchBoard();
+    const wrap = join(dir, ".story");
+    const target = join(wrap, "notes", "N-777.json");
+    const tempPath = `${target}.${process.pid}.tmp`;
+    const note = { id: "N-777", title: null, content: "x", tags: [FEEDBACK_TAG], status: "active", createdDate: "2026-12-07", updatedDate: "2026-12-07" };
+    await writeFile(tempPath, JSON.stringify(note, null, 2));
+    const journal = JSON.stringify({ entries: [{ op: "write", target, tempPath }], commitStarted: true, owner: { pid: process.pid, processSignature: null, episodeId: "e" } });
+    await writeFile(join(wrap, ".txn.json"), journal);
+    const r = await handleFeedbackExport(dir, true, "9.9.9");
+    expect(r.exitCode).not.toBe(0);
+    expect(r.output).toContain(FEEDBACK_TEXT.pendingJournal);
+    expect(await readFile(join(wrap, ".txn.json"), "utf-8")).toBe(journal);
+    expect(await readFile(tempPath, "utf-8")).toBe(JSON.stringify(note, null, 2));
+    await expect(stat(target)).rejects.toThrow();
+    expect(await files(dir)).toEqual([]);
+  });
+});
+
+describe("T-569 N2: the nudge on an orchestrator with nodes", () => {
+  it("the federated Markdown status carries the line; JSON does not", async () => {
+    const { loadProject } = await import("../../src/core/project-loader.js");
+    const { handleStatus } = await import("../../src/cli/commands/status.js");
+    const { handleNoteCreate } = await import("../../src/cli/commands/note.js");
+    const { handleNodeAdd } = await import("../../src/cli/commands/node.js");
+    const dir = await scratchBoard("orchestrator");
+    const node = await scratchBoard();
+    await handleNodeAdd({ name: "engine", path: node } as never, "md", dir);
+    await handleNoteCreate({ content: "The pen is slow to answer.", tags: [FEEDBACK_TAG] }, "md", dir);
+    const ctx = async (format: "md" | "json") => {
+      const { state, warnings } = await loadProject(dir);
+      return { state, warnings, root: dir, handoversDir: join(dir, ".story", "handovers"), format } as never;
+    };
+    const md = (await handleStatus(await ctx("md"))).output;
+    expect(md).toContain("engine");
+    expect(md).toContain(FEEDBACK_TEXT.nudge(1));
+    expect((await handleStatus(await ctx("json"))).output).not.toContain("storybloq-feedback note");
+  });
+});
+
+describe("T-569 N3: the marker read is bounded", () => {
+  const markerPath = (root: string) => join(root, ".story", "cache", "feedback", "exported.json");
+  async function exported(): Promise<{ root: string; n: Note }> {
+    const root = await board();
+    const n = note({ id: "N-001" });
+    await exportFeedback(base(root, [n], { skipSecretsScan: true }), { gitleaksBin: null });
+    expect(feedbackNudge(root, [n])).toBeNull();
+    return { root, n };
+  }
+  it("a FIFO returns at once and reads as empty", async () => {
+    const { root, n } = await exported();
+    const { execFileSync } = await import("node:child_process");
+    await rm(markerPath(root));
+    execFileSync("mkfifo", [markerPath(root)]);
+    const t0 = Date.now();
+    expect(feedbackNudge(root, [n])).toBe(FEEDBACK_TEXT.nudge(1));
+    expect(Date.now() - t0).toBeLessThan(2_000);
+  });
+  it("a symlink to a valid marker elsewhere reads as empty", async () => {
+    const { root, n } = await exported();
+    const elsewhere = join(await board(), "exported.json");
+    await writeFile(elsewhere, await readFile(markerPath(root), "utf-8"));
+    await rm(markerPath(root));
+    await symlink(elsewhere, markerPath(root));
+    expect(feedbackNudge(root, [n])).toBe(FEEDBACK_TEXT.nudge(1));
+  });
+  it("an oversized marker reads as empty", async () => {
+    const { root, n } = await exported();
+    const valid = JSON.parse(await readFile(markerPath(root), "utf-8"));
+    await writeFile(markerPath(root), JSON.stringify({ ...valid, pad: "x".repeat(MARKER_CAP_BYTES) }));
+    expect(feedbackNudge(root, [n])).toBe(FEEDBACK_TEXT.nudge(1));
+  });
+});
+
+describe("T-569 N4: a failed removal is reported as residual, never as nothing written", () => {
+  for (const fail of ["write", "close"] as const) {
+    it(`${fail} failure plus unlink failure: residual named, CLI exits non-zero without "Nothing was written"`, async () => {
+      const { handleFeedbackExport } = await import("../../src/cli/commands/feedback.js");
+      const { handleNoteCreate } = await import("../../src/cli/commands/note.js");
+      const { open } = await import("node:fs/promises");
+      const dir = await scratchBoard();
+      await handleNoteCreate({ content: "The pen is slow to answer.", tags: [FEEDBACK_TAG] }, "md", dir);
+      const fs: Partial<WriteFs> = {
+        open: async (p, f, m) => {
+          const h = await open(p, f, m);
+          if (fail === "write") return Object.assign(h, { writeFile: async () => { await h.write("partial"); throw new Error("EIO"); } });
+          const close = h.close.bind(h);
+          return Object.assign(h, { close: async () => { await close(); throw new Error("EIO"); } });
+        },
+        unlink: async () => { throw new Error("EBUSY"); },
+      };
+      const r = await handleFeedbackExport(dir, true, "9.9.9", fs);
+      expect(r.exitCode).not.toBe(0);
+      expect(r.output).not.toContain("Nothing was written");
+      expect(r.output).toMatch(/may remain at \.story\/cache\/feedback\/feedback-.*\.md/);
+      expect((await files(dir)).filter((f) => f.endsWith(".md"))).toHaveLength(1);
+    });
+  }
+});
+
+describe("T-569 N5: a swap is detected by identity, not prevented", () => {
+  const feedbackDir = (root: string) => join(root, ".story", "cache", "feedback");
+  it("a directory identity change before the create refuses and creates nothing", async () => {
+    const { lstat, open } = await import("node:fs/promises");
+    const root = await board();
+    let opened = 0;
+    let dirReads = 0;
+    const fs: Partial<WriteFs> = {
+      lstat: async (p) => {
+        const st = await lstat(p);
+        // Successful reads on a fresh board: 1 identity capture, 2 the check before the create.
+        if (p === feedbackDir(root) && ++dirReads >= 2) return otherIdentity(st);
+        return st;
+      },
+      open: async (p, f, m) => { opened++; return open(p, f, m); },
+    };
+    const r = await exportFeedback(base(root, [note({ id: "N-001" })], { skipSecretsScan: true }), { gitleaksBin: null, fs });
+    expect((r as { reason: string }).reason).toContain("was replaced");
+    expect(opened).toBe(0);
+    expect(await files(root)).toEqual([]);
+  });
+  it("a cache directory identity change after the create refuses and removes the file this call created", async () => {
+    const { lstat, open } = await import("node:fs/promises");
+    const root = await board();
+    let created = false;
+    const fs: Partial<WriteFs> = {
+      lstat: async (p) => {
+        const st = await lstat(p);
+        return created && p === join(root, ".story", "cache") ? otherIdentity(st) : st;
+      },
+      open: async (p, f, m) => { const h = await open(p, f, m); created = true; return h; },
+    };
+    const r = await exportFeedback(base(root, [note({ id: "N-001" })], { skipSecretsScan: true }), { gitleaksBin: null, fs });
+    expect(r).toMatchObject({ ok: false });
+    expect((r as { reason: string }).reason).toContain("was removed");
+    expect((r as { residual?: string }).residual).toBeUndefined();
+    expect(await files(root)).toEqual([]);
+  });
+  it("a pathname replaced before cleanup is never unlinked and is reported as residual", async () => {
+    const { lstat, open } = await import("node:fs/promises");
+    const root = await board();
+    let unlinked = 0;
+    const fs: Partial<WriteFs> = {
+      open: async (p, f, m) => {
+        const h = await open(p, f, m);
+        return Object.assign(h, { writeFile: async () => { throw new Error("EIO"); } });
+      },
+      lstat: async (p) => {
+        const st = await lstat(p);
+        return p.endsWith(".md") ? otherIdentity(st) : st;
+      },
+      unlink: async () => { unlinked++; },
+    };
+    const r = await exportFeedback(base(root, [note({ id: "N-001" })], { skipSecretsScan: true }), { gitleaksBin: null, fs });
+    expect(unlinked).toBe(0);
+    expect((r as { residual?: string }).residual).toMatch(/feedback-.*\.md$/);
+    expect((r as { reason: string }).reason).toContain("nothing was removed");
+  });
+  it("the marker rename refuses when a directory changed before it, and removes its own temp", async () => {
+    const { lstat } = await import("node:fs/promises");
+    const root = await board();
+    let renames = 0;
+    let feedbackReads = 0;
+    const fs: Partial<WriteFs> = {
+      lstat: async (p) => {
+        const st = await lstat(p);
+        // Successful reads on a fresh board: identity, bundle before and after, temp before and after; the 6th precedes the rename.
+        if (p === feedbackDir(root) && ++feedbackReads >= 6) return otherIdentity(st);
+        return st;
+      },
+      rename: async () => { renames++; },
+    };
+    const r = await exportFeedback(base(root, [note({ id: "N-001" })], { skipSecretsScan: true }), { gitleaksBin: null, fs });
+    expect(r).toMatchObject({ ok: true });
+    expect(renames).toBe(0);
+    expect((r as { markerWarning: string }).markerWarning).toContain("was replaced");
+    expect((await files(root)).filter((f) => f.endsWith(".tmp") || f === "exported.json")).toEqual([]);
   });
 });

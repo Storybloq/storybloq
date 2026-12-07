@@ -283,7 +283,7 @@ export async function handleStatus(
     }
 
     return {
-      output: await withBoardUncommitted(await withGitCounts(formatFederatedStatus(
+      output: await withBoardUncommitted(await withGitCounts(withFeedbackNudge(formatFederatedStatus(
         fedState,
         config,
         ctx.format,
@@ -295,7 +295,7 @@ export async function handleStatus(
         expiredLeaseSessions,
         arrangements,
         roster,
-      ), ctx.format, opts.compact === true, ctx), ctx.format, opts.compact === true, ctx.root),
+      ), ctx), ctx.format, opts.compact === true, ctx), ctx.format, opts.compact === true, ctx.root),
     };
   }
 

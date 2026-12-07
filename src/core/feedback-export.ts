@@ -11,11 +11,12 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { accessSync, constants as fsc, realpathSync, readdirSync, readFileSync } from "node:fs";
+import { accessSync, constants as fsc, realpathSync, readdirSync, type Stats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, type FileHandle } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 import { DEFAULT_HYGIENE_PATTERNS } from "./command-hygiene.js";
+import { readBoundedFileDetailed } from "./bounded-read.js";
 import { ensureCacheDir } from "../cli/commands/projection.js";
 import type { Note } from "../models/note.js";
 
@@ -33,6 +34,7 @@ export const FEEDBACK_TEXT = {
   notIncluded: (n: number) => `Not included: ${n} legacy Markdown feedback file(s) under .story/notes (pending the owner).`,
   nudge: (n: number) => `${n} storybloq-feedback note(s) not exported: storybloq feedback export`,
   nudgeOverBudget: "storybloq-feedback notes too many to check here; some may not be exported: storybloq feedback export",
+  pendingJournal: "a transaction journal (.story/.txn.json) is pending and export never recovers it; any ordinary write command (for example storybloq note update) recovers it, then run export again.",
   secretsSkipped: "Secrets scan: SKIPPED (--skip-secrets-scan).",
   secretsPassed: "Secrets scan: gitleaks passed.",
 };
@@ -191,11 +193,22 @@ export function resolveGitleaksOnPath(pathVar: string | undefined = process.env.
 
 export const MARKER_NAME = "exported.json";
 const MARKER_SCHEMA = "storybloq-feedback-export/v1";
+/** The marker holds one id and one hash per exported note. */
+export const MARKER_CAP_BYTES = 1024 * 1024;
 
-/** Lenient: missing, corrupt or unreadable reads as empty. */
+/**
+ * Lenient: missing, corrupt, oversized, not a regular file (a FIFO is opened
+ * non-blocking and rejected on the descriptor), or reached through a symbolic
+ * link reads as empty. Bounded by readBoundedFileDetailed.
+ */
 export function readMarkerSync(root: string): Record<string, string> {
   try {
-    const parsed = JSON.parse(readFileSync(join(root, ".story", "cache", "feedback", MARKER_NAME), "utf-8")) as { schema?: unknown; entries?: unknown };
+    const dir = join(root, ".story", "cache", "feedback");
+    const read = readBoundedFileDetailed(join(dir, MARKER_NAME), MARKER_CAP_BYTES);
+    if (read.kind !== "ok") return {};
+    // The reader resolves the path first: a link anywhere on it opens some other file.
+    if (read.target !== join(realpathSync(dir), MARKER_NAME)) return {};
+    const parsed = JSON.parse(read.text) as { schema?: unknown; entries?: unknown };
     if (parsed.schema !== MARKER_SCHEMA || typeof parsed.entries !== "object" || parsed.entries === null) return {};
     return Object.fromEntries(Object.entries(parsed.entries as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string>;
   } catch {
@@ -204,19 +217,31 @@ export function readMarkerSync(root: string): Record<string, string> {
 }
 
 // --- Write transaction ---
+//
+// A concurrent local writer swapping `.story/cache`, `.story/cache/feedback` or
+// a file we created is DETECTED BY IDENTITY, NOT PREVENTED: no descriptor-relative
+// operations. Both directories' dev and ino are kept from validation and checked
+// again immediately before and after each exclusive create and around the marker
+// rename; any change of kind or identity refuses. A file is unlinked only while
+// the path still names the very file this call created (dev and ino from fstat on
+// our own descriptor); otherwise it is left and reported as residual.
 
 export interface WriteFs {
   readonly open: (path: string, flags: number, mode: number) => Promise<FileHandle>;
   readonly unlink: (path: string) => Promise<void>;
   readonly rename: (from: string, to: string) => Promise<void>;
+  readonly lstat: (path: string) => Promise<Stats>;
 }
-const REAL_FS: WriteFs = { open: (p, f, m) => open(p, f, m), unlink, rename };
+const REAL_FS: WriteFs = { open: (p, f, m) => open(p, f, m), unlink, rename, lstat: (p) => lstat(p) };
 const CREATE_FLAGS = fsc.O_CREAT | fsc.O_EXCL | fsc.O_WRONLY | fsc.O_NOFOLLOW;
 
+interface Identity { readonly dev: number; readonly ino: number }
+interface DirId { readonly path: string; readonly id: Identity }
+
 /** A directory created without following links; a symlink or non-directory there refuses. */
-async function ensureRealDir(path: string): Promise<string | null> {
+async function ensureRealDir(path: string, fs: WriteFs): Promise<string | null> {
   try {
-    const st = await lstat(path);
+    const st = await fs.lstat(path);
     if (st.isSymbolicLink()) return `${path} is a symbolic link`;
     if (!st.isDirectory()) return `${path} is not a directory`;
     return null;
@@ -226,26 +251,67 @@ async function ensureRealDir(path: string): Promise<string | null> {
   }
 }
 
-/** Exclusive create, write, close; on a failure after create, the file THIS call created is removed. */
-async function publish(path: string, data: string, fs: WriteFs): Promise<string | null> {
+/** null when every directory is still a real directory with the identity it had at validation. */
+async function dirsChanged(dirs: readonly DirId[], fs: WriteFs): Promise<string | null> {
+  for (const d of dirs) {
+    let st: Stats;
+    try { st = await fs.lstat(d.path); } catch { return `${d.path} disappeared`; }
+    if (st.isSymbolicLink() || !st.isDirectory() || st.dev !== d.id.dev || st.ino !== d.id.ino) return `${d.path} was replaced during the export`;
+  }
+  return null;
+}
+
+export type PublishResult =
+  | { readonly kind: "ok"; readonly id: Identity }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "residual"; readonly reason: string; readonly path: string };
+
+/** Unlink `path` only while it is still the file this call created. */
+async function removeOwn(path: string, own: Identity, reason: string, fs: WriteFs): Promise<Exclude<PublishResult, { kind: "ok" }>> {
+  try {
+    const st = await fs.lstat(path);
+    if (!st.isFile() || st.dev !== own.dev || st.ino !== own.ino) return { kind: "residual", reason: `${reason}; the path no longer names the file this export created, so nothing was removed`, path };
+    await fs.unlink(path);
+    return { kind: "refused", reason: `${reason}; the file this export created was removed` };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "refused", reason: `${reason}; the file is already gone` };
+    return { kind: "residual", reason: `${reason}; removing the file failed`, path };
+  }
+}
+
+/** Exclusive create, write, close, with the directory identities checked before and after the create. */
+async function publish(path: string, data: string, dirs: readonly DirId[], fs: WriteFs): Promise<PublishResult> {
+  const before = await dirsChanged(dirs, fs);
+  if (before) return { kind: "refused", reason: before };
   let handle: FileHandle;
   try { handle = await fs.open(path, CREATE_FLAGS, 0o600); } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EEXIST" ? `${path} already exists` : `${path} could not be created`;
+    return { kind: "refused", reason: (err as NodeJS.ErrnoException).code === "EEXIST" ? `${path} already exists` : `${path} could not be created` };
+  }
+  let own: Identity;
+  try {
+    const st = await handle.stat();
+    own = { dev: st.dev, ino: st.ino };
+  } catch {
+    await handle.close().catch(() => undefined);
+    return { kind: "residual", reason: "the created file could not be identified, so it was not removed", path };
+  }
+  const after = await dirsChanged(dirs, fs);
+  if (after) {
+    await handle.close().catch(() => undefined);
+    return removeOwn(path, own, after, fs);
   }
   try {
     await handle.writeFile(data, "utf-8");
   } catch {
     await handle.close().catch(() => undefined);
-    await fs.unlink(path).catch(() => undefined);
-    return "writing the bundle failed; the partial file was removed";
+    return removeOwn(path, own, "writing the file failed", fs);
   }
   try {
     await handle.close();
   } catch {
-    await fs.unlink(path).catch(() => undefined);
-    return "closing the bundle failed; the file was removed";
+    return removeOwn(path, own, "closing the file failed", fs);
   }
-  return null;
+  return { kind: "ok", id: own };
 }
 
 // --- Export ---
@@ -261,13 +327,13 @@ export interface ExportInput {
 export interface ExportDeps {
   readonly gitleaksBin: string | null;
   readonly run?: ProcRunner;
-  readonly fs?: WriteFs;
+  readonly fs?: Partial<WriteFs>;
   readonly now?: () => Date;
   readonly home?: string;
 }
 export type ExportResult =
   | { readonly ok: true; readonly path: string; readonly count: number; readonly legacy: number; readonly secretsSkipped: boolean; readonly markerWarning: string | null }
-  | { readonly ok: false; readonly reason: string; readonly findings: readonly ScanFinding[] };
+  | { readonly ok: false; readonly reason: string; readonly findings: readonly ScanFinding[]; readonly residual?: string };
 
 const refuse = (reason: string, findings: ScanFinding[] = []): ExportResult => ({ ok: false, reason, findings });
 
@@ -286,7 +352,7 @@ function stamp(d: Date): string {
 }
 
 export async function exportFeedback(input: ExportInput, deps: ExportDeps): Promise<ExportResult> {
-  const fs = deps.fs ?? REAL_FS;
+  const fs: WriteFs = { ...REAL_FS, ...deps.fs };
   const noteWarnings = input.warnings.filter((w) => /(^|\/)notes\//.test(w.file));
   if (noteWarnings.length > 0) return refuse(`incomplete: ${noteWarnings.length} note file(s) could not be loaded (${noteWarnings.map((w) => w.file.split("/").pop()).join(", ")})`);
   const notes = feedbackNotes(input.notes);
@@ -321,37 +387,55 @@ export async function exportFeedback(input: ExportInput, deps: ExportDeps): Prom
 
   // `.story/cache` through the projection's helper: no symlinks followed, and its own `*` ignore file,
   // so a board whose .story/.gitignore predates `cache/` never commits a bundle.
-  try { ensureCacheDir(input.root); } catch (err) { return refuse(err instanceof Error ? err.message : String(err)); }
+  let cacheDir;
+  try { cacheDir = ensureCacheDir(input.root); } catch (err) { return refuse(err instanceof Error ? err.message : String(err)); }
   const dir = join(input.root, ".story", "cache", "feedback");
-  const problem = await ensureRealDir(dir);
+  const problem = await ensureRealDir(dir, fs);
   if (problem) return refuse(problem);
+  let feedbackStat: Stats;
+  try { feedbackStat = await fs.lstat(dir); } catch { return refuse(`${dir} disappeared`); }
+  const dirs: DirId[] = [
+    { path: cacheDir.cacheDir, id: cacheDir.cacheIdentity },
+    { path: dir, id: { dev: feedbackStat.dev, ino: feedbackStat.ino } },
+  ];
   const name = `feedback-${stamp(now)}-${sectionHash(bundle).slice(0, 12)}.md`;
   const path = join(dir, name);
-  const failed = await publish(path, bundle, fs);
-  if (failed) return refuse(failed);
+  const published = await publish(path, bundle, dirs, fs);
+  if (published.kind === "refused") return refuse(published.reason);
+  if (published.kind === "residual") return { ok: false, reason: published.reason, findings: [], residual: relative(input.root, published.path) };
 
-  const markerWarning = await writeMarker(input.root, dir, notes, sections, fs);
+  const markerWarning = await writeMarker(input.root, dir, dirs, notes, sections, fs);
   return { ok: true, path: relative(input.root, path), count: notes.length, legacy, secretsSkipped: input.skipSecretsScan, markerWarning };
 }
 
-async function writeMarker(root: string, dir: string, notes: readonly Note[], sections: readonly string[], fs: WriteFs): Promise<string | null> {
+async function writeMarker(root: string, dir: string, dirs: readonly DirId[], notes: readonly Note[], sections: readonly string[], fs: WriteFs): Promise<string | null> {
   const target = join(dir, MARKER_NAME);
   try {
-    const st = await lstat(target);
+    const st = await fs.lstat(target);
     if (st.isSymbolicLink() || !st.isFile()) return "the export marker is not a regular file; it was left alone";
   } catch { /* absent */ }
   const entries = { ...readMarkerSync(root) };
   notes.forEach((n, i) => { entries[n.id] = sectionHash(sections[i]!); });
   const temp = join(dir, `.${MARKER_NAME}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  const failed = await publish(temp, JSON.stringify({ schema: MARKER_SCHEMA, entries }, null, 2) + "\n", fs);
-  if (failed) return `the export marker was not updated (${failed})`;
+  const published = await publish(temp, JSON.stringify({ schema: MARKER_SCHEMA, entries }, null, 2) + "\n", dirs, fs);
+  if (published.kind === "refused") return `the export marker was not updated (${published.reason})`;
+  if (published.kind === "residual") return `the export marker was not updated (${published.reason}); a temporary file may remain at ${relative(root, published.path)}`;
+  const leftover = async (reason: string): Promise<string> => {
+    const r = await removeOwn(temp, published.id, reason, fs);
+    return r.kind === "residual"
+      ? `the export marker was not updated (${r.reason}); a temporary file may remain at ${relative(root, r.path)}`
+      : `the export marker was not updated (${r.reason}); the bundle stands`;
+  };
+  const before = await dirsChanged(dirs, fs);
+  if (before) return leftover(before);
   try {
     await fs.rename(temp, target);
-    return null;
   } catch {
-    await fs.unlink(temp).catch(() => undefined);
-    return "the export marker was not updated (rename failed); the bundle stands";
+    return leftover("rename failed");
   }
+  const after = await dirsChanged(dirs, fs);
+  if (after) return `the export marker may not have been updated (${after}); the bundle stands`;
+  return null;
 }
 
 // --- Status nudge ---

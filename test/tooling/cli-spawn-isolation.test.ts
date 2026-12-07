@@ -129,6 +129,10 @@ describe("the verdict judges each spawn (Y3)", () => {
     expect(isUnisolatedCliSpawner(header + "/* runE2ECli(f, [\"x\"]) */\n// spawnSync(process.execPath, [CLI], { env: f.env() })\nconst opts = { bin: CLI };\nspawn(process.execPath, [opts.bin]);\n")).toBe(true));
   it("an unused import of the fixture exempts nothing", () => expect(isUnisolatedCliSpawner('import { E2ECliFixture, runE2ECli } from "../helpers/e2e-cli.js";\n' + bare)).toBe(true));
   it("an isolated call beside a bare one does not cover it", () => expect(isUnisolatedCliSpawner(header + isolated + 'const r = spawnSync(process.execPath, [CLI, "x"]);\n')).toBe(true));
+  it("an unrelated object's .env() returning process.env isolates nothing (Y5)", () =>
+    expect(isUnisolatedCliSpawner('const host = { env: () => process.env };\nspawnSync(process.execPath, ["dist/cli.js"], { env: host.env() });\n')).toBe(true));
+  it("a parameter typed E2ECliFixture isolates", () =>
+    expect(isUnisolatedCliSpawner(header + 'function go(fx: E2ECliFixture) { return spawnSync(process.execPath, [CLI, "x"], { env: fx.env() }); }\n')).toBe(false));
   it("only isolated calls pass", () => expect(isUnisolatedCliSpawner(header + isolated)).toBe(false));
   it("runE2ECli passes", () => expect(isUnisolatedCliSpawner('import { runE2ECli, CLI_PATH } from "../helpers/e2e-cli.js";\nrunE2ECli(f, ["status"]);\n')).toBe(false));
   it("a wrapper spawning a CLI passed to it offends", () => expect(isUnisolatedCliSpawner('const run = (...a) => spawnSync(a[0], a.slice(1), { env });\nrun(process.execPath, CLI_PATH, "x");\n')).toBe(true));

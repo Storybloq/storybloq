@@ -3,14 +3,33 @@
  * each call on its own. A spawn call (spawnSync, spawn, execFileSync,
  * execFile, execa) whose argument text names the built CLI (dist/cli.js,
  * CLI_PATH, or a variable assigned from either) is a direct spawn. It is
- * isolated only when that same call passes `env: <name>.env(...)`, the
- * E2ECliFixture's environment. Comments are removed first, so a fixture name
+ * isolated only when that same call passes `env: <name>.env(...)` where
+ * <name> is bound to an E2ECliFixture in the file (see fixtureNames). Comments are removed first, so a fixture name
  * in a comment or an unused import exempts nothing, and an isolated call
  * beside a bare one does not cover the bare one.
  */
 
 const CLI_LITERAL = /dist\/cli\.js|["']dist["']\s*,\s*["']cli\.js["']/;
-const ISOLATED_ENV = /\benv\s*:\s*\w+\.env\(/;
+const ENV_CALL = /\benv\s*:\s*(\w+)\.env\(/g;
+
+/**
+ * Y5: names that hold an E2ECliFixture in this source: assigned from
+ * `E2ECliFixture.create(` (with or without await), or declared with the type
+ * `E2ECliFixture` (a parameter or a `let` filled later). An `.env()` on any
+ * other object, e.g. `{ env: () => process.env }`, isolates nothing.
+ */
+export function fixtureNames(src: string): Set<string> {
+  const names = new Set<string>();
+  for (const m of src.matchAll(/\b(\w+)\s*=\s*(?:await\s+)?E2ECliFixture\.create\(/g)) names.add(m[1]!);
+  for (const m of src.matchAll(/\b(\w+)\s*\??\s*:\s*E2ECliFixture\b/g)) names.add(m[1]!);
+  return names;
+}
+
+/** True when the text passes `env: <fixture>.env(` for a name bound to an E2ECliFixture. */
+function isolatedEnv(text: string, fixtures: Set<string>): boolean {
+  for (const m of text.matchAll(ENV_CALL)) if (fixtures.has(m[1]!)) return true;
+  return false;
+}
 
 /** Removes block and line comments (a line comment must not follow a colon or quote, so URLs survive). */
 export function stripComments(src: string): string {
@@ -62,6 +81,7 @@ export function directCliSpawns(source: string): DirectSpawn[] {
   const src = stripComments(source);
   const names = cliNames(src);
   const nameRe = new RegExp(`\\b(?:${names.join("|")})\\b`);
+  const fixtures = fixtureNames(src);
   const wrappers = new Map<string, boolean>();
   const lineOf = (i: number) => src.slice(0, i).split("\n").length;
   const scan = (): DirectSpawn[] => {
@@ -77,7 +97,7 @@ export function directCliSpawns(source: string): DirectSpawn[] {
       // The definition site of a wrapper is not a call of it.
       if (new RegExp(`\\b(?:const|let|var|function)\\s+${m[1]}\\b`).test(head)) continue;
       const args = callText(src, at + m[0].length - 1);
-      const own = wrappers.has(m[1]!) ? wrappers.get(m[1]!)! : ISOLATED_ENV.test(args);
+      const own = wrappers.has(m[1]!) ? wrappers.get(m[1]!)! : isolatedEnv(args, fixtures);
       if (CLI_LITERAL.test(args) || nameRe.test(args)) {
         out.push({ line: lineOf(at), isolated: own });
         continue;
@@ -116,6 +136,6 @@ export function isUnisolatedCliSpawner(source: string): boolean {
   const code = stripComments(source);
   const namesCli = CLI_LITERAL.test(code) || /\bCLI_PATH\b/.test(code);
   const spawns = /\b(spawnSync|spawn|execFileSync|execFile|execa)\s*\(/.test(code);
-  const isolatedCall = /\brunE2ECli\s*\(/.test(code) || directCliSpawns(source).some((s) => s.isolated) || ISOLATED_ENV.test(code);
+  const isolatedCall = /\brunE2ECli\s*\(/.test(code) || directCliSpawns(source).some((s) => s.isolated) || isolatedEnv(code, fixtureNames(code));
   return namesCli && spawns && !isolatedCall;
 }

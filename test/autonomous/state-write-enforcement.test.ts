@@ -6,7 +6,7 @@
  * a policy; a removed one fails until its key is dropped. The lock contract
  * (tiers, context constructions, lock lifetime, the lock entry) holds on src.
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -106,29 +106,72 @@ const TSX_ESM_API = pathToFileURL(createRequire(import.meta.url).resolve("tsx/es
 const SCAN_WORKER = new URL("./_state-write-scan-worker.ts", import.meta.url).href;
 /** The worker's bootstrap: tsx's scoped tsImport loads the TypeScript entry (a rejection surfaces as the worker's error). */
 const BOOTSTRAP = `import(${JSON.stringify(TSX_ESM_API)}).then((m) => m.tsImport(${JSON.stringify(SCAN_WORKER)}, ${JSON.stringify(SCAN_WORKER)}));`;
-/**
- * Runs the scan on a worker thread (_state-write-scan-worker.ts, loaded through tsx's tsImport: engines allows
- * Node 20, which cannot strip types itself). A 10 ms timer counts ticks on this thread while the worker scans: a scan that blocked
- * this thread would leave it at zero. Rejects with the worker's own message when the scan throws, and when the
- * worker errors or exits without a reply.
- */
-function scanInWorker(opts: ScanOptions): Promise<WorkerScan> {
-  return new Promise((resolve, reject) => {
-    let ticks = 0;
-    const timer = setInterval(() => { ticks++; }, 10);
-    let settled = false;
-    const done = (f: () => void): void => { if (settled) return; settled = true; clearInterval(timer); f(); };
-    const worker = new Worker(BOOTSTRAP, { eval: true, workerData: { pkg: PKG, opts } });
-    worker.once("message", (reply: ScanWorkerReply) => {
-      done(() => reply.ok
-        ? resolve({ result: reply.result, threadId: reply.threadId, ticks })
-        : reject(new Error(`the state-write scan failed in its worker thread: ${reply.message}`)));
-      void worker.terminate();
-    });
-    worker.once("error", (e) => done(() => reject(new Error(`the state-write scan worker errored: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`))));
-    worker.once("exit", (code) => done(() => reject(new Error(`the state-write scan worker exited with code ${code} before replying`))));
-  });
+/** A running worker scan: its result, and a cancel that stops the worker and the timer and waits for the worker to exit. */
+interface ScanHandle {
+  readonly result: Promise<WorkerScan>;
+  readonly cancel: () => Promise<void>;
+  /** For the lifecycle rows: whether the timer is cleared and the worker has exited (or never started). */
+  readonly stopped: () => { readonly timer: boolean; readonly worker: boolean };
 }
+/**
+ * Starts the scan on a worker thread (_state-write-scan-worker.ts, loaded through tsx's tsImport: engines allows
+ * Node 20, which cannot strip types itself). A 10 ms timer counts ticks on this thread while the worker scans: a
+ * scan that blocked this thread would leave it at zero. The result rejects with the worker's own message when the
+ * scan throws, when the worker errors or exits without a reply, when the Worker constructor throws (the timer is
+ * cleared first), and on cancel. `bootstrap` is the worker's eval code, replaced only by the lifecycle rows.
+ */
+function startScan(opts: ScanOptions, bootstrap: string = BOOTSTRAP): ScanHandle {
+  let ticks = 0;
+  let timerCleared = false;
+  let workerExited = false;
+  let settled = false;
+  let worker: Worker | null = null;
+  let resolveScan!: (r: WorkerScan) => void;
+  let rejectScan!: (e: Error) => void;
+  const result = new Promise<WorkerScan>((ok, fail) => { resolveScan = ok; rejectScan = fail; });
+  result.catch(() => {}); // a cancelled scan nobody awaits must not surface as an unhandled rejection
+  const timer = setInterval(() => { ticks++; }, 10);
+  const clearTimer = (): void => { clearInterval(timer); timerCleared = true; };
+  const fail = (message: string): void => { if (settled) return; settled = true; clearTimer(); rejectScan(new Error(message)); };
+  try {
+    worker = new Worker(bootstrap, { eval: true, workerData: { pkg: PKG, opts } });
+  } catch (e) {
+    workerExited = true; // never started
+    fail(`the state-write scan worker could not start: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (worker !== null) {
+    const w = worker;
+    w.once("exit", (code) => { workerExited = true; fail(`the state-write scan worker exited with code ${code} before replying`); });
+    w.once("error", (e) => fail(`the state-write scan worker errored: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));
+    w.once("message", (reply: ScanWorkerReply) => {
+      if (!reply.ok) fail(`the state-write scan failed in its worker thread: ${reply.message}`);
+      else if (!settled) { settled = true; clearTimer(); resolveScan({ result: reply.result, threadId: reply.threadId, ticks }); }
+      void w.terminate();
+    });
+  }
+  return {
+    result,
+    cancel: async () => {
+      fail("the state-write scan was cancelled before it replied");
+      clearTimer();
+      if (worker !== null && !workerExited) {
+        const w: Worker = worker;
+        await new Promise<void>((ok) => { w.once("exit", () => ok()); void w.terminate(); });
+      }
+    },
+    stopped: () => ({ timer: timerCleared, worker: workerExited }),
+  };
+}
+/** Scans still running when the suite ends; afterAll cancels them (it runs even when the beforeAll timed out). */
+const liveScans: ScanHandle[] = [];
+function registeredScan(opts: ScanOptions, bootstrap?: string): ScanHandle {
+  const h = startScan(opts, bootstrap);
+  liveScans.push(h);
+  return h;
+}
+const scanInWorker = (opts: ScanOptions): Promise<WorkerScan> => registeredScan(opts).result;
+/** What afterAll runs: cancel every registered scan and wait for each worker to exit. */
+const cancelLiveScans = (): Promise<void[]> => Promise.all(liveScans.splice(0).map((h) => h.cancel()));
 
 let cached: WorkerScan | undefined;
 function scan(): ScanResult {
@@ -168,8 +211,34 @@ const fnOf = (key: string) => key.split("#").slice(0, 2).join("#");
 
 describe("ISS-958 state-write enforcement over src", () => {
   beforeAll(async () => {
-    cached = await scanInWorker(SCAN_OPTIONS);
+    cached = await scanInWorker(SCAN_OPTIONS); // registered in liveScans before the await: afterAll stops it if this times out
   }, 120_000);
+  afterAll(async () => {
+    await cancelLiveScans();
+  });
+
+  it("a worker that never replies is stopped by cancel: the pending scan rejects, the worker exits, the timer is cleared", async () => {
+    const h = startScan(SCAN_OPTIONS, "setInterval(() => {}, 1000);");
+    expect(h.stopped()).toEqual({ timer: false, worker: false });
+    await h.cancel();
+    await expect(h.result).rejects.toThrow(/cancelled before it replied/);
+    expect(h.stopped()).toEqual({ timer: true, worker: true });
+  });
+
+  it("a registered scan still running at teardown is stopped by the teardown afterAll runs", async () => {
+    const h = registeredScan(SCAN_OPTIONS, "setInterval(() => {}, 1000);");
+    await cancelLiveScans();
+    await expect(h.result).rejects.toThrow(/cancelled before it replied/);
+    expect(h.stopped()).toEqual({ timer: true, worker: true });
+    expect(liveScans).toHaveLength(0);
+  });
+
+  it("a Worker constructor that throws rejects the scan and clears the timer", async () => {
+    // A function cannot be cloned into workerData, so the constructor throws synchronously.
+    const h = startScan({ ...SCAN_OPTIONS, rootName: (() => "x") as unknown as string });
+    await expect(h.result).rejects.toThrow(/could not start/);
+    expect(h.stopped()).toEqual({ timer: true, worker: true });
+  });
 
   it("the scan runs off this thread: on a worker thread, while this thread's timers keep firing", () => {
     if (cached === undefined) scan();

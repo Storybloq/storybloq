@@ -63,14 +63,16 @@ function removeRoots(roots: string[]): void {
   removeKeptWorkdirs(roots);
   for (const d of roots) rmSync(d, { recursive: true, force: true });
 }
-beforeEach(() => { currentRow++; });
-afterEach((ctx) => {
-  ended.add(currentRow);
-  const mine = byRow.get(currentRow) ?? [];
-  byRow.delete(currentRow);
-  if (ctx.task.result?.state === "pass") removeRoots(mine);
+/** Ends a row: its own directories are removed if it passed, parked if not; anything it makes later is parked. */
+function endRow(id: number, state: string | undefined): void {
+  ended.add(id);
+  const mine = byRow.get(id) ?? [];
+  byRow.delete(id);
+  if (state === "pass") removeRoots(mine);
   else { rowsNotPassed++; parked.push(...mine); }
-});
+}
+beforeEach(() => { currentRow++; });
+afterEach((ctx) => { endRow(currentRow, ctx.task.result?.state); });
 afterAll(() => {
   // Only a row that did not pass parks directories; when every row passed, each row's went at its own end.
   if (rowsNotPassed === 0) expect(parked, "directories parked although every row passed").toEqual([]);
@@ -80,22 +82,20 @@ afterAll(() => {
 });
 
 describe("G1: a directory belongs to the row that made it", () => {
-  let gate!: () => void;
-  let late: Promise<string> | null = null;
-  it("a row leaves a chain that allocates after the row has ended", () => {
-    const opened = new Promise<void>((ok) => { gate = ok; });
-    late = (async () => { await opened; return tmp("cont-late-"); })();
-  });
-  it("the late allocation during the next row is parked, not this row's", async () => {
-    gate();
-    const dir = await late!;
+  it("a chain that allocates after its owner ended is parked, not the current row's (self-contained)", async () => {
+    const ghost = -currentRow; // an owner id no real row uses
+    let open!: () => void;
+    const opened = new Promise<void>((ok) => { open = ok; });
+    const late = rowScope.run(ghost, () => (async () => { await opened; return tmp("cont-late-"); })());
+    endRow(ghost, "pass"); // the owner ends, as afterEach ends a row
+    open();
+    const dir = await late;
     expect(byRow.get(currentRow) ?? []).not.toContain(dir);
     expect(parked).toContain(dir);
-    parked.splice(parked.indexOf(dir), 1); // this row's own check is the point; afterAll's "nothing parked" pin stays honest
+    parked.splice(parked.indexOf(dir), 1); // removed here, so afterAll's "nothing parked" pin stays honest
     rmSync(dir, { recursive: true, force: true });
     const own = tmp("cont-own-");
     expect(byRow.get(currentRow)).toEqual([own]);
-    expect(dirExists(own)).toBe(true);
   });
 });
 

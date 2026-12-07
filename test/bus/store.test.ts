@@ -72,12 +72,14 @@ async function drainParked(): Promise<number> {
   await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
   return roots.length;
 }
-afterEach(async (ctx) => {
-  ended.add(currentRow);
-  const mine = byRow.get(currentRow) ?? [];
-  byRow.delete(currentRow);
-  await teardownRoots(mine, ctx.task.result?.state);
-});
+/** Ends a row: its own roots are removed if it passed, parked if not; any fixture it makes later is parked. */
+async function endRow(id: number, state: string | undefined): Promise<void> {
+  ended.add(id);
+  const mine = byRow.get(id) ?? [];
+  byRow.delete(id);
+  await teardownRoots(mine, state);
+}
+afterEach(async (ctx) => { await endRow(currentRow, ctx.task.result?.state); });
 afterAll(async () => { await drainParked(); });
 
 describe("teardown of a failed row's fixtures", () => {
@@ -122,15 +124,14 @@ async function fixture(): Promise<BusFixture> {
 }
 
 describe("G1: a fixture belongs to the row that made it", () => {
-  let gate!: () => void;
-  let late: Promise<BusFixture> | null = null;
-  it("a row leaves a chain that makes a fixture after the row has ended", () => {
-    const opened = new Promise<void>((ok) => { gate = ok; });
-    late = (async () => { await opened; return fixture(); })();
-  });
-  it("the late fixture made during the next row is parked, not this row's", async () => {
-    gate();
-    const { root } = await late!;
+  it("a chain that makes a fixture after its owner ended is parked, not the current row's (self-contained)", async () => {
+    const ghost = -currentRow; // an owner id no real row uses
+    let open!: () => void;
+    const opened = new Promise<void>((ok) => { open = ok; });
+    const late = rowScope.run(ghost, () => (async () => { await opened; return fixture(); })());
+    await endRow(ghost, "pass"); // the owner ends, as afterEach ends a row
+    open();
+    const { root } = await late;
     expect(byRow.get(currentRow) ?? []).not.toContain(root);
     expect(parked).toContain(root);
     const own = await fixture();

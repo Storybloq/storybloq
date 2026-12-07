@@ -12,6 +12,9 @@ const isReceiptKind = (c: ConflictEntry): boolean => RECEIPT_KINDS.has(c.kind);
 const isAppendOnlyConflict = (c: ConflictEntry): boolean =>
   isReceiptKind(c) || (!isEntityLevel(c) && APPEND_ONLY_FIELDS.includes(fieldName(c)));
 export const RECEIPT_RESOLVE_HINT = "Receipt conflicts are resolved with `storybloq resolve <id> --receipt <id> --keep ours|theirs|both` (or `--receipt-conflict <oc-id>`).";
+/** T-576: a plain field conflict on an append-only field (an older CLI's merge) is settled by union. */
+export const appendOnlyFieldHint = (field: string): string =>
+  `A field conflict on ${field} is resolved with \`storybloq resolve <id> --field ${field} --keep both\`, which keeps every element of base, ours and theirs.`;
 
 export interface ResolveOptions {
   field?: string;
@@ -325,7 +328,7 @@ export function resolveConflicts(
       throw new Error(`--field "${options.field}" names a receipt conflict. ${RECEIPT_RESOLVE_HINT}`);
     }
     if (isAppendOnlyConflict(target)) {
-      throw new Error(`--field "${options.field}" names the append-only field ${fieldName(target)}, which is never replaced or deleted. ${RECEIPT_RESOLVE_HINT}`);
+      throw new Error(`--field "${options.field}" names the append-only field ${fieldName(target)}, which is never replaced or deleted. ${appendOnlyFieldHint(fieldName(target))}`);
     }
 
     if (target.kind === "coupled" && target.group) {
@@ -375,7 +378,10 @@ export function resolveConflicts(
     const fieldLevel = conflicts.filter((c) => !isAppendOnlyConflict(c) && !isEntityLevel(c));
     if (receiptLevel.length > 0) {
       remaining.push(...receiptLevel);
-      messages.push(`${receiptLevel.length} receipt conflict(s) left open. ${RECEIPT_RESOLVE_HINT}`);
+      const receipts = receiptLevel.filter(isReceiptKind);
+      const fields = receiptLevel.filter((c) => !isReceiptKind(c));
+      if (receipts.length > 0) messages.push(`${receipts.length} receipt conflict(s) left open. ${RECEIPT_RESOLVE_HINT}`);
+      for (const c of fields) messages.push(`The field conflict on ${fieldName(c)} is left open. ${appendOnlyFieldHint(fieldName(c))}`);
     }
     for (const c of entityLevel) {
       // Blanket application always uses the side; --value only applies to a

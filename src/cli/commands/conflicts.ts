@@ -16,7 +16,8 @@ import { loadRulingsSafe, writeRulingUnlocked } from "../../core/ruling-loader.j
 import type { CommandResult } from "../types.js";
 import { CliValidationError, parsePriority, parseWaitingOn } from "../helpers.js";
 import { sanitizeDisplayText, sanitizeDisplayPath, MAX_PROSE_LENGTH } from "../../core/display-text.js";
-import { MERGE_RESOLUTION_AUTHORITY, receiptResolveHint, resolveReceiptConflict } from "../../core/receipt-resolve.js";
+import { APPEND_ONLY_UNION_AUTHORITY, MERGE_RESOLUTION_AUTHORITY, receiptResolveHint, resolveAppendOnlyFieldConflict, resolveReceiptConflict } from "../../core/receipt-resolve.js";
+import { APPEND_ONLY_FIELDS } from "../../core/append-only-merge.js";
 import { addendaAdviceLines, addendaUnion, asciiJson } from "../../core/addenda-union.js";
 import { catalogOnlyFlags, handleCatalogResolve, type CatalogResolveInput } from "./resolve-catalog.js";
 
@@ -560,7 +561,10 @@ export async function handleResolve(
   // that lock is not re-entrant.
   const catalogTarget = catalogTargetOf(id);
   if (catalogTarget !== null) return handleCatalogResolve(catalogTarget, root, options);
-  const catalogFlags = catalogOnlyFlags(receiptMode ? { ...options, keep: undefined } : options);
+  // T-576: --field naming an append-only field with --keep settles an older CLI's field conflict on it.
+  const fieldKeepMode = !receiptMode && options.keep !== undefined && options.field !== undefined && APPEND_ONLY_FIELDS.includes(String(options.field).replace(/^\//, ""));
+  if (fieldKeepMode && (options.use !== undefined || options.value !== undefined)) throw new Error("--field with --keep takes no --use or --value.");
+  const catalogFlags = catalogOnlyFlags(receiptMode || fieldKeepMode ? { ...options, keep: undefined } : options);
   if (catalogFlags.length > 0) {
     throw new Error(
       `${catalogFlags.join(", ")} ${catalogFlags.length === 1 ? "applies" : "apply"} only to a catalog ` +
@@ -609,6 +613,9 @@ export async function handleResolve(
     let result: ResolveResult;
     let label: string;
 
+    if (fieldKeepMode && target.kind !== "ticket" && target.kind !== "issue") {
+      throw new Error(`--field ${String(options.field)} --keep applies to a ticket or an issue, not to ${JSON.stringify(id)}.`);
+    }
     if (receiptMode && target.kind !== "ticket" && target.kind !== "issue") {
       throw new Error(`--receipt and --receipt-conflict apply to a ticket or an issue, not to ${JSON.stringify(id)}.`);
     }
@@ -648,6 +655,12 @@ export async function handleResolve(
       result = resolveConflicts(mutable, resolveOptions);
       await writeRulingUnlocked(JSON.parse(JSON.stringify(mutable)) as never, root);
       label = target.entity.id;
+    } else if (fieldKeepMode && (target.kind === "ticket" || target.kind === "issue")) {
+      const mutable = { ...target.entity } as Record<string, unknown>;
+      label = displayIdOf(target.entity as { id: string; displayId?: string | null });
+      result = resolveAppendOnlyFieldConflict(mutable, { field: String(options.field), keep: String(options.keep), label }, APPEND_ONLY_UNION_AUTHORITY);
+      if (target.kind === "ticket") await writeTicketUnlocked(mutable as never, root, { touch: false, receiptsAuthority: APPEND_ONLY_UNION_AUTHORITY });
+      else await writeIssueUnlocked(mutable as never, root, { touch: false, receiptsAuthority: APPEND_ONLY_UNION_AUTHORITY });
     } else if (receiptMode && (target.kind === "ticket" || target.kind === "issue")) {
       const mutable = { ...target.entity } as Record<string, unknown>;
       label = displayIdOf(target.entity as { id: string; displayId?: string | null });

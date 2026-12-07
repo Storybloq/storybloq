@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./canonical-json.js";
-import { APPEND_ONLY_FIELDS, appendOnlyKeyOf, appendOnlyKeying, resolutionEntryId } from "./append-only-merge.js";
+import { APPEND_ONLY_FIELDS, appendOnlyKeyOf, appendOnlyKeying, mergeAppendOnly, resolutionEntryId } from "./append-only-merge.js";
 import type { ResolveResult } from "./resolve.js";
 
 /**
@@ -25,6 +25,9 @@ import type { ResolveResult } from "./resolve.js";
  */
 
 export const MERGE_RESOLUTION_AUTHORITY: unique symbol = Symbol("receipt-merge-resolution");
+
+/** T-576: the one write that may grow an append-only field to the union of an older CLI's field conflict (checked whole by the receipts guard). */
+export const APPEND_ONLY_UNION_AUTHORITY: unique symbol = Symbol("append-only-field-union");
 
 export const RECEIPT_KEEP = ["ours", "theirs", "both"] as const;
 export type ReceiptKeep = (typeof RECEIPT_KEEP)[number];
@@ -154,9 +157,66 @@ export function resolveReceiptConflict(
   };
 }
 
-/** The resolve line `conflicts show` prints for a receipt conflict. */
+/**
+ * T-576: a plain field conflict on an append-only field. A CLI that predates
+ * the append-only rule (1.16.0 and older) merges such a field as any other:
+ * it keeps the base value and records base, ours and theirs whole. The one
+ * settlement is the union this build's own driver would have produced for the
+ * same three versions (`mergeAppendOnly`, deduplicated by the field's keying,
+ * in its order), with any receipt conflict that union raises recorded as the
+ * driver would. A one-sided choice would drop the other side's elements, so
+ * only `--keep both` is accepted. Every side is checked before anything
+ * changes: a non-array side or an element that cannot be compared refuses and
+ * nothing is written.
+ */
+export function resolveAppendOnlyFieldConflict(
+  entity: Record<string, unknown>,
+  options: { field: string; keep: string; label: string },
+  authority: typeof APPEND_ONLY_UNION_AUTHORITY,
+): ResolveResult {
+  if (authority !== APPEND_ONLY_UNION_AUTHORITY) throw new Error("Append-only conflicts are resolved only under the merge-resolution authority.");
+  const field = options.field.replace(/^\//, "");
+  if (!APPEND_ONLY_FIELDS.includes(field)) throw new Error(`--keep with --field applies to an append-only field (${APPEND_ONLY_FIELDS.join(", ")}), not ${JSON.stringify(options.field)}.`);
+  const conflicts = (Array.isArray(entity._conflicts) ? entity._conflicts : []) as Record<string, unknown>[];
+  const target = conflicts.find((c) => c.kind === "field" && (c.field === field || c.fieldPath === `/${field}`));
+  if (!target) throw new Error(`No field conflict on ${field} on ${options.label}.`);
+  const sides = { base: target.base, ours: target.ours, theirs: target.theirs };
+  if (options.keep !== "both") {
+    const other = options.keep === "ours" ? "theirs" : "ours";
+    const lost = Array.isArray(sides[other]) ? (sides[other] as unknown[]).filter((e) => !(Array.isArray(sides[options.keep as "ours" | "theirs"]) && (sides[options.keep as "ours" | "theirs"] as unknown[]).some((k) => canonicalJson(k) === canonicalJson(e)))).length : 0;
+    throw new Error(
+      `Cannot keep ${options.keep} on ${field}: ${field} is append-only, and keeping one side would drop ${lost} element(s) only ${other} holds. ` +
+      `Use --keep both, which keeps every element of base, ours and theirs. Nothing was written.`,
+    );
+  }
+  for (const [name, v] of Object.entries(sides)) {
+    if (v !== undefined && v !== null && !Array.isArray(v)) {
+      throw new Error(`${field} is not an array in the conflict's ${name} on ${options.label}; repair it by hand into an array holding every element, then resolve again. Nothing was written.`);
+    }
+  }
+  const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  // Throws AppendOnlyMergeRefusal on an element it cannot compare, before any write.
+  const r = mergeAppendOnly(field, arr(sides.base), arr(sides.ours), arr(sides.theirs), appendOnlyKeying(field));
+  entity[field] = r.merged;
+  const remaining = [...conflicts.filter((c) => c !== target), ...(r.conflicts as unknown as Record<string, unknown>[])];
+  if (remaining.length === 0) delete entity._conflicts;
+  else entity._conflicts = remaining;
+  return {
+    resolved: [field],
+    remaining: remaining.length,
+    fullyResolved: remaining.length === 0,
+    warnings: [],
+    messages: [
+      `Kept every element of ${field} from base, ours and theirs (${r.merged.length} in all).` +
+      (r.conflicts.length > 0 ? ` ${r.conflicts.length} receipt conflict(s) the union found remain open.` : ""),
+    ],
+  };
+}
+
+/** The resolve line `conflicts show` prints for a receipt conflict, or a field conflict on an append-only field. */
 export function receiptResolveHint(label: string, c: Record<string, unknown>): string | undefined {
   if (c.kind === "receipt") return `Resolve with: storybloq resolve ${label} --receipt ${String(c.id)} --keep ours|theirs|both`;
   if (c.kind === "receipt-opaque") return `Resolve with: storybloq resolve ${label} --receipt-conflict ${String(c.id)} --keep ours|theirs|both`;
+  if (c.kind === "field" && typeof c.field === "string" && APPEND_ONLY_FIELDS.includes(c.field)) return `Resolve with: storybloq resolve ${label} --field ${c.field} --keep both`;
   return undefined;
 }

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { APPEND_ONLY_FIELDS, RESOLUTION_ID_REGEX, resolutionEntryId } from "./append-only-merge.js";
+import { APPEND_ONLY_FIELDS, RESOLUTION_ID_REGEX, appendOnlyKeying, mergeAppendOnly, resolutionEntryId } from "./append-only-merge.js";
 import { canonicalJson } from "./canonical-json.js";
 import { ProjectLoaderError } from "./errors.js";
-import { MERGE_RESOLUTION_AUTHORITY } from "./receipt-resolve.js";
+import { APPEND_ONLY_UNION_AUTHORITY, MERGE_RESOLUTION_AUTHORITY } from "./receipt-resolve.js";
 import { ReceiptSchema } from "./receipts.js";
 
 /**
@@ -26,6 +26,11 @@ import { ReceiptSchema } from "./receipts.js";
  * - Anything else is refused: a removal, an alteration, a reorder, an append
  *   without authority, a field added where there was none, and any value that
  *   has no canonical form.
+ * - `APPEND_ONLY_UNION_AUTHORITY` (T-576) admits one settlement of an older
+ *   CLI's plain `field` conflict on an append-only field: that one entry
+ *   leaves `_conflicts`, the field becomes exactly the union this build's
+ *   driver computes from the entry's three versions, any receipt conflict that
+ *   union raises is appended, and every other conflict and field is unchanged.
  */
 
 export const RECEIPT_APPEND_AUTHORITY: unique symbol = Symbol("receipt-append");
@@ -34,7 +39,8 @@ export const LANDING_APPEND_AUTHORITY: unique symbol = Symbol("landing-append");
 export type ReceiptsWriteAuthority =
   | typeof RECEIPT_APPEND_AUTHORITY
   | typeof LANDING_APPEND_AUTHORITY
-  | typeof MERGE_RESOLUTION_AUTHORITY;
+  | typeof MERGE_RESOLUTION_AUTHORITY
+  | typeof APPEND_ONLY_UNION_AUTHORITY;
 
 type Raw = Readonly<Record<string, unknown>>;
 
@@ -119,6 +125,10 @@ export function assertReceiptsWriteAllowed(prior: Raw | null, next: Raw, authori
     assertResolutionTransition(prior, next);
     return;
   }
+  if (authority === APPEND_ONLY_UNION_AUTHORITY) {
+    assertUnionTransition(prior, next);
+    return;
+  }
   for (const field of APPEND_ONLY_FIELDS) checkField(field, prior, next, authority);
   // Receipt conflicts leave _conflicts only through a resolution, and no
   // writer adds one (only the merge driver, which writes no prepared bytes).
@@ -126,6 +136,35 @@ export function assertReceiptsWriteAllowed(prior: Raw | null, next: Raw, authori
   const after = receiptConflicts(next).map((c) => c.text);
   if (before.length === after.length && before.every((t, i) => after[i] === t)) return;
   refuse("receipts_immutable", `${label(next)}: receipt conflicts are cleared only by \`storybloq resolve --receipt\` or \`--receipt-conflict\`, one at a time.`);
+}
+
+/** T-576: one older-CLI field conflict on an append-only field settled by the driver's own union, recomputed here. */
+function assertUnionTransition(prior: Raw | null, next: Raw): void {
+  const no = (why: string): never => refuse("receipts_immutable", `${label(next)}: a union resolution ${why}; nothing was written.`);
+  const list = (t: Raw | null): unknown[] => (Array.isArray(t?._conflicts) ? (t!._conflicts as unknown[]) : []);
+  const before = list(prior);
+  const after = list(next);
+  const text = (v: unknown): string => canonical(v) ?? no("meets a conflict with no canonical form");
+  for (let i = 0; i < before.length; i++) {
+    const c = before[i];
+    if (!isRecord(c) || c.kind !== "field" || typeof c.field !== "string" || !APPEND_ONLY_FIELDS.includes(c.field)) continue;
+    const field = c.field;
+    const rest = before.filter((_, k) => k !== i);
+    if (after.length < rest.length || !rest.every((r, k) => text(r) === text(after[k]))) continue;
+    const sides = [c.base, c.ours, c.theirs].map((v) => (v === undefined || v === null ? [] : v));
+    if (!sides.every(Array.isArray)) no(`needs an array on every side of ${field}`);
+    let union: { merged: unknown[]; conflicts: unknown[] };
+    try {
+      union = mergeAppendOnly(field, sides[0] as unknown[], sides[1] as unknown[], sides[2] as unknown[], appendOnlyKeying(field));
+    } catch (err) {
+      return no(`cannot compute the union of ${field} (${err instanceof Error ? err.message : String(err)})`);
+    }
+    if (text(next[field]) !== text(union.merged)) no(`writes exactly the union of ${field}`);
+    if (text(after.slice(rest.length)) !== text(union.conflicts)) no(`appends exactly the receipt conflicts the union of ${field} raises`);
+    for (const other of APPEND_ONLY_FIELDS) if (other !== field) checkField(other, prior, next, undefined);
+    return;
+  }
+  no("clears exactly one field conflict on an append-only field and keeps every other conflict unchanged");
 }
 
 const digest = (text: string): string => createHash("sha256").update(text).digest("hex");

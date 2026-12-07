@@ -553,7 +553,7 @@ export function registerResolveCommand(yargs: Argv): Argv {
         .option("id", { type: "string", describe: "Catalog only: the entry whose records to resolve" })
         .option("group", { type: "string", describe: "Catalog only: resolve an entry's coupled group (with --id)" })
         .option("invariant", { type: "number", describe: "Catalog only: the invariant conflict to resolve, numbered as conflicts show prints it" })
-        .option("keep", { type: "string", describe: "With --invariant: keep this term, delete the other claimants. With --receipt or --receipt-conflict: ours, theirs or both" })
+        .option("keep", { type: "string", describe: "With --invariant: keep this term, delete the other claimants. With --receipt or --receipt-conflict: ours, theirs or both. With --field receipts, landings or receiptResolutions: both (the union)" })
         .option("receipt", { type: "string", describe: "Resolve a receipt conflict by receipt id (with --keep ours|theirs|both)" })
         .option("receipt-conflict", { type: "string", describe: "Resolve an opaque receipt conflict by its oc- id (with --keep ours|theirs|both)" }), {
         rename: { comma: "literal", empty: "preserve", trim: "never", describe: "With --invariant: <id> <new value>" },

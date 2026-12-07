@@ -141,7 +141,7 @@ describe.skipIf(skip !== null)(`T-576: ${NEWEST} on a board a close published${s
     // This build's resolve on that record never drops a landing: a one-sided
     // field choice or value is refused as append-only, a bulk side choice
     // leaves the conflict open, and --receipt finds no receipt conflict (the
-    // entry is a plain field conflict). The record's content is unchanged each time (a bulk choice rewrites the file, keys reordered).
+    // entry is a plain field conflict); only --field landings --keep both settles it. The record's content is unchanged each time (a bulk choice rewrites the file, keys reordered).
     writeFileSync(join(c.dir, c.rel), readFileSync(po, "utf-8"));
     const snap = readFileSync(join(c.dir, c.rel), "utf-8");
     const { handleResolve } = await import("../../src/cli/commands/conflicts.js");
@@ -161,5 +161,11 @@ describe.skipIf(skip !== null)(`T-576: ${NEWEST} on a board a close published${s
     for (const sha of [first.sha as string, "a".repeat(40)]) {
       expect(await attempt({ receipt: sha, keep: "both" })).toBe(`THROW No receipt conflict for "${sha}" on ${c.display}.`);
     }
+    // The settlement: --field landings --keep both writes exactly this build's union and clears the conflict.
+    writeFileSync(join(c.dir, c.rel), snap);
+    await handleResolve(c.display, c.dir, { field: "landings", keep: "both" } as never);
+    const settled = JSON.parse(readFileSync(join(c.dir, c.rel), "utf-8")) as Record<string, unknown>;
+    expect(settled.landings).toEqual(mine.merged.landings);
+    expect(settled._conflicts).toBeUndefined();
   }, 120_000);
 });

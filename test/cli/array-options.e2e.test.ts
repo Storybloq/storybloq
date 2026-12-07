@@ -1182,6 +1182,49 @@ const MATRIX: Coverage[] = [
     },
   },
   {
+    key: "journey create --child",
+    check: (dir) => {
+      seedTickets(dir, 3);
+      const ids = ["T-001", "T-002", "T-003"].map((d) => byDisplayId(dir, "tickets", d).id as string);
+      // Split on commas, each segment trimmed; a blank value is dropped.
+      const res = run(dir, "journey", "create", "--title", "J", "--scope", "release", "--child", "T-001, T-002", "--child", "");
+      expect(res.code, res.out).toBe(0);
+      expect(readEntities(dir, "journeys")[0]!.children).toEqual([ids[0], ids[1]]);
+      // A separator-only value is refused before anything is written.
+      expectRejected(run(dir, "journey", "create", "--title", "K", "--scope", "release", "--child", ",", "--format", "json"));
+      expect(readEntities(dir, "journeys")).toHaveLength(1);
+    },
+  },
+  {
+    key: "journey update --add-child",
+    check: (dir) => {
+      seedTickets(dir, 3);
+      const ids = ["T-001", "T-002", "T-003"].map((d) => byDisplayId(dir, "tickets", d).id as string);
+      expect(run(dir, "journey", "create", "--title", "J", "--scope", "release", "--child", "T-001").code).toBe(0);
+      const ref = readEntities(dir, "journeys")[0]!.id as string;
+      const res = run(dir, "journey", "update", ref, "--add-child", " T-002 ,T-003", "--add-child", "");
+      expect(res.code, res.out).toBe(0);
+      expect(readEntities(dir, "journeys")[0]!.children).toEqual(ids);
+      expectRejected(run(dir, "journey", "update", ref, "--add-child", ",", "--format", "json"));
+      expect(readEntities(dir, "journeys")[0]!.children).toEqual(ids);
+    },
+  },
+  {
+    key: "journey update --remove-child",
+    check: (dir) => {
+      seedTickets(dir, 3);
+      const ids = ["T-001", "T-002", "T-003"].map((d) => byDisplayId(dir, "tickets", d).id as string);
+      expect(run(dir, "journey", "create", "--title", "J", "--scope", "release", "--child", "T-001,T-002,T-003").code).toBe(0);
+      const ref = readEntities(dir, "journeys")[0]!.id as string;
+      // The exact stored ids pass through unchanged (split and trimmed only).
+      const res = run(dir, "journey", "update", ref, "--remove-child", `${ids[0]}, ${ids[2]}`, "--remove-child", "");
+      expect(res.code, res.out).toBe(0);
+      expect(readEntities(dir, "journeys")[0]!.children).toEqual([ids[1]]);
+      expectRejected(run(dir, "journey", "update", ref, "--remove-child", ",", "--format", "json"));
+      expect(readEntities(dir, "journeys")[0]!.children).toEqual([ids[1]]);
+    },
+  },
+  {
     key: "note create --tags",
     check: (dir) => {
       const res = run(dir, "note", "create", "--content", "c", "--tags", "a,b");

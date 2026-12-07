@@ -629,7 +629,7 @@ function arrangementsSection(arrangements: StatusArrangements): string[] {
   for (const a of arrangements.items) {
     const parties = a.parties.map((p) => `${p.role} (${p.client})`).join(", ");
     lines.push(
-      `- ${escapeMarkdownInline(a.id)} [${a.lifecycle}] -- bounds: ${escapeMarkdownInline(a.bounds.join(", "))}; parties: ${escapeMarkdownInline(parties)}${a.route ? `; communication: ${escapeMarkdownInline(a.route.status)}${a.route.mode ? ` (${escapeMarkdownInline(a.route.mode)})` : ""}` : ""}`,
+      `- ${escapeMarkdownInline(a.id)} [${a.lifecycle}] -- bounds: ${escapeMarkdownInline(a.bounds.join(", "))}; parties: ${escapeMarkdownInline(parties)}${a.route ? `; communication: ${escapeMarkdownInline(a.route.status)}${a.route.mode ? ` (${escapeMarkdownInline(a.route.mode)})` : ""}` : ""}${a.updatedAt ? `; last write ${escapeMarkdownInline(a.updatedAt.slice(0, 10))}` : ""}`,
     );
   }
   for (const w of arrangements.warnings) {
@@ -641,6 +641,8 @@ function arrangementsSection(arrangements: StatusArrangements): string[] {
 /** Active-only projection of an Arrangement for status display (T-473). */
 export interface StatusArrangementSummary {
   readonly route?: DuetRoute;
+  /** ISS-1448: when the record was last written; "active" is not liveness. */
+  readonly updatedAt?: string;
   readonly id: string;
   readonly lifecycle: ArrangementLifecycle;
   readonly bounds: readonly string[];
@@ -2113,16 +2115,35 @@ export function formatArrangement(
     `Parties: ${escapeMarkdownInline(parties)}`,
     `Unreachability (irreversible): ${arrangement.unreachability.onIrreversibleWork}`,
   ];
-  if (coordination) lines.push("", ...duetCoordinationLines(coordination));
+  // ISS-1448: when the record was last written is stated, never implied by
+  // "active" or by a "current" route.
+  if (arrangement.updatedAt) lines.push(`Last write: ${escapeMarkdownInline(arrangement.updatedAt.slice(0, 10))}`);
+  if (coordination) lines.push("", ...duetCoordinationLines(coordination, arrangement.lifecycle === "active"));
   return lines.join("\n") + formatCitedRulingsSection(citedRulings);
 }
 
-function duetCoordinationLines(view: DuetView): string[] {
+/**
+ * ISS-1448: open work piles up silently when nothing names it, and open
+ * assignments are exactly what compaction keeps in full and rotate carries.
+ * One line, derived from status alone: a count, the oldest, and how to
+ * resolve. Nothing is inferred from commits, bounds, scope text or age.
+ */
+export function openAssignmentsLine(assignments: NonNullable<DuetView["state"]>["assignments"]): string | null {
+  const open = assignments.filter((a) => a.status !== "resolved");
+  if (open.length === 0) return null;
+  const oldest = [...open].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]!;
+  const oldestId = assignmentIdOf(oldest);
+  return `Open assignments: ${open.length} (oldest ${oldestId}, ${oldest.createdAt.slice(0, 10)}). Compaction keeps open work in full and rotate carries it. Resolve finished work in one write with a resolve event (reportId and evidence); an assignment already awaiting review is resolved by a review that acknowledges its latest reportId.`;
+}
+
+function duetCoordinationLines(view: DuetView, active = true): string[] {
   const safe = (text: string) => escapeMarkdownDocumentStrict(sanitizeDisplayText(text));
   const lines = [`Communication: ${safe(view.route.status)}${view.route.mode ? ` (${safe(view.route.mode)})` : ""}`];
   if (view.route.reason) lines.push(safe(view.route.reason));
   if (view.state) {
     lines.push(`Coordination session: ${safe(view.state.start.sessionId)}; revision: ${view.state.revision}`, `Handshake nonce: ${safe(view.state.nonce)}`);
+    const open = active ? openAssignmentsLine(view.state.assignments) : null;
+    if (open) lines.push(safe(open));
     for (const assignment of view.state.assignments.slice(0, 20)) {
       // ISS-1191: a compacted assignment kept its identity and status, not
       // its scope text -- say so rather than printing an empty scope.

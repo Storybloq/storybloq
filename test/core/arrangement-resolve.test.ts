@@ -13,7 +13,9 @@ import { randomUUID } from "node:crypto";
 import { initProject } from "../../src/core/init.js";
 import { writeArrangementUnlocked, loadArrangementsSafe, ARRANGEMENT_MAX_BYTES } from "../../src/core/arrangement-loader.js";
 import { compactArrangementCheckpoint } from "../../src/core/duet-coordination.js";
-import { handleDuetCoordinate } from "../../src/cli/commands/duet.js";
+import { handleDuetCoordinate, handleDuetGet } from "../../src/cli/commands/duet.js";
+import { handleStatus } from "../../src/cli/commands/status.js";
+import { loadProject } from "../../src/core/project-loader.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -147,5 +149,75 @@ describe("ISS-1448: the one-call resolve escapes the all-open capacity trap", ()
     expect(await readFile(sPath(), "utf-8")).toBe(s0);
     await call({ action: "update", assignmentId: "w-a1", event: result(1, "resolve", { evidence: ["sha"] }) });
     expect(await refused({ action: "update", assignmentId: "w-a1", event: result(1, "resolve", { id: "again", reportId: "r-9", evidence: ["sha"] }) })).toMatch(/cannot be reopened/);
+  });
+});
+
+async function ctx(format: "md" | "json") {
+  const { state, warnings } = await loadProject(root);
+  return { state, warnings, root, handoversDir: join(root, ".story", "handovers"), format } as any;
+}
+const mdCoordinate = async (op: Record<string, unknown>) => {
+  const r = await handleDuetCoordinate({ id, clientTaskId: pen.id, expectedSessionId: session, expectedRevision: revision, ...op }, "md", root);
+  revision++;
+  return r.output;
+};
+const openLine = (md: string) => md.split("\n").find((l) => l.startsWith("Open assignments: "))?.replace(/\\(.)/g, "$1");
+
+describe("ISS-1448 (D1, U2): the open-assignments line", () => {
+  it("counts assigned, needs-attention and needs-review, names the oldest by creation, and says how to resolve, one-call form first", async () => {
+    await call({ action: "assign", assignment: assignment(3) });
+    await new Promise((r) => setTimeout(r, 5));
+    await call({ action: "assign", assignment: assignment(1) });
+    await call({ action: "assign", assignment: assignment(2) });
+    await call({ action: "update", assignmentId: "w-a1", event: { id: "q", kind: "question", content: "?" } });
+    await call({ action: "update", assignmentId: "w-a2", event: result(2, "report") });
+    const md = (await handleDuetGet(id, await ctx("md"))).output;
+    const line = openLine(md)!;
+    expect(line).toMatch(/^Open assignments: 3 \(oldest w-a3, \d{4}-\d{2}-\d{2}\)\./);
+    expect(line.indexOf("resolve event")).toBeLessThan(line.indexOf("review that acknowledges"));
+    expect(line).toContain("already awaiting review is resolved by a review that acknowledges its latest reportId");
+    expect(line).not.toMatch(/add (another|a) report/i);
+    // The coordinate reply carries it too; resolving one lowers the count.
+    const after = await mdCoordinate({ action: "update", assignmentId: "w-a3", event: result(3, "resolve", { evidence: ["sha"] }) });
+    expect(openLine(after)).toMatch(/^Open assignments: 2 \(oldest w-a1,/);
+  });
+
+  it("no line when nothing is open or the arrangement is not active; JSON never carries it", async () => {
+    await call({ action: "assign", assignment: assignment(1) });
+    const json = (await handleDuetGet(id, await ctx("json"))).output;
+    expect(json).not.toContain("Open assignments");
+    expect(JSON.parse(json).data).not.toHaveProperty("openAssignments");
+    await writeArrangementUnlocked({ ...arrangement(), lifecycle: "suspended" }, root);
+    expect(openLine((await handleDuetGet(id, await ctx("md"))).output)).toBeUndefined();
+    await writeArrangementUnlocked({ ...arrangement(), lifecycle: "active" }, root);
+    await call({ action: "update", assignmentId: "w-a1", event: result(1, "resolve", { evidence: ["sha"] }) });
+    expect(openLine((await handleDuetGet(id, await ctx("md"))).output)).toBeUndefined();
+  });
+});
+
+describe("ISS-1448 (D2): last write is stated, the route word unchanged, nothing written", () => {
+  it("status and arrangement get name the last write; JSON status carries updatedAt; reads write nothing", async () => {
+    const [a0, s0] = [await readFile(aPath(), "utf-8"), await readFile(sPath(), "utf-8")];
+    const day = arrangement().updatedAt.slice(0, 10);
+    const md = (await handleStatus(await ctx("md"))).output;
+    const row = md.split("\n").find((l) => l.startsWith(`- ${id} [active]`))!;
+    expect(row).toContain(`; communication: current (native-return); last write ${day}`);
+    const js = JSON.parse((await handleStatus(await ctx("json"))).output).data;
+    const item = js.arrangements.find((a: any) => a.id === id);
+    expect(item.updatedAt).toBe(arrangement().updatedAt);
+    expect(item.route.status).toBe("current");
+    expect((await handleDuetGet(id, await ctx("md"))).output).toContain(`Last write: ${day}`);
+    expect(await readFile(aPath(), "utf-8")).toBe(a0);
+    expect(await readFile(sPath(), "utf-8")).toBe(s0);
+  });
+});
+
+describe("ISS-1448: openAssignmentsLine on its own", () => {
+  it("names the oldest by createdAt even when the list is out of order", async () => {
+    const { openAssignmentsLine } = await import("../../src/core/output-formatter.js");
+    const mk = (id: string, createdAt: string, status: string) => ({ input: { id }, status, createdAt }) as any;
+    const line = openAssignmentsLine([mk("late", "2026-12-05T00:00:00.000Z", "assigned"), mk("early", "2026-11-01T00:00:00.000Z", "needs-review"), mk("done", "2026-10-01T00:00:00.000Z", "resolved")]);
+    expect(line).toMatch(/^Open assignments: 2 \(oldest early, 2026-11-01\)\./);
+    expect(openAssignmentsLine([mk("done", "2026-10-01T00:00:00.000Z", "resolved")])).toBeNull();
   });
 });

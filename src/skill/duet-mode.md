@@ -39,7 +39,7 @@ Before dispatch, persist an assignment with its ID, scope, allowed actions, acce
 
 **Bridge review gate (ISS-1282).** A commissioned codex-bridge round follows the receipt rules in autonomous-mode.md (Bridge review gate); the guide refuses a round that breaks them.
 
-The manager persists collection cursors and report identities, processes direct and collected copies once, and reviews evidence before resolving an assignment. A worker turn ending without a report triggers collection or a status demand; it does not resolve the assignment. Keep pending questions and owed/owing/resource-hold notes in the ledger. Carry unresolved work through interruptions without redispatching it under a new ID.
+The manager persists collection cursors and report identities, processes direct and collected copies once, and reviews evidence before resolving an assignment: one `resolve` event (reportId plus evidence, e.g. the landed sha), or a `review` of the latest reportId if already awaiting review. Resolve as work lands: open work is kept in full. A worker turn ending without a report triggers collection or a status demand; it does not resolve the assignment. Keep pending questions and owed/owing/resource-hold notes in the ledger. Carry unresolved work through interruptions without redispatching it under a new ID.
 
 While the manager is active, 60 minutes without meaningful worker activity calls for one status demand per silent interval. Polling is not worker activity, and nothing here watches an idle manager.
 

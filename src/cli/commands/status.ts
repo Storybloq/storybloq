@@ -152,6 +152,7 @@ async function buildStatusArrangements(root: string, state: ProjectState): Promi
       lifecycle: a.lifecycle,
       bounds: a.bounds,
       parties: a.parties.map((p) => ({ role: p.role, client: p.client })),
+      ...(typeof a.updatedAt === "string" && { updatedAt: a.updatedAt }),
     })),
     // `warnings` (from `loadArrangementsSafe`) are already sanitized at their
     // own composition point inside arrangement-loader.ts; `boundsWarnings`

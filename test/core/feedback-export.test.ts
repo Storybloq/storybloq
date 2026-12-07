@@ -373,6 +373,20 @@ describe("T-569 N3: the marker read is bounded", () => {
     await symlink(elsewhere, markerPath(root));
     expect(feedbackNudge(root, [n])).toBe(FEEDBACK_TEXT.nudge(1));
   });
+  for (const part of [".story", "cache", "feedback"] as const) {
+    it(`a symlinked ${part} directory leading to a valid outside marker reads as empty and the nudge shows`, async () => {
+      const { rename } = await import("node:fs/promises");
+      const { root, n } = await exported();
+      const chain = [".story", "cache", "feedback"];
+      const at = join(root, ...chain.slice(0, chain.indexOf(part) + 1));
+      // Move the real directory (valid marker inside) outside, leave a symlink in its place.
+      const outside = join(await board(), `moved-${part}`);
+      await rename(at, outside);
+      await symlink(outside, at);
+      expect(feedbackNudge(root, [n])).toBe(FEEDBACK_TEXT.nudge(1));
+      expect(readMarkerSync(root)).toEqual({});
+    });
+  }
   it("an oversized marker reads as empty", async () => {
     const { root, n } = await exported();
     const valid = JSON.parse(await readFile(markerPath(root), "utf-8"));

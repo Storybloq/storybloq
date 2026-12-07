@@ -11,7 +11,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { accessSync, constants as fsc, realpathSync, readdirSync, type Stats } from "node:fs";
+import { accessSync, constants as fsc, lstatSync, realpathSync, readdirSync, type Stats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, type FileHandle } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
@@ -203,11 +203,20 @@ export const MARKER_CAP_BYTES = 1024 * 1024;
  */
 export function readMarkerSync(root: string): Record<string, string> {
   try {
-    const dir = join(root, ".story", "cache", "feedback");
+    // Only the project root is canonicalised. Every component below it must be a
+    // real directory, so a symlinked .story, cache or feedback never leads to an
+    // outside marker; the reader resolves the path first, so its target must be
+    // exactly the marker under the canonical root.
+    const canonicalRoot = realpathSync(root);
+    let dir = canonicalRoot;
+    for (const part of [".story", "cache", "feedback"]) {
+      dir = join(dir, part);
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) return {};
+    }
     const read = readBoundedFileDetailed(join(dir, MARKER_NAME), MARKER_CAP_BYTES);
     if (read.kind !== "ok") return {};
-    // The reader resolves the path first: a link anywhere on it opens some other file.
-    if (read.target !== join(realpathSync(dir), MARKER_NAME)) return {};
+    if (read.target !== join(canonicalRoot, ".story", "cache", "feedback", MARKER_NAME)) return {};
     const parsed = JSON.parse(read.text) as { schema?: unknown; entries?: unknown };
     if (parsed.schema !== MARKER_SCHEMA || typeof parsed.entries !== "object" || parsed.entries === null) return {};
     return Object.fromEntries(Object.entries(parsed.entries as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string>;

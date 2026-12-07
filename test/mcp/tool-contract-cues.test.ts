@@ -558,6 +558,8 @@ describe("tool description contract (T-460)", () => {
     // issue that already exists instead of a duplicate.
     // ISS-1434 adds storybloq_watch (97 -> 98): what changed in a window, the
     // read an agent needs to see a silent seat or a landing without polling.
-    expect(result.tools.length).toBe(98);
+    // T-573 slice 1 adds storybloq_device (98 -> 99): an agent session holds
+    // and returns a shared physical device; clear stays CLI-only.
+    expect(result.tools.length).toBe(99);
   });
 });

@@ -203,6 +203,8 @@ import {
   handleNodeAdd,
   handleNodeLink,
   handleNodeRegister,
+  handleNodeUnregister,
+  handleNodeUnlink,
   resolveOrchestratorArg,
   handleNodeRemove,
   handleNodeUpdate,
@@ -5835,6 +5837,64 @@ export function registerNodeCommand(yargs: Argv): Argv {
                 format,
                 root,
               ));
+              writeOutput(result.output, format);
+              process.exitCode = result.exitCode ?? ExitCode.OK;
+            } catch (err: unknown) {
+              const message = err instanceof Error ? err.message : String(err);
+              writeOutput(formatError("io_error", message, format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+            }
+          },
+        )
+        .command(
+          "unregister <name>",
+          "Unlink a node and remove it from this root (run from the root; two separate writes to two boards, not atomic: can leave a partial state that running it again completes)",
+          (y: Argv) => addCommitOption(((y2) =>
+            addFormatOption(
+              y2
+                .positional("name", { type: "string", demandOption: true, describe: "Node name to unregister" })
+                .option("force", { type: "boolean", default: false, describe: "Remove even with dangling references" })
+                .option("prune", { type: "boolean", default: false, describe: "Remove and clean dependsOn references in other nodes" })
+                .option("root-only", { type: "boolean", default: false, describe: "Remove only this root's entry when the node cannot be reached or belongs elsewhere" }),
+            ))(y)),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            const root = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
+            if (!root) {
+              writeOutput(formatError("not_found", "No .story/ project found.", format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+              return;
+            }
+            try {
+              const result = await runBoardWrite(argv, format, async () => handleNodeUnregister(
+                argv.name as string,
+                { force: argv.force === true, prune: argv.prune === true, rootOnly: argv["root-only"] === true },
+                format,
+                root,
+              ));
+              writeOutput(result.output, format);
+              process.exitCode = result.exitCode ?? ExitCode.OK;
+            } catch (err: unknown) {
+              const message = err instanceof Error ? err.message : String(err);
+              writeOutput(formatError("io_error", message, format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+            }
+          },
+        )
+        .command(
+          "unlink",
+          "Clear which orchestrator THIS project belongs to (run from the node)",
+          (y: Argv) => addCommitOption(((y2) => addFormatOption(y2))(y)),
+          async (argv) => {
+            const format = parseOutputFormat(argv.format);
+            const root = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
+            if (!root) {
+              writeOutput(formatError("not_found", "No .story/ project found.", format), format);
+              process.exitCode = ExitCode.USER_ERROR;
+              return;
+            }
+            try {
+              const result = await runBoardWrite(argv, format, async () => handleNodeUnlink(format, root));
               writeOutput(result.output, format);
               process.exitCode = result.exitCode ?? ExitCode.OK;
             } catch (err: unknown) {

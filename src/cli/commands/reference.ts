@@ -901,6 +901,18 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--force", "--format", "--commit"],
   },
   {
+    name: "node unregister",
+    description: "Unlink a node and remove it from this root: two separate writes, may leave a partial state",
+    usage: "storybloq node unregister <name> [--force] [--prune] [--root-only] [--commit] [--format <json|md>]",
+    flags: ["--force", "--prune", "--root-only", "--format", "--commit"],
+  },
+  {
+    name: "node unlink",
+    description: "Clear which orchestrator this project belongs to (run from the node)",
+    usage: "storybloq node unlink [--commit] [--format <json|md>]",
+    flags: ["--format", "--commit"],
+  },
+  {
     name: "node update",
     description: "Update a federation node's metadata",
     usage: "storybloq node update <name> [--path <value>] [--stack <value>] [--role <value>] [--kind <value>] [--summary <value>] [--clear-depends-on] [--clear-links] [--depends-on <value>] [--link <value>] [--commit] [--format <json|md>]",

@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { withProjectLock, writeConfigUnlocked } from "../../core/project-loader.js";
 import { writeOrchestratorPointer } from "../../core/orchestrator-link.js";
-import { observeRelationship, registerNode, type RegisterResult } from "../../core/node-register.js";
+import { nodesWithout, observeRelationship, registerNode, removalCheck, unregisterNode, type RegisterResult, type UnregisterHooks } from "../../core/node-register.js";
+import { clearOrchestratorPointer } from "../../core/orchestrator-link.js";
 import { activeBoardWriteContext } from "../../core/board-write-recorder.js";
 import {
   NodeNameSchema,
@@ -419,6 +420,73 @@ export async function handleNodeRegister(
   return { output: lines.join("\n"), exitCode };
 }
 
+export interface NodeUnregisterOptions {
+  force?: boolean;
+  prune?: boolean;
+  rootOnly?: boolean;
+}
+
+const UNREGISTER_NOTE =
+  "Unregistration performs two separate writes to two boards (the node's pointer, then the root's registry) and is not atomic: it can leave a partial state, which running unregister again completes.";
+
+/**
+ * T-577 B: unlink the node (when it points here), then remove the root's
+ * entry. Exit 0 when nothing is registered any more, including when nothing
+ * was registered to begin with.
+ */
+export async function handleNodeUnregister(
+  name: string,
+  opts: NodeUnregisterOptions,
+  format: OutputFormat,
+  root: string,
+  /** Test seam: passed to unregisterNode (interleaving rows). */
+  hooks: UnregisterHooks = {},
+): Promise<CommandResult> {
+  const outcome = await unregisterNode(root, name, opts, hooks);
+  if (!("steps" in outcome)) {
+    return { output: formatError("invalid_input", outcome.refused, format), exitCode: ExitCode.USER_ERROR };
+  }
+  const r = outcome;
+  const exitCode = r.ok ? ExitCode.OK : ExitCode.USER_ERROR;
+  const uncommitted = !r.ok && activeBoardWriteContext()?.commit === true;
+  const UNCOMMITTED = "--commit was requested but unregistration is incomplete, so nothing was committed.";
+  if (format === "json") {
+    return {
+      output: JSON.stringify(successEnvelope({
+        name: r.name, root: r.root, node: r.node, nothingRegistered: r.nothingRegistered, steps: r.steps,
+        observed: r.observed, membership: r.membership, partial: !r.ok, remaining: r.remaining,
+        warnings: r.warnings, nodeFilesWritten: r.nodeFilesWritten, ...(r.ok ? {} : { finish: r.finish }),
+        ...(uncommitted ? { commit: { requested: true, made: false, reason: UNCOMMITTED } } : {}),
+        note: UNREGISTER_NOTE,
+      }), null, 2),
+      exitCode,
+    };
+  }
+  if (r.nothingRegistered) return { output: `Nothing was registered under "${r.name}"; nothing changed.` };
+  const lines = [
+    r.ok ? `Unregistered node "${r.name}"${r.node ? ` (${r.node})` : ""}.` : `Unregistration of "${r.name}" is NOT complete.`,
+    `- Node step: ${r.steps.node.outcome}${r.steps.node.reason ? ` (${r.steps.node.reason})` : ""}`,
+    `- Root step: ${r.steps.root.outcome}${r.steps.root.reason ? ` (${r.steps.root.reason})` : ""}`,
+    ...r.warnings.map((w) => `- Warning: ${w}`),
+  ];
+  if (r.nodeFilesWritten.length > 0) lines.push(`- Written in the node's repository (not committed here; commit it there): ${r.nodeFilesWritten.join(", ")}`);
+  if (!r.ok) {
+    lines.push(`- Remaining: ${r.remaining}`);
+    if (r.finish.length > 0) lines.push("", "To finish:", ...r.finish.map((c) => `  ${c}`));
+  }
+  if (uncommitted) lines.push("", UNCOMMITTED);
+  lines.push("", UNREGISTER_NOTE);
+  return { output: lines.join("\n"), exitCode };
+}
+
+/** T-577 B: clear THIS project's orchestrator pointer (run in the node). */
+export async function handleNodeUnlink(format: OutputFormat, root: string): Promise<CommandResult> {
+  const r = await clearOrchestratorPointer(root);
+  if (!r.ok) return { output: formatError("conflict", r.reason, format), exitCode: ExitCode.USER_ERROR };
+  if (format === "json") return { output: JSON.stringify(successEnvelope({ unlinked: !r.unchanged, unchanged: r.unchanged }), null, 2) };
+  return { output: r.unchanged ? "No orchestrator pointer recorded; nothing changed." : "Unlinked: this project no longer reads rulings from an orchestrator." };
+}
+
 export interface NodeRemoveOptions {
   force?: boolean;
   prune?: boolean;
@@ -451,66 +519,16 @@ export async function handleNodeRemove(
       return;
     }
 
-    const dependents: string[] = [];
-    for (const [key, value] of Object.entries(nodes)) {
-      if (key === name) continue;
-      const node = value as Record<string, unknown>;
-      const deps = Array.isArray(node.dependsOn) ? (node.dependsOn as string[]) : [];
-      if (deps.includes(name)) {
-        dependents.push(key);
-      }
-    }
-
-    const crossNodeRefs: string[] = [];
-    const prefix = `${name}:`;
-    for (const ticket of state.tickets) {
-      const refs = Array.isArray(ticket.crossNodeBlockedBy) ? ticket.crossNodeBlockedBy as string[] : [];
-      for (const ref of refs) {
-        if (ref.startsWith(prefix)) {
-          crossNodeRefs.push(`${displayIdOf(ticket)} -> ${ref}`);
-        }
-      }
-    }
-
-    const hasDependents = dependents.length > 0;
-    const hasCrossNodeRefs = crossNodeRefs.length > 0;
-
-    if ((hasDependents && !opts.force && !opts.prune) || (hasCrossNodeRefs && !opts.force)) {
-      const issues: string[] = [];
-      if (hasDependents) {
-        issues.push(`Nodes depending on "${name}": ${dependents.join(", ")}`);
-      }
-      if (hasCrossNodeRefs) {
-        issues.push(`Tickets with crossNodeBlockedBy refs: ${crossNodeRefs.join(", ")}`);
-      }
-      const hint = hasCrossNodeRefs
-        ? "Use --force to remove anyway (dangling refs will remain)."
-        : "Use --force to remove anyway, or --prune to remove and clean dependsOn references.";
-      result = {
-        output: formatError(
-          "conflict",
-          `Cannot remove node "${name}": ${issues.join(". ")}. ${hint}`,
-          format,
-        ),
-        exitCode: ExitCode.USER_ERROR,
-      };
+    // T-577 B: the eligibility rules are shared with `node unregister`.
+    const check = removalCheck(nodes, state.tickets, name, opts);
+    const { dependents, crossNodeRefs } = check;
+    if (!check.ok) {
+      result = { output: formatError("conflict", check.reason, format), exitCode: ExitCode.USER_ERROR };
       return;
     }
-
-    const updatedNodes: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(nodes)) {
-      if (key === name) continue;
-      const node = value as Record<string, unknown>;
-      if (opts.prune) {
-        const deps = Array.isArray(node.dependsOn) ? (node.dependsOn as string[]) : [];
-        if (deps.includes(name)) {
-          updatedNodes[key] = { ...node, dependsOn: deps.filter((d) => d !== name) };
-          continue;
-        }
-      }
-      updatedNodes[key] = node;
-    }
-
+    const hasDependents = dependents.length > 0;
+    const hasCrossNodeRefs = crossNodeRefs.length > 0;
+    const updatedNodes = nodesWithout(nodes, name, opts.prune === true);
     const updatedConfig = { ...config, nodes: updatedNodes };
     await writeConfigUnlocked(updatedConfig as Config, root);
 

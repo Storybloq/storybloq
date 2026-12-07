@@ -3,7 +3,8 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { withProjectLock, writeConfigUnlocked } from "./project-loader.js";
-import { canonicalPointer, writeOrchestratorPointer } from "./orchestrator-link.js";
+import { canonicalPointer, clearOrchestratorPointer, writeOrchestratorPointer } from "./orchestrator-link.js";
+import { displayIdOf } from "./resolver.js";
 import { runOutsideBoardWriteContext } from "./board-write-recorder.js";
 import { NodeNameSchema, RESERVED_NODE_NAMES, validateOrchestratorOverlay } from "../models/federation-config.js";
 import type { Config } from "../models/config.js";
@@ -414,4 +415,261 @@ export function recovery(
     };
   }
   return { finish: [register], undo: [], remaining: "neither side is registered" };
+}
+
+// ---------------------------------------------------------------------------
+// T-577 B: unregister
+// ---------------------------------------------------------------------------
+
+export interface RemovalOptions {
+  readonly force?: boolean;
+  readonly prune?: boolean;
+}
+
+export type RemovalCheck =
+  | { readonly ok: true; readonly dependents: readonly string[]; readonly crossNodeRefs: readonly string[] }
+  | { readonly ok: false; readonly reason: string; readonly dependents: readonly string[]; readonly crossNodeRefs: readonly string[] };
+
+/**
+ * The `node remove` eligibility rules, shared by `node remove` and `node
+ * unregister` (T2: unregister runs them BEFORE touching the node, and again
+ * at the removal). Nodes whose dependsOn names this node refuse unless
+ * --force or --prune; tickets whose crossNodeBlockedBy names it refuse unless
+ * --force.
+ */
+export function removalCheck(
+  nodes: Readonly<Record<string, unknown>>,
+  tickets: readonly { readonly crossNodeBlockedBy?: unknown }[],
+  name: string,
+  opts: RemovalOptions,
+): RemovalCheck {
+  const dependents: string[] = [];
+  for (const [key, value] of Object.entries(nodes)) {
+    if (key === name) continue;
+    const deps = Array.isArray((value as { dependsOn?: unknown }).dependsOn) ? ((value as { dependsOn: string[] }).dependsOn) : [];
+    if (deps.includes(name)) dependents.push(key);
+  }
+  const crossNodeRefs: string[] = [];
+  const prefix = `${name}:`;
+  for (const ticket of tickets) {
+    const refs = Array.isArray(ticket.crossNodeBlockedBy) ? (ticket.crossNodeBlockedBy as string[]) : [];
+    for (const ref of refs) if (ref.startsWith(prefix)) crossNodeRefs.push(`${displayIdOf(ticket as never)} -> ${ref}`);
+  }
+  const hasDependents = dependents.length > 0;
+  const hasCrossNodeRefs = crossNodeRefs.length > 0;
+  if ((hasDependents && !opts.force && !opts.prune) || (hasCrossNodeRefs && !opts.force)) {
+    const issues: string[] = [];
+    if (hasDependents) issues.push(`Nodes depending on "${name}": ${dependents.join(", ")}`);
+    if (hasCrossNodeRefs) issues.push(`Tickets with crossNodeBlockedBy refs: ${crossNodeRefs.join(", ")}`);
+    const hint = hasCrossNodeRefs
+      ? "Use --force to remove anyway (dangling refs will remain)."
+      : "Use --force to remove anyway, or --prune to remove and clean dependsOn references.";
+    return { ok: false, reason: `Cannot remove node "${name}": ${issues.join(". ")}. ${hint}`, dependents, crossNodeRefs };
+  }
+  return { ok: true, dependents, crossNodeRefs };
+}
+
+/** The registry without `name`, with --prune cleaning dependsOn references to it. */
+export function nodesWithout(nodes: Readonly<Record<string, unknown>>, name: string, prune: boolean): Record<string, unknown> {
+  const updated: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(nodes)) {
+    if (key === name) continue;
+    const node = value as Record<string, unknown>;
+    const deps = Array.isArray(node.dependsOn) ? (node.dependsOn as string[]) : [];
+    updated[key] = prune && deps.includes(name) ? { ...node, dependsOn: deps.filter((d) => d !== name) } : node;
+  }
+  return updated;
+}
+
+export type UnregisterNodeStep = "unlinked" | "not-linked" | "skipped" | "refused" | "failed";
+export type UnregisterRootStep = "removed" | "refused" | "failed" | "not-run";
+
+export interface UnregisterResult {
+  readonly ok: boolean;
+  readonly name: string;
+  readonly root: string;
+  readonly node: string | null;
+  /** True when nothing was registered under the name: an idempotent success. */
+  readonly nothingRegistered: boolean;
+  readonly steps: {
+    readonly node: { readonly outcome: UnregisterNodeStep; readonly reason?: string };
+    readonly root: { readonly outcome: UnregisterRootStep; readonly reason?: string };
+  };
+  readonly observed: Observation | null;
+  readonly membership: { readonly state: Membership; readonly detail?: string };
+  readonly warnings: readonly string[];
+  readonly nodeFilesWritten: readonly string[];
+  readonly remaining: string;
+  readonly finish: readonly string[];
+}
+
+export type UnregisterOutcome = UnregisterResult | { readonly ok: false; readonly refused: string };
+
+export interface UnregisterHooks {
+  /** Runs after the node step, before the root removal (interleaving rows). */
+  readonly betweenSteps?: () => Promise<void> | void;
+  /** Passed to the unlink step's afterSnapshot seam (the drift row). */
+  readonly duringUnlink?: () => Promise<void> | void;
+}
+
+/** The raw registry entry for `name`, by a bounded read (no lock). */
+function readEntry(rootReal: string, name: string): { state: "listed"; path: string } | { state: "absent" } | { state: "unknown"; detail: string } {
+  const path = join(rootReal, ".story", "config.json");
+  let parsed: unknown;
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile() || st.size > NODE_CONFIG_MAX_BYTES) return { state: "unknown", detail: "the root's config is not a regular file of at most 1 MiB" };
+    parsed = JSON.parse(readFileSync(path, "utf-8"));
+  } catch {
+    return { state: "unknown", detail: "the root's config cannot be read or parsed" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { state: "unknown", detail: "the root's config is not an object" };
+  const nodes = (parsed as Record<string, unknown>).nodes;
+  if (nodes === undefined) return { state: "absent" };
+  if (nodes === null || typeof nodes !== "object" || Array.isArray(nodes)) return { state: "unknown", detail: "the root's node registry is not an object" };
+  if (!Object.hasOwn(nodes, name)) return { state: "absent" };
+  const p = ((nodes as Record<string, unknown>)[name] as { path?: unknown } | null)?.path;
+  return typeof p === "string" ? { state: "listed", path: p } : { state: "unknown", detail: `the entry "${name}" has no path` };
+}
+
+/**
+ * T-577 B: `storybloq node unregister <name>`, run from the root.
+ *
+ * Sequence: the root's removal eligibility is checked under the ROOT lock
+ * first (T2), so a node with dependents is refused before anything changes;
+ * then the node's pointer is cleared under the NODE lock (only when it names
+ * this root); then the entry is removed under the ROOT lock, after checking it
+ * is still the entry captured at the start (T1: a name repointed to another
+ * node in between is refused, never removed) and repeating the eligibility
+ * check (a dependency added in between is reported with its repair options).
+ * Like register, this is two separate writes to two boards and not atomic; a
+ * crash between them leaves root-only with the node unlinked, which running
+ * unregister again completes.
+ */
+export async function unregisterNode(
+  rootPath: string,
+  name: string,
+  opts: RemovalOptions & { readonly rootOnly?: boolean } = {},
+  hooks: UnregisterHooks = {},
+): Promise<UnregisterOutcome> {
+  const rootCheck = checkBoard(rootPath);
+  if (!rootCheck.ok) return { ok: false, refused: `the root: ${rootCheck.reason}` };
+  const root = rootCheck.id;
+  const entry = readEntry(root.real, name);
+  if (entry.state === "unknown") return { ok: false, refused: entry.detail };
+  if (entry.state === "absent") {
+    return {
+      ok: true, name, root: root.real, node: null, nothingRegistered: true,
+      steps: { node: { outcome: "skipped" }, root: { outcome: "not-run" } },
+      observed: null, membership: { state: "absent" }, warnings: [], nodeFilesWritten: [],
+      remaining: `nothing was registered under "${name}"`, finish: [],
+    };
+  }
+  const snapshotPath = entry.path;
+  const nodeReal = entryReal(root.real, { path: snapshotPath });
+  const nodeCheck = nodeReal === undefined ? undefined : checkBoard(nodeReal);
+  const node = nodeCheck?.ok ? nodeCheck.id : undefined;
+
+  const sameBoard = (id: BoardIdentity, label: "root" | "node"): string | undefined => {
+    const again = checkBoard(id.real);
+    if (!again.ok) return `the ${label} changed: ${again.reason}`;
+    if (again.id.dev !== id.dev || again.id.ino !== id.ino) return `the ${label}'s directory was replaced while unregistering`;
+    return undefined;
+  };
+
+  /** Under the root lock: still an orchestrator, the entry still the snapshot, and the removal eligible. */
+  const rootChecks = (config: Record<string, unknown>, tickets: readonly { crossNodeBlockedBy?: unknown }[]): { ok: true; nodes: Record<string, unknown> } | { ok: false; reason: string; conflict?: boolean } => {
+    if (config.type !== "orchestrator") return { ok: false, reason: "this project is not a federation root" };
+    const changed = sameBoard(root, "root");
+    if (changed) return { ok: false, reason: changed };
+    const nodes = (config.nodes ?? {}) as Record<string, unknown>;
+    if (!Object.hasOwn(nodes, name)) return { ok: false, reason: `the entry "${name}" was removed by another command` };
+    const now = (nodes[name] as { path?: unknown } | null)?.path;
+    if (now !== snapshotPath) return { ok: false, reason: `the entry "${name}" was replaced (it now names ${String(now)}); it was not removed` };
+    const check = removalCheck(nodes, tickets, name, opts);
+    if (!check.ok) return { ok: false, reason: check.reason, conflict: true };
+    return { ok: true, nodes };
+  };
+
+  // T2: eligibility first, under the root lock, before the node is touched.
+  let pre: { ok: true } | { ok: false; reason: string } = { ok: false, reason: "did not run" };
+  await withProjectLock(root.real, { strict: false }, async ({ state }) => {
+    const r = rootChecks(state.config as unknown as Record<string, unknown>, state.tickets as never);
+    pre = r.ok ? { ok: true } : { ok: false, reason: r.reason };
+  });
+  if (!pre.ok) return { ok: false, refused: `nothing changed: ${pre.reason}` };
+
+  // The node step.
+  const warnings: string[] = [];
+  const written: string[] = [];
+  let nodeStep: { outcome: UnregisterNodeStep; reason?: string };
+  const relationship = node ? observeRelationship(node.real, root.real) : undefined;
+  if (!node || relationship?.relationship === "unknown") {
+    const why = !node ? (nodeCheck && !nodeCheck.ok ? nodeCheck.reason : `the node path ${snapshotPath} cannot be resolved`) : relationship?.detail ?? "the node's pointer cannot be read";
+    if (!opts.rootOnly) return { ok: false, refused: `nothing changed: the node cannot be reached or read (${why}); pass --root-only to remove only this root's entry` };
+    nodeStep = { outcome: "skipped", reason: why };
+    warnings.push("the node was not reached: any pointer left there keeps its upward reads active until `storybloq node unlink` runs in the node");
+  } else if (relationship?.relationship === "another-root") {
+    if (!opts.rootOnly) return { ok: false, refused: `nothing changed: the node belongs to the orchestrator at ${relationship.detail}; pass --root-only to remove only this root's entry` };
+    nodeStep = { outcome: "skipped", reason: `the node belongs to ${relationship.detail}` };
+  } else if (relationship?.relationship === "unlinked") {
+    nodeStep = { outcome: "not-linked" };
+  } else if (opts.rootOnly) {
+    nodeStep = { outcome: "skipped", reason: "--root-only" };
+    warnings.push("the node still points here: its upward reads stay active until `storybloq node unlink` runs in the node");
+  } else {
+    try {
+      const sameBoth = (): string | undefined => sameBoard(root, "root") ?? sameBoard(node, "node");
+      const r = await runOutsideBoardWriteContext(() => clearOrchestratorPointer(node.real, { expectedRoot: root.real, checkInLock: sameBoth, ...(hooks.duringUnlink ? { afterSnapshot: hooks.duringUnlink } : {}) }));
+      if (r.ok) {
+        nodeStep = { outcome: r.unchanged ? "not-linked" : "unlinked" };
+        if (!r.unchanged) written.push(join(node.real, ".story", "config.json"));
+      } else {
+        nodeStep = { outcome: "refused", reason: r.reason };
+      }
+    } catch (err: unknown) {
+      nodeStep = { outcome: "failed", reason: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  // The root step runs only when the node no longer points here (or --root-only).
+  let rootStep: { outcome: UnregisterRootStep; reason?: string } = { outcome: "not-run" };
+  if (nodeStep.outcome !== "refused" && nodeStep.outcome !== "failed") {
+    await hooks.betweenSteps?.();
+    try {
+      await withProjectLock(root.real, { strict: false }, async ({ state }) => {
+        const config = state.config as unknown as Record<string, unknown>;
+        const r = rootChecks(config, state.tickets as never);
+        if (!r.ok) {
+          rootStep = { outcome: "refused", reason: r.conflict ? `${r.reason} (the node step already ran; repair with --prune or --force, or re-link the node with \`storybloq node link ${root.real}\`)` : r.reason };
+          return;
+        }
+        await writeConfigUnlocked({ ...config, nodes: nodesWithout(r.nodes, name, opts.prune === true) } as unknown as Config, root.real);
+        rootStep = { outcome: "removed" };
+      });
+    } catch (err: unknown) {
+      rootStep = { outcome: "failed", reason: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  const membership = observeMembership(root.real, name, node?.real ?? nodeReal ?? "");
+  const observed = node ? observeRelationship(node.real, root.real) : null;
+  const detached = membership.state === "absent" && (observed === null || observed.relationship !== "linked" || opts.rootOnly === true);
+  const ok = detached && rootStep.outcome === "removed";
+  let remaining = "nothing";
+  const finish: string[] = [];
+  if (!ok) {
+    if (membership.state === "listed" && observed?.relationship !== "linked") {
+      remaining = "root-only: the node no longer points here but this root still lists it";
+      if (membership.state === "listed" && rootStep.outcome !== "refused") finish.push(`storybloq node unregister ${shellQuote(name)}   (from ${shellQuote(root.real)})`);
+    } else if (membership.state === "redirected") {
+      remaining = `the name "${name}" now points at ${membership.detail}; it was not removed`;
+    } else {
+      remaining = `observed: root entry ${membership.state}, node ${observed?.relationship ?? "not reached"}`;
+    }
+  }
+  return {
+    ok, name, root: root.real, node: node?.real ?? nodeReal ?? null, nothingRegistered: false,
+    steps: { node: nodeStep, root: rootStep }, observed, membership, warnings, nodeFilesWritten: written, remaining, finish,
+  };
 }

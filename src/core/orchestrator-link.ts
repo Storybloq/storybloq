@@ -135,3 +135,53 @@ export async function writeOrchestratorPointer(
   });
   return outcome;
 }
+
+export type OrchestratorUnlinkResult =
+  | { readonly ok: true; readonly unchanged: boolean }
+  | { readonly ok: false; readonly reason: string; readonly code: "other-root" | "drift" | "check"; readonly current?: string };
+
+/**
+ * T-577 B: clear THIS project's upward pointer, under its own lock, through
+ * the existing config write. An absent pointer is a no-op. With
+ * `expectedRoot`, a pointer naming a different board is refused (unregister
+ * from one root never detaches a node that belongs to another). The same
+ * drift check as the write: edits present in the locked snapshot are
+ * preserved; a change after it refuses with nothing written.
+ */
+export async function clearOrchestratorPointer(
+  nodeRoot: string,
+  opts: { expectedRoot?: string; checkInLock?: () => string | undefined; afterSnapshot?: () => Promise<void> | void } = {},
+): Promise<OrchestratorUnlinkResult> {
+  let outcome: OrchestratorUnlinkResult = { ok: false, code: "check", reason: "unlink did not complete" };
+  await withProjectLock(nodeRoot, { strict: false }, async () => {
+    const refused = opts.checkInLock?.();
+    if (refused !== undefined) {
+      outcome = { ok: false, code: "check", reason: refused };
+      return;
+    }
+    const before = readConfigBytes(nodeRoot);
+    const { state } = await loadProject(nodeRoot);
+    await opts.afterSnapshot?.();
+    const config = state.config as unknown as Record<string, unknown>;
+    const current = config.orchestrator;
+    if (current === undefined || current === null || current === "") {
+      outcome = { ok: true, unchanged: true };
+      return;
+    }
+    if (opts.expectedRoot !== undefined) {
+      const canonical = typeof current === "string" ? canonicalPointer(nodeRoot, current) : undefined;
+      if (canonical !== opts.expectedRoot) {
+        outcome = { ok: false, code: "other-root", current: String(current), reason: `this project points at ${String(current)}, not at ${opts.expectedRoot}; its pointer was left as it is` };
+        return;
+      }
+    }
+    if (readConfigBytes(nodeRoot) !== before) {
+      outcome = { ok: false, code: "drift", reason: "the project's config changed while unlinking; nothing was written" };
+      return;
+    }
+    const { orchestrator: _dropped, ...rest } = config;
+    await writeConfigUnlocked(rest as unknown as Config, nodeRoot);
+    outcome = { ok: true, unchanged: false };
+  });
+  return outcome;
+}

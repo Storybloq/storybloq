@@ -156,6 +156,8 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **node add <name>** (--path, --stack?, --role?, --kind?, --summary?, --depends-on?, --link?, --format?, --commit?) - Add a federation node to an orchestrator project
 - **node register <path>** (--as?, --format?, --commit?) - Register a repo as a node and link it back: two separate writes, may leave a partial state
 - **node link [orchestrator]** (--force?, --format?, --commit?) - Record which orchestrator this project belongs to (run from the node)
+- **node unregister <name>** (--force?, --prune?, --root-only?, --format?, --commit?) - Unlink a node and remove it from this root: two separate writes, may leave a partial state
+- **node unlink** (--format?, --commit?) - Clear which orchestrator this project belongs to (run from the node)
 - **node update <name>** (--path?, --stack?, --role?, --kind?, --summary?, --clear-depends-on?, --clear-links?, --depends-on?, --link?, --format?, --commit?) - Update a federation node's metadata
 - **node remove <name>** (--force?, --prune?, --format?, --commit?) - Remove a federation node from an orchestrator project
 - **arrangement coordinate <id>** (--json, --client-task-id?, --format?, --commit?) - Record a pen-owned duet coordination operation

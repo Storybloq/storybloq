@@ -141,4 +141,86 @@ describe("watch wiring (D1)", () => {
     expect(ok.landings.rows.find((r) => r.source === "graph")).toMatchObject({ key: { repoIdentity: "example.invalid/x/y", sha }, items: [{ ref: "this:T-001", displayId: "T-001" }] });
     expect(ok.landings.rows.some((r) => r.source === "receipt")).toBe(true);
   });
+
+  async function silentFixture() {
+    await writeArrangementUnlocked({
+      id, lifecycle: "active", bounds: ["ISS-1434"],
+      parties: [{ role: "pen", client: pen.client, identityAnchor: pen.id }, { role: "worker", client: worker.client, identityAnchor: worker.id }],
+      gates: [{ name: "plan-review", ackRole: "pen" }], unreachability: { onIrreversibleWork: "hold", onReversibleWork: "proceed" },
+      createdDate: "2026-09-10", updatedAt: "2026-09-10T00:00:00.000Z",
+    } as any, root);
+    const st = { session: randomUUID(), revision: 0 };
+    const op = async (body: Record<string, unknown>) => {
+      const r = await coordinateDuet(root, { id, clientTaskId: pen.id, expectedSessionId: st.session, expectedRevision: st.revision, ...body } as DuetOperation) as any;
+      st.revision = r.state.revision;
+      return r;
+    };
+    const started = await op({ action: "start", expectedSessionId: null, mode: "native-return", newSessionId: st.session });
+    await op({ action: "receipt", receipt: { id: "hello", nonce: started.state.nonce, direction: "worker-to-manager", source: worker, destination: pen, mode: "native-return", senderTool: "sender", collectionTool: null, observedAt: new Date().toISOString() } });
+    await op({ action: "assign", assignment: { id: "work-1", scope: "Scope", allowedActions: ["read"], acceptance: ["A1"], nextGate: "pen review" } });
+    await new Promise((r) => setTimeout(r, 5));
+    return parseActivityWindow(new Date().toISOString(), undefined, new Date(Date.now() + 60_000));
+  }
+
+  it("Q1: a record the loader could not read makes the board partial, visibly, with counts at least and no silent seat", async () => {
+    const w = await silentFixture();
+    expect((await watchBoard("this", root, w, LIMITS)).completeness).toEqual({ state: "complete", reasons: [], counts: "whole" });
+    await writeFile(join(root, ".story", "tickets", "T-009.json"), "{ not json");
+    const b = await watchBoard("this", root, w, LIMITS);
+    expect(b.completeness.state).toBe("partial");
+    expect(b.completeness.counts).toBe("at least");
+    expect(b.completeness.reasons.some((r) => r.startsWith("record not loaded:") && r.includes("T-009"))).toBe(true);
+    expect(b.scan.state).toBe("partial");
+    expect(b.seats.find((x) => x.role === "worker")).toMatchObject({ state: "unknown", reason: "scan partial" });
+    const m = mergeWatch([b], w, LIMITS);
+    expect(m.completeness).toEqual([expect.objectContaining({ node: "this", state: "partial", counts: "at least" })]);
+    expect(m.activity.scans[0]).toMatchObject({ state: "partial" });
+  });
+
+  async function repoWithOrigin(subject: string) {
+    const cfgPath = join(root, ".story", "config.json");
+    const cfg = JSON.parse(await readFile(cfgPath, "utf-8"));
+    await writeFile(cfgPath, JSON.stringify({ ...cfg, gitState: { ...(cfg.gitState ?? {}), defaultBranch: "main" } }, null, 2));
+    git(root, ["init", "-q", "-b", "main"]);
+    git(root, ["config", "user.email", "t@example.com"]);
+    git(root, ["config", "user.name", "T"]);
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-q", "-m", subject]);
+    const sha = git(root, ["rev-parse", "HEAD"]);
+    git(root, ["update-ref", "refs/remotes/origin/main", sha]);
+    git(root, ["remote", "add", "origin", "https://example.invalid/x/y.git"]);
+    return sha;
+  }
+
+  it("Q2: a commit naming a display id two items share is credited to neither, with a diagnostic, whichever file loads first", async () => {
+    for (const twin of ["t-0000000000000000", "t-zzzzzzzzzzzzzzzz"]) {
+      await rm(root, { recursive: true, force: true });
+      root = await mkdtemp(join(tmpdir(), "watch-wiring-"));
+      await initProject(root, { name: "watch" });
+      const { body } = await ticketFile();
+      await writeFile(join(root, ".story", "tickets", `${twin}.json`), JSON.stringify({ ...body, id: twin, displayId: "T-001", title: "Twin" }, null, 2));
+      const sha = await repoWithOrigin("T-001 fix");
+      const b = await watchBoard("this", root, wide(), LIMITS);
+      expect(b.landings.rows.find((r) => r.key.sha === sha), twin).toMatchObject({ source: "graph", items: [] });
+      expect(b.warnings).toContain("display id T-001 names more than one item; a commit naming it is credited to none");
+      // Both tickets still load and keep their own refs.
+      expect(b.scan.rows.filter((r) => r.kind === "ticket").map((r) => r.ref).sort()).toEqual(["this:T-001", `this:${twin}`]);
+    }
+  });
+
+  it("Q3: receipts are charged to the one event budget; a cut receipt read withholds graph rows and makes the board partial", async () => {
+    const { body } = await ticketFile();
+    const sha = await repoWithOrigin("T-001 start");
+    const entry = (i: number) => ({ sha: i.toString(16).padStart(40, "0"), remote: "origin", remoteUrl: "https://example.invalid/x/y.git", branch: "main", priorTip: sha, landedAt: new Date().toISOString(), steps: [{ step: "push", outcome: "passed" }, { step: "verify", outcome: "passed" }] });
+    await writeFile(join(root, ".story", "tickets", "T-001.json"), JSON.stringify({ ...body, landings: Array.from({ length: 500 }, (_, i) => entry(i + 1)) }, null, 2));
+    const whole = await watchBoard("this", root, wide(), LIMITS);
+    expect(whole.landings.rows.filter((r) => r.source === "receipt")).toHaveLength(500);
+    expect(whole.landings.graph.status).toBe("complete");
+    const cut = await watchBoard("this", root, wide(), { ...LIMITS, maxEvents: 50 });
+    expect(cut.landings.rows.filter((r) => r.source === "receipt").length).toBeLessThanOrEqual(50);
+    expect(cut.landings.rows.some((r) => r.source === "graph")).toBe(false);
+    expect(cut.landings.graph).toEqual({ status: "unknown", reason: "receipt read cut by the event budget: graph rows withheld" });
+    expect(cut.completeness).toMatchObject({ state: "partial", counts: "at least" });
+    expect(cut.completeness.reasons).toContain("receipt read cut by the event budget");
+  });
 });

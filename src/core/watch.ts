@@ -23,7 +23,7 @@ import { displayIdOf } from "./resolver.js";
 import { REF_TOKEN_RE } from "./landings.js";
 import { takeGitSnapshot } from "./git-facts/snapshot.js";
 import {
-  DEFAULT_ACTIVITY_LIMITS, mergeActivity, scanNode,
+  DEFAULT_ACTIVITY_LIMITS, mergeActivity, scanNode, takeEvent,
   type ActivityLimits, type ActivityWindow, type MergedActivity, type NodeScan, type RecordInput,
 } from "./activity.js";
 import { classifySeats, type SeatResult } from "./activity-seats.js";
@@ -42,6 +42,8 @@ export interface BoardWatch {
   readonly seats: readonly SeatResult[];
   readonly landings: WatchLandingsResult;
   readonly counts: BoardCounts;
+  /** Q1/Q3: partial when a loader skipped or could not read a record, or a read was cut; counts are then at least. */
+  readonly completeness: { readonly state: "complete" | "partial"; readonly reasons: readonly string[]; readonly counts: "whole" | "at least" };
   readonly warnings: readonly string[];
 }
 
@@ -85,7 +87,7 @@ function snapshotOptions(config: unknown): Parameters<typeof takeGitSnapshot>[1]
   return { ...pick("maxGraphCommits"), ...pick("maxRefs"), ...pick("defaultBranch"), ...pick("releaseTagPattern") } as Parameters<typeof takeGitSnapshot>[1];
 }
 
-async function graphSource(root: string, config: unknown, items: Map<string, { ref: string; displayId: string }>): Promise<GraphLandingSource> {
+async function graphSource(root: string, config: unknown, resolve: (token: string) => { ref: string; displayId: string } | undefined): Promise<GraphLandingSource> {
   const snap = await takeGitSnapshot(root, snapshotOptions(config));
   if (snap.status !== "ok") return { status: "unknown", reason: `git facts unknown: ${snap.reason}` };
   const m = /^refs\/remotes\/([^/]+)\/(.+)$/.exec(snap.defaultRef);
@@ -96,7 +98,7 @@ async function graphSource(root: string, config: unknown, items: Map<string, { r
   const commits = snap.graph.landedCommits().map((c) => ({ ...c, ...(snap.graph.subjects.get(c.sha) !== undefined ? { subject: snap.graph.subjects.get(c.sha)! } : {}) }));
   const itemsFor = (subject: string) => {
     const out = new Map<string, { ref: string; displayId: string }>();
-    for (const tok of subject.match(REF_TOKEN_RE) ?? []) { const hit = items.get(tok); if (hit) out.set(hit.ref, hit); }
+    for (const tok of subject.match(REF_TOKEN_RE) ?? []) { const hit = resolve(tok); if (hit) out.set(hit.ref, hit); }
     return [...out.values()].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
   };
   return { status: "ok", remote, branch, remoteUrl: url.url, commits, itemsFor };
@@ -108,26 +110,59 @@ export async function watchBoard(node: string, root: string, w: ActivityWindow, 
   const state = loaded.state;
   const rulings = loadRulingsSafe(root);
   const arr = loadArrangementsSafe(root);
-  const warnings = [...rulings.warnings, ...arr.warnings];
-  if (rulings.scanCompleteness !== "complete") warnings.push(`rulings: ${rulings.scanCompleteness}`);
+  // Q1: anything the loaders skipped or could not read makes the board partial, visibly.
+  const incomplete: string[] = [
+    ...loaded.warnings.map((x) => `record not loaded: ${x.message}`),
+    ...rulings.warnings.map((x) => `ruling not loaded: ${x}`),
+    ...(rulings.scanCompleteness !== "complete" ? [`rulings: ${rulings.scanCompleteness}`] : []),
+    ...arr.warnings.map((x) => `arrangement not loaded: ${x}`),
+  ];
+  const warnings: string[] = [];
   const { all, arrangements } = boardRecords(node, {
     tickets: state.tickets, issues: state.issues, notes: state.notes, lessons: state.lessons,
     rulings: rulings.rulings, arrangements: arr.arrangements, handoverFilenames: state.handoverFilenames,
   });
-  const scan = scanNode(node, all, w, limits.maxScan, limits.maxEvents);
-  const rowWriters = new Set(scan.rows.map((r) => r.writer).filter((x): x is string => x !== null));
-  const seats = classifySeats(arrangements, w, { left: scan.eventsLeft, exhausted: scan.eventsTruncated }, rowWriters, scan.state === "complete");
-  const items = new Map<string, { ref: string; displayId: string }>();
+  const read = scanNode(node, all, w, limits.maxScan, limits.maxEvents);
+  // Q3: one event budget runs through the scan, the seats and the receipts.
+  const budget = { left: read.eventsLeft, exhausted: read.eventsTruncated };
+  const rowWriters = new Set(read.rows.map((r) => r.writer).filter((x): x is string => x !== null));
+  const seats = classifySeats(arrangements, w, budget, rowWriters, read.state === "complete" && incomplete.length === 0);
+  // Q2: stored ids and display ids are separate lookups; a display id two items share is ambiguous.
+  const byId = new Map<string, { ref: string; displayId: string }>();
+  const byDisplay = new Map<string, { ref: string; displayId: string } | "ambiguous">();
   const receipts: ReceiptInput[] = [];
+  let receiptsCut = false;
   for (const x of [...state.tickets, ...state.issues] as Item[]) {
     const hit = { ref: `${node}:${x.id}`, displayId: displayIdOf(x) };
-    items.set(hit.displayId, hit);
-    items.set(x.id, hit);
+    byId.set(x.id, hit);
+    const prior = byDisplay.get(hit.displayId);
+    byDisplay.set(hit.displayId, prior === undefined ? hit : prior !== "ambiguous" && prior.ref === hit.ref ? prior : "ambiguous");
     const stored = asRec(x).landings;
-    if (Array.isArray(stored)) for (const entry of stored) receipts.push({ itemRef: hit.ref, displayId: hit.displayId, node, entry });
+    if (!receiptsCut && Array.isArray(stored)) {
+      for (const entry of stored) {
+        if (!takeEvent(budget)) { receiptsCut = true; break; }
+        receipts.push({ itemRef: hit.ref, displayId: hit.displayId, node, entry });
+      }
+    }
   }
-  const landings = collectLandings(node, receipts, await graphSource(root, state.config, items), w);
-  return { node, scan, seats, landings, counts: boardCounts(node, state.tickets, now), warnings };
+  const ambiguous = new Set<string>();
+  const resolve = (tok: string) => {
+    // A legacy item's stored id is its display id, so ambiguity is checked first.
+    const alias = byDisplay.get(tok);
+    if (alias === "ambiguous") { ambiguous.add(tok); return undefined; }
+    return byId.get(tok) ?? alias;
+  };
+  // An unread receipt could suppress a graph row, so after a cut receipt read the graph rows are withheld.
+  const graph: GraphLandingSource = receiptsCut
+    ? { status: "unknown", reason: "receipt read cut by the event budget: graph rows withheld" }
+    : await graphSource(root, state.config, resolve);
+  const landings = collectLandings(node, receipts, graph, w);
+  for (const d of [...ambiguous].sort()) warnings.push(`display id ${d} names more than one item; a commit naming it is credited to none`);
+  if (receiptsCut) incomplete.push("receipt read cut by the event budget");
+  if (budget.exhausted && !incomplete.includes("event budget exhausted")) incomplete.push("event budget exhausted");
+  const scan: NodeScan = incomplete.length > 0 ? { ...read, state: "partial", eventsTruncated: read.eventsTruncated || budget.exhausted, eventsLeft: budget.left } : { ...read, eventsLeft: budget.left };
+  const counts = boardCounts(node, state.tickets, now);
+  return { node, scan, seats, landings, counts, completeness: incomplete.length > 0 ? { state: "partial", reasons: incomplete, counts: "at least" } : { state: "complete", reasons: [], counts: "whole" }, warnings };
 }
 
 export interface WatchResult {
@@ -137,6 +172,7 @@ export interface WatchResult {
   readonly landings: readonly LandingRow[];
   readonly graph: readonly { readonly node: string; readonly state: WatchLandingsResult["graph"]; readonly invalidReceipts: number }[];
   readonly counts: readonly BoardCounts[];
+  readonly completeness: readonly { readonly node: string; readonly state: "complete" | "partial"; readonly reasons: readonly string[]; readonly counts: "whole" | "at least" }[];
   readonly ownerOwed: readonly OwnerOwedEntry[];
   readonly warnings: readonly string[];
   readonly notShown: string;
@@ -152,6 +188,7 @@ export function mergeWatch(boards: readonly BoardWatch[], w: ActivityWindow, lim
     landings: boards.flatMap((b) => b.landings.rows).sort(compareLandings),
     graph: boards.map((b) => ({ node: b.node, state: b.landings.graph, invalidReceipts: b.landings.invalidReceipts })),
     counts: boards.map((b) => b.counts),
+    completeness: boards.map((b) => ({ node: b.node, ...b.completeness })),
     ownerOwed: mergeOwnerOwed(boards.map((b) => b.counts)),
     warnings: boards.flatMap((b) => b.warnings.map((x) => `${b.node}: ${x}`)),
     notShown: WATCH_NOT_SHOWN,

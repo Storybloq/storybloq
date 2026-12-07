@@ -95,4 +95,29 @@ describe("a real rotation of a rebound arrangement (L1)", () => {
     for (const a of all) expect(scan.rows.filter((x) => x.ref === `this:${a.id}`).length).toBeLessThanOrEqual(1);
     expect(scan.rows.every((x) => x.change === "created" || x.change === "updated")).toBe(true);
   });
+
+  it("N1: a rotation carries createdBy onto the successor, so no arrangement creation is credited, as the row's writer or in alsoInWindow", async () => {
+    const all0 = loadArrangementsSafe(root).arrangements;
+    await writeArrangementUnlocked({ ...all0.find((a) => a.id === id)!, createdBy: "codex:creator-x" } as any, root);
+    const s1 = { session: randomUUID(), revision: 0 };
+    const started = await op(id, pen.id, { action: "start", expectedSessionId: null, newSessionId: s1.session, mode: "native-return" }, s1);
+    await op(id, pen.id, receipt("hello", started.state.nonce, pen), s1);
+    const rotated = await rotateArrangement(root, id, pen.id);
+    const all = loadArrangementsSafe(root).arrangements;
+    const succ = all.find((a) => a.id === rotated.successorId)!;
+    // The premise: the successor carries the earlier creator while its pen is someone else.
+    expect(succ.createdBy).toBe("codex:creator-x");
+    const w = parseActivityWindow("2026-01-01T00:00:00Z", undefined, new Date(Date.now() + 60_000));
+    const records: RecordInput[] = all.map((a) => ({ kind: "arrangement", rec: a as unknown as Record<string, unknown>, ref: `this:${a.id}`, displayId: a.id, node: "this" }));
+    const rows = scanNode("this", records, w, 20_000).rows;
+    const mine = rows.find((x) => x.ref === `this:${succ.id}`)!;
+    expect(mine).toBeDefined();
+    for (const x of rows) {
+      expect(JSON.stringify(x)).not.toContain("creator-x");
+      if (x.change === "created") expect(x).toMatchObject({ writer: null, unattributed: "arrangement creator is carried across rotation" });
+      if (x.alsoInWindow) expect(x.alsoInWindow.by).toBeNull();
+    }
+    // The fresh successor's creation is in the window, so it shows either as its row or in alsoInWindow.
+    expect(mine.change === "created" || mine.alsoInWindow?.change === "created").toBe(true);
+  });
 });

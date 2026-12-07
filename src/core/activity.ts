@@ -282,7 +282,9 @@ export function sortKey(t: RowTime): number {
 
 interface Candidate { change: "created" | "updated"; time: RowTime; writer: string | null; writerSource: string; unattributed?: string }
 
-const CREATOR: Partial<Record<ActivityKind, string>> = { ticket: "createdBy", issue: "createdBy", note: "createdBy", lesson: "createdBy", arrangement: "createdBy" };
+// An arrangement's createdBy is carried across rotation onto a successor with
+// a fresh creation time, so its creation is never credited (pen ruling, N1).
+const CREATOR: Partial<Record<ActivityKind, string>> = { ticket: "createdBy", issue: "createdBy", note: "createdBy", lesson: "createdBy" };
 const MODIFIER: Partial<Record<ActivityKind, string>> = { ticket: "lastModifiedBy", issue: "lastModifiedBy" };
 
 function candidate(change: "created" | "updated", time: RowTime, rec: Record<string, unknown>, field: string | undefined, missing: string): Candidate {
@@ -322,7 +324,7 @@ function plainRow(input: RecordInput, w: ActivityWindow): ActivityRow[] {
   const { kind, rec } = input;
   const ct = creationTime(kind, rec);
   const ut = updateTime(kind, rec);
-  const noAuthor = kind === "handover" ? "no author field" : `no creator field`;
+  const noAuthor = kind === "handover" ? "no author field" : kind === "arrangement" ? "arrangement creator is carried across rotation" : "no creator field";
   const c = known(ct) && inWindow(ct, w) ? candidate("created", ct, rec, CREATOR[kind], noAuthor) : undefined;
   const u = known(ut) && inWindow(ut, w) ? candidate("updated", ut, rec, MODIFIER[kind], "no modifier field") : undefined;
   const chosen = chooseCandidate(c, u);

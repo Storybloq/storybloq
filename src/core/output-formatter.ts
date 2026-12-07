@@ -624,9 +624,23 @@ function expiredLeaseSessionsSection(expiredLeaseSessions: readonly ActiveSessio
  * sanitizing control characters and neutralizing Markdown structure are two
  * separate concerns.
  */
+/**
+ * ISS-1427 C2: while a pair is active, status and recap name the watch view.
+ * `since` is a value `parseActivityWindow` accepts verbatim (a duration or an
+ * instant with an offset), so the printed command runs as shown.
+ */
+export const WATCH_CUE_DEFAULT_SINCE = "1d";
+export function watchCue(since: string): string {
+  return `Paired session active: storybloq watch --since ${since} shows records, landings, silent seats and owner-owed.`;
+}
+export function hasActivePair(arrangements: readonly { readonly lifecycle: ArrangementLifecycle }[]): boolean {
+  return arrangements.some((a) => a.lifecycle === "active");
+}
+
 function arrangementsSection(arrangements: StatusArrangements): string[] {
   if (arrangements.items.length === 0 && arrangements.warnings.length === 0) return [];
   const lines = ["", "## Arrangements", ""];
+  if (hasActivePair(arrangements.items)) lines.push(watchCue(WATCH_CUE_DEFAULT_SINCE), "");
   for (const a of arrangements.items) {
     const parties = a.parties.map((p) => `${p.role} (${p.client})`).join(", ");
     lines.push(
@@ -3374,6 +3388,8 @@ export function formatRecap(
   recap: RecapResult,
   state: ProjectState,
   format: OutputFormat,
+  /** ISS-1427 C2: the watch cue's since, given only while a pair is active. */
+  watchSince?: string,
 ): string {
   if (format === "json") {
     return JSON.stringify(successEnvelope(recap), null, 2);
@@ -3593,6 +3609,8 @@ export function formatRecap(
   if (!actions.nextTicket && actions.highSeverityIssues.length === 0 && actions.recentlyClearedBlockers.length === 0 && !nudged) {
     lines.push("- No urgent actions.");
   }
+
+  if (watchSince !== undefined) lines.push("", watchCue(watchSince));
 
   return lines.join("\n");
 }

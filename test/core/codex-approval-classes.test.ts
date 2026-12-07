@@ -45,7 +45,7 @@ describe("ISS-1489: Codex approval classes", () => {
     expect(unclassified).toEqual([]);
     // Nothing classified that is not registered (a stale entry would hide a rename).
     for (const list of Object.values(classes)) for (const n of list) expect(names, n).toContain(n);
-    expect([CODEX_READ_ONLY_APPROVAL_TOOLS.length, CODEX_UNLISTED_READ_TOOLS.length, CODEX_APPROVABLE_WRITE_TOOLS.length, Object.keys(CODEX_NEVER_PREAPPROVED_TOOLS).length]).toEqual([30, 18, 39, 10]);
+    expect([CODEX_READ_ONLY_APPROVAL_TOOLS.length, CODEX_UNLISTED_READ_TOOLS.length, CODEX_APPROVABLE_WRITE_TOOLS.length, Object.keys(CODEX_NEVER_PREAPPROVED_TOOLS).length]).toEqual([30, 19, 39, 10]);
   });
 
   it("every class 3 entry carries a reason", () => {

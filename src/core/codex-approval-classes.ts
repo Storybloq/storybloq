@@ -53,6 +53,7 @@ export const CODEX_UNLISTED_READ_TOOLS = [
   "storybloq_term_get",
   "storybloq_term_list",
   "storybloq_term_match",
+  "storybloq_watch",
 ] as const;
 
 export const CODEX_APPROVABLE_WRITE_TOOLS = [

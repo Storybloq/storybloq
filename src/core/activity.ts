@@ -129,10 +129,16 @@ function latestInstant(entries: readonly [string, unknown][]): TimePoint {
 export type ActivityKind = "ticket" | "issue" | "note" | "lesson" | "ruling" | "checkpoint" | "arrangement" | "handover";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-const historyOf = (rec: Record<string, unknown>): Record<string, unknown>[] => {
+/** A checkpoint's history array as stored, never filtered: a long or malformed log is only ever read entry by entry. */
+const rawHistory = (rec: Record<string, unknown>): readonly unknown[] => {
   const cp = rec.ownerCheckpoint;
   const h = isRecord(cp) ? cp.history : undefined;
-  return Array.isArray(h) ? h.filter(isRecord) : [];
+  return Array.isArray(h) ? h : [];
+};
+/** One history entry's time; a malformed entry reads unknown. */
+const historyAt = (h: readonly unknown[], i: number): TimePoint => {
+  const e = h[i];
+  return isRecord(e) ? timePointOf(e.at, `history[${i}].at`) : UNKNOWN;
 };
 
 /** A handover's time from its filename: team names carry the UTC time, others only the local day. */
@@ -163,8 +169,8 @@ export function creationTime(kind: ActivityKind, rec: Record<string, unknown>): 
     case "ruling":
       return firstKnown(rec, ["createdAt", "date"]);
     case "checkpoint": {
-      const h = historyOf(rec);
-      return h.length > 0 ? timePointOf(h[0]!.at, "history[0].at") : UNKNOWN;
+      const h = rawHistory(rec);
+      return h.length > 0 ? historyAt(h, 0) : UNKNOWN;
     }
     case "arrangement":
       return firstKnown(rec, ["createdDate"]);
@@ -186,8 +192,8 @@ export function updateTime(kind: ActivityKind, rec: Record<string, unknown>): Ti
         (["acceptance", "withdrawal", "narrative", "ending"] as const).map((k): [string, unknown] => [`${k}.createdAt`, isRecord(rec[k]) ? (rec[k] as Record<string, unknown>).createdAt : undefined]),
       );
     case "checkpoint": {
-      const h = historyOf(rec);
-      return h.length > 0 ? timePointOf(h[h.length - 1]!.at, `history[${h.length - 1}].at`) : UNKNOWN;
+      const h = rawHistory(rec);
+      return h.length > 0 ? historyAt(h, h.length - 1) : UNKNOWN;
     }
     case "arrangement":
       return firstKnown(rec, ["updatedAt"]);
@@ -350,14 +356,15 @@ function eventRow(input: RecordInput, kind: ActivityKind, change: string, at: un
 }
 
 const WORKER_ACTIVITY = new Set(["progress", "question", "report"]);
-const REBOUND = "seat rebound after this event";
+export const CARRIED_UNREAD = "carried from a predecessor arrangement that could not be read";
 
 /** A label from a stored value only when it is a string; a malformed value never reaches String(). */
 const label = (v: unknown, fallback: string): string => (typeof v === "string" && v.length > 0 ? v : fallback);
 
 /**
  * The per-scan event budget. Bounds event traversal separately from maxScan,
- * which bounds records: a single record's history can be very long.
+ * which bounds records: one record's log can be very long. Every inspected
+ * entry is charged, a malformed one included.
  */
 export interface EventBudget { left: number; exhausted: boolean }
 const take = (b: EventBudget | undefined): boolean => {
@@ -367,10 +374,157 @@ const take = (b: EventBudget | undefined): boolean => {
   return true;
 };
 
+/** A row an arrangement may have carried from its predecessor: an assignment's creation or one of its events. */
+interface CarriedCandidate {
+  readonly row: ActivityRow;
+  /** The event's identity: the assignment id, plus the event id for an event; absent when the record lacks one. */
+  readonly key?: string;
+  readonly at?: number;
+}
+
+/** One arrangement read once: its own rows, the rows it may have carried, and every event identity it holds. */
+export interface ArrangementRead {
+  readonly input: RecordInput;
+  readonly id?: string;
+  readonly continuedBy?: string;
+  readonly rebind: boolean;
+  /** The rebind's time; undefined when there is no rebind or its time cannot be read. */
+  readonly rebindAt?: number;
+  readonly ids: ReadonlySet<string>;
+  /** Every entry was traversed and well formed: the record can vouch for which events are its own. */
+  readonly covered: boolean;
+  readonly own: readonly ActivityRow[];
+  readonly candidates: readonly CarriedCandidate[];
+}
+
+const SEP = "\u0000";
+
 /**
- * Every in-window row a record contributes: one plain row, or one row per
- * logged event, appended one at a time. With a budget, event traversal stops
- * when it runs out and the budget says so.
+ * Reads an arrangement's logs once, under the budget: receipts, the rebind,
+ * and each assignment with its events. Assignment rows are pen rows
+ * (coordinationCheckpoint.pen, the enforced rule); progress, question and
+ * report relay the assignee's activity. Crediting to the current holders is
+ * provisional for the candidates: resolveArrangement decides which are the
+ * predecessor's.
+ */
+export function readArrangement(input: RecordInput, w: ActivityWindow, budget?: EventBudget): ArrangementRead {
+  const { rec } = input;
+  const own: ActivityRow[] = [];
+  const candidates: CarriedCandidate[] = [];
+  const ids = new Set<string>();
+  let wellFormed = true;
+  let cut = false;
+  for (const r of plainRow(input, w)) own.push(r);
+  let index = 0;
+  const rb = isRecord(rec.rebind) ? rec.rebind : undefined;
+  const push = (r: ActivityRow | undefined) => { if (r) own.push(r); };
+  if (rb) {
+    if (take(budget)) push(eventRow(input, "arrangement", "rebind", rb.at, "rebind.at", { by: rb.recordedBy, source: "rebind.recordedBy" }, index++, w));
+    else cut = true;
+  }
+  const receipts = Array.isArray(rec.communicationReceipts) ? rec.communicationReceipts : [];
+  for (let i = 0; !cut && i < receipts.length; i++) {
+    if (!take(budget)) { cut = true; break; }
+    const r = receipts[i];
+    if (!isRecord(r)) continue;
+    const source = writerString(r.source);
+    push(eventRow(input, "arrangement", "communication receipt", r.observedAt, "communicationReceipts[].observedAt", { by: r.recorder, source: "communicationReceipts[].recorder" }, index++, w, source ? { relayedWorker: source } : {}));
+  }
+  const cp = isRecord(rec.coordinationCheckpoint) ? rec.coordinationCheckpoint : undefined;
+  const assignments = cp && Array.isArray(cp.assignments) ? cp.assignments : [];
+  if (cp && !Array.isArray(cp.assignments)) wellFormed = false;
+  const pen: Actor = { by: cp?.pen, source: "coordinationCheckpoint.pen" };
+  for (let i = 0; !cut && i < assignments.length; i++) {
+    if (!take(budget)) { cut = true; break; }
+    const a = assignments[i];
+    if (!isRecord(a)) { wellFormed = false; continue; }
+    const aid = a.compacted === true ? a.id : isRecord(a.input) ? a.input.id : undefined;
+    const akey = typeof aid === "string" && aid.length > 0 ? aid : undefined;
+    if (akey === undefined) wellFormed = false; else ids.add(akey);
+    const worker = writerString(a.assignee) ?? writerString(cp?.worker);
+    const created = eventRow(input, "arrangement", "assignment created", a.createdAt, "assignments[].createdAt", pen, index++, w);
+    if (created) candidates.push({ row: created, ...(akey ? { key: akey } : {}), at: parseInstant(a.createdAt) });
+    const events = Array.isArray(a.events) ? a.events : [];
+    if (!Array.isArray(a.events)) wellFormed = false;
+    for (let j = 0; j < events.length; j++) {
+      if (!take(budget)) { cut = true; break; }
+      const e = events[j];
+      if (!isRecord(e)) { wellFormed = false; continue; }
+      const ev = isRecord(e.input) ? e.input : {};
+      const eid = typeof ev.id === "string" && ev.id.length > 0 ? ev.id : undefined;
+      const key = akey !== undefined && eid !== undefined ? akey + SEP + eid : undefined;
+      if (key === undefined) wellFormed = false; else ids.add(key);
+      const k = label(ev.kind, "event");
+      const row = eventRow(input, "arrangement", `duet ${k}`, e.recordedAt, "assignments[].events[].recordedAt", pen, index++, w,
+        WORKER_ACTIVITY.has(k) && worker ? { relayedWorker: worker } : {});
+      if (row) candidates.push({ row, ...(key ? { key } : {}), at: parseInstant(e.recordedAt) });
+    }
+  }
+  return {
+    input,
+    ...(typeof rec.id === "string" ? { id: rec.id } : {}),
+    ...(typeof rec.continuedBy === "string" ? { continuedBy: rec.continuedBy } : {}),
+    rebind: rb !== undefined,
+    ...(rb && parseInstant(rb.at) !== undefined ? { rebindAt: parseInstant(rb.at) } : {}),
+    ids,
+    covered: wellFormed && !cut,
+    own,
+    candidates,
+  };
+}
+
+const unattributedCarried = (r: ActivityRow): ActivityRow => {
+  const { relayedWorker, ...rest } = r;
+  return {
+    ...rest, writer: null, unattributed: CARRIED_UNREAD,
+    provenance: { ...r.provenance, writerSource: "none" },
+    ...(relayedWorker !== undefined ? { relayedWorkerUnattributed: CARRIED_UNREAD } : {}),
+  };
+};
+
+/**
+ * The pen's rebind rule (ISS-1434 commit B review). A rebind successor never
+ * credits a carried event to a named person: carried events are the
+ * predecessor's to report, with the predecessor's own holders.
+ * - Carried is decided by identity: a candidate is carried when its key is on
+ *   the predecessor.
+ * - With readable coverage (exactly one predecessor read in this scan, well
+ *   formed and fully traversed), a carried candidate is suppressed here and
+ *   reported once, on the predecessor; the rest are the successor's own.
+ * - Without coverage, a candidate the successor cannot prove its own (on the
+ *   partly read predecessor, or before the rebind time, or every one when that
+ *   time is unreadable, or one with no identity) reads unattributed, and is
+ *   counted so the result says attribution is uncertain.
+ * An arrangement without a rebind keeps every candidate as its own.
+ */
+export function resolveArrangement(a: ArrangementRead, predecessors: readonly ArrangementRead[]): { rows: ActivityRow[]; uncertain: number } {
+  const rows: ActivityRow[] = [...a.own];
+  if (!a.rebind) {
+    for (const c of a.candidates) rows.push(c.row);
+    return { rows, uncertain: 0 };
+  }
+  const pred = predecessors.length === 1 ? predecessors[0] : undefined;
+  const covered = pred !== undefined && pred.covered;
+  let uncertain = 0;
+  for (const c of a.candidates) {
+    if (covered && c.key !== undefined) {
+      if (!pred!.ids.has(c.key)) rows.push(c.row);
+      continue;
+    }
+    const provablyCarried = c.key !== undefined && predecessors.some((p) => p.ids.has(c.key!));
+    const beforeRebind = a.rebindAt === undefined || c.at === undefined || c.at < a.rebindAt;
+    if (provablyCarried || beforeRebind || c.key === undefined) { rows.push(unattributedCarried(c.row)); uncertain++; }
+    else rows.push(c.row);
+  }
+  return { rows, uncertain };
+}
+
+/**
+ * Every in-window row one record contributes on its own: one plain row, or
+ * one row per logged event, appended one at a time and charged to the budget.
+ * An arrangement read alone has no predecessor in view, so a rebind
+ * successor's pre-rebind events read unattributed; scanNode resolves
+ * arrangements with their predecessors.
  */
 export function recordRows(input: RecordInput, w: ActivityWindow, budget?: EventBudget): ActivityRow[] {
   const { kind, rec } = input;
@@ -382,77 +536,25 @@ export function recordRows(input: RecordInput, w: ActivityWindow, budget?: Event
     const lifecycle = ["acceptance", "withdrawal", "narrative", "ending"] as const;
     for (let i = 0; i < lifecycle.length; i++) {
       const k = lifecycle[i]!;
-      const e = rec[k];
-      if (!isRecord(e)) continue;
+      if (rec[k] === undefined) continue;
       if (!take(budget)) return out;
-      push(eventRow(input, kind, k, e.createdAt, `${k}.createdAt`, { by: e.recordedBy, source: `${k}.recordedBy` }, i + 1, w));
+      const e = rec[k];
+      if (isRecord(e)) push(eventRow(input, kind, k, e.createdAt, `${k}.createdAt`, { by: e.recordedBy, source: `${k}.recordedBy` }, i + 1, w));
     }
     return out;
   }
   if (kind === "checkpoint") {
-    const h = historyOf(rec);
+    const h = rawHistory(rec);
     for (let i = 0; i < h.length; i++) {
       if (!take(budget)) return out;
-      const e = h[i]!;
+      const e = h[i];
+      if (!isRecord(e)) continue;
       push(eventRow(input, kind, `checkpoint ${label(e.event, "event")}`, e.at, `history[${i}].at`, { by: e.by, source: `history[${i}].by` }, i, w));
     }
     return out;
   }
+  if (kind === "arrangement") return resolveArrangement(readArrangement(input, w, budget), []).rows;
   for (const r of plainRow(input, w)) out.push(r);
-  if (kind !== "arrangement") return out;
-  // Arrangement logs. Only the pen records coordination state, so assignment
-  // events are pen rows; progress, question and report relay worker activity.
-  // A rebind successor carries its predecessor's assignments while replacing
-  // the rebound seat (the pen, or an unresolved assignment's assignee), so an
-  // event before the rebind belongs to the holder the rebind names as `from`;
-  // when the record does not name one, the row says the seat was rebound.
-  const rb = isRecord(rec.rebind) ? rec.rebind : undefined;
-  const rbAt = rb ? parseInstant(rb.at) : undefined;
-  const rbFrom = rb ? writerString(rb.from) : null;
-  const rbRole = rb && (rb.role === "pen" || rb.role === "worker") ? rb.role : undefined;
-  const beforeRebind = (at: unknown): boolean => {
-    if (!rb) return false;
-    const t = parseInstant(at);
-    // A rebind whose own time cannot be read leaves every carried event unplaced.
-    return rbAt === undefined || t === undefined || t < rbAt;
-  };
-  let index = 0;
-  if (rb && take(budget)) push(eventRow(input, kind, "rebind", rb.at, "rebind.at", { by: rb.recordedBy, source: "rebind.recordedBy" }, index++, w));
-  for (const r of Array.isArray(rec.communicationReceipts) ? rec.communicationReceipts : []) {
-    if (!isRecord(r)) continue;
-    if (!take(budget)) return out;
-    const source = writerString(r.source);
-    push(eventRow(input, kind, "communication receipt", r.observedAt, "communicationReceipts[].observedAt", { by: r.recorder, source: "communicationReceipts[].recorder" }, index++, w, source ? { relayedWorker: source } : {}));
-  }
-  const cp = isRecord(rec.coordinationCheckpoint) ? rec.coordinationCheckpoint : undefined;
-  const penAt = (at: unknown): Actor => {
-    if (rbRole === "pen" && beforeRebind(at)) {
-      return rbFrom !== null && rbAt !== undefined ? { by: rbFrom, source: "rebind.from" } : { by: null, source: "rebind.from", reason: REBOUND };
-    }
-    return { by: cp?.pen, source: "coordinationCheckpoint.pen" };
-  };
-  for (const a of cp && Array.isArray(cp.assignments) ? cp.assignments : []) {
-    if (!isRecord(a)) continue;
-    // Only an unresolved, uncompacted assignment had its assignee replaced by a worker rebind.
-    const replaced = rbRole === "worker" && a.compacted !== true && a.status !== "resolved";
-    const current = writerString(a.assignee) ?? writerString(cp?.worker);
-    const workerAt = (at: unknown): Partial<ActivityRow> => {
-      if (replaced && beforeRebind(at)) {
-        return rbFrom !== null && rbAt !== undefined ? { relayedWorker: rbFrom } : { relayedWorkerUnattributed: REBOUND };
-      }
-      return current ? { relayedWorker: current } : {};
-    };
-    if (!take(budget)) return out;
-    push(eventRow(input, kind, "assignment created", a.createdAt, "assignments[].createdAt", penAt(a.createdAt), index++, w));
-    for (const e of Array.isArray(a.events) ? a.events : []) {
-      if (!isRecord(e)) continue;
-      if (!take(budget)) return out;
-      const ev = isRecord(e.input) ? e.input : {};
-      const k = label(ev.kind, "event");
-      push(eventRow(input, kind, `duet ${k}`, e.recordedAt, "assignments[].events[].recordedAt", penAt(e.recordedAt), index++, w,
-        WORKER_ACTIVITY.has(k) ? workerAt(e.recordedAt) : {}));
-    }
-  }
   return out;
 }
 
@@ -482,6 +584,8 @@ export interface NodeScan {
   readonly visited: number;
   /** The event budget ran out: some logged events were not read, so the scan is partial. */
   readonly eventsTruncated: boolean;
+  /** Rows a rebind successor could not prove its own: their predecessor was not read in full. */
+  readonly carriedUnverified: number;
   readonly rows: readonly ActivityRow[];
   readonly observations: readonly (RecordInput & { readonly mtime: number })[];
 }
@@ -497,6 +601,7 @@ export function scanNode(node: string, records: Iterable<RecordInput>, w: Activi
   const budget: EventBudget = { left: maxEvents, exhausted: false };
   const rows: ActivityRow[] = [];
   const observations: (RecordInput & { mtime: number })[] = [];
+  const arrangements: RecordInput[] = [];
   let visited = 0;
   let state: "complete" | "partial" = "complete";
   for (const input of records) {
@@ -504,12 +609,27 @@ export function scanNode(node: string, records: Iterable<RecordInput>, w: Activi
     visited++;
     const t = classifyRecordTime(input.kind, input.rec, w, input.mtimeMs);
     if (t.kind === "observation") observations.push({ ...input, mtime: t.mtime });
-    else if (t.kind === "activity" || input.kind === "ruling" || input.kind === "checkpoint" || input.kind === "arrangement") {
+    else if (input.kind === "arrangement") arrangements.push(input);
+    else if (t.kind === "activity" || input.kind === "ruling" || input.kind === "checkpoint") {
       for (const r of recordRows(input, w, budget)) rows.push(r);
     }
     if (budget.exhausted) { state = "partial"; break; }
   }
-  return { node, state, visited, eventsTruncated: budget.exhausted, rows, observations };
+  // Arrangements are resolved together, so a successor can see its predecessor.
+  const read: ArrangementRead[] = [];
+  for (const input of arrangements) {
+    if (budget.exhausted) break;
+    read.push(readArrangement(input, w, budget));
+    if (budget.exhausted) state = "partial";
+  }
+  let carriedUnverified = 0;
+  for (const a of read) {
+    const preds = a.id === undefined ? [] : read.filter((p) => p !== a && p.continuedBy === a.id);
+    const r = resolveArrangement(a, preds);
+    for (const row of r.rows) rows.push(row);
+    carriedUnverified += r.uncertain;
+  }
+  return { node, state, visited, eventsTruncated: budget.exhausted, carriedUnverified, rows, observations };
 }
 
 export interface WriterGroup {
@@ -523,7 +643,7 @@ export interface WriterGroup {
 }
 
 export interface MergedActivity {
-  readonly scans: readonly { readonly node: string; readonly state: "complete" | "partial"; readonly visited: number; readonly eventsTruncated: boolean }[];
+  readonly scans: readonly { readonly node: string; readonly state: "complete" | "partial"; readonly visited: number; readonly eventsTruncated: boolean; readonly carriedUnverified: number }[];
   readonly writers: Bounded<WriterGroup>;
   readonly rowCount: Count;
   readonly observations: Bounded<RecordInput & { readonly mtime: number }>;
@@ -561,7 +681,7 @@ export function mergeActivity(scans: readonly NodeScan[], limits: Pick<ActivityL
   const shownGroups = out.filter((g) => g.rows.shown > 0);
   const obs = scans.flatMap((s) => s.observations).sort((a, b) => b.mtime - a.mtime || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
   return {
-    scans: scans.map((s) => ({ node: s.node, state: s.state, visited: s.visited, eventsTruncated: s.eventsTruncated })),
+    scans: scans.map((s) => ({ node: s.node, state: s.state, visited: s.visited, eventsTruncated: s.eventsTruncated, carriedUnverified: s.carriedUnverified })),
     writers: { items: shownGroups, shown: shownGroups.length, total: out.length, truncated: shownGroups.length < out.length },
     rowCount: partial.size > 0 ? { atLeast: total } : total,
     observations: bounded(obs, limits.observations),

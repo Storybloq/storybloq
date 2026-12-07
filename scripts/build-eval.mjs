@@ -12,7 +12,7 @@
 //   (--tsup-only is the child process buildEval runs in the package root)
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -70,9 +70,22 @@ export function builtDigest(root) {
 }
 
 const BUNDLE_FILES = ["eval-mcp.js", "eval-cli.js", "eval-helper.js", EVAL_METAFILE];
+/**
+ * Immutable generations, one directory per input digest, named EVAL_GEN<digest> beside EVAL_DIST in the package
+ * root (the same depth, so anything a bundle resolves relative to its own real path still finds the package);
+ * EVAL_DIST is a symlink to the current one.
+ */
+export const EVAL_GEN = ".eval-gen-";
+/** Generations other than the current and the previous one are removed only once older than this. */
+export const EVAL_PRUNE_AGE_MS = 60 * 60 * 1000;
 
-function isCurrent(root, digest) {
-  return builtDigest(root) === digest && BUNDLE_FILES.every((f) => existsSync(join(root, EVAL_DIST, f)));
+function complete(dir, digest) {
+  if (!BUNDLE_FILES.every((f) => existsSync(join(dir, f)))) return false;
+  try {
+    return JSON.parse(readFileSync(join(dir, "build-input.json"), "utf-8")).evalInputDigest === digest;
+  } catch {
+    return false;
+  }
 }
 
 /** The real build: tsup in a child process run in `root` (it reads its config from the working directory), into `outDir`. */
@@ -86,77 +99,103 @@ async function tsupBuild(root, outDir) {
     child.on("close", done);
   });
   if (status !== 0) throw new Error(`eval build failed (exit ${status}): ${stderr}`);
-  // The bundler keys its record by the output directory it wrote to; name the directory the bundle is served from.
+  // The bundler keys its record by the directory it wrote to; name the path the bundle is served from.
   const meta = join(outDir, EVAL_METAFILE);
   const tmpPrefix = `${relative(root, outDir).split(sep).join("/")}/`;
   writeFileSync(meta, readFileSync(meta, "utf-8").split(JSON.stringify(tmpPrefix).slice(1, -1)).join(`${EVAL_DIST}/`));
 }
 
-/** The build lock: a directory created atomically, holding the owner's pid. A lock whose owner is gone is taken over. */
-export const EVAL_LOCK = `${EVAL_DIST}.lock`;
-const LOCK_WAIT_MS = 180_000;
+const tag = () => `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-function pidAlive(pid) {
+/**
+ * Points EVAL_DIST at `name` (a generation under EVAL_GEN) in one atomic step: a new symlink under a temp name is
+ * renamed over EVAL_DIST, so a reader resolving EVAL_DIST always finds one whole generation, never nothing.
+ * One-time migration: an EVAL_DIST that is a real directory (an older checkout) is first renamed aside into
+ * EVAL_GEN; between that rename and the link's rename, and only then, EVAL_DIST is briefly absent.
+ */
+function pointAt(root, name) {
+  const dist = join(root, EVAL_DIST);
+  let st = null;
+  try { st = lstatSync(dist); } catch { /* absent */ }
+  if (st && !st.isSymbolicLink()) {
+    if (!st.isDirectory()) throw new Error(`eval build: ${EVAL_DIST} is neither a directory nor a symlink`);
+    renameSync(dist, join(root, `${EVAL_GEN}legacy-${tag()}`));
+  }
+  const link = join(root, `${EVAL_DIST}.link-${tag()}`);
   try {
-    process.kill(pid, 0);
-    return true;
+    symlinkSync(`${EVAL_GEN}${name}`, link, "dir");
   } catch (e) {
-    return e?.code === "EPERM";
+    if (process.platform === "win32") throw new Error(`eval build: creating the ${EVAL_DIST} symlink failed on Windows (${e?.code ?? e}); it needs Developer Mode or the symlink privilege. The suite is not run on Windows today.`);
+    throw e;
+  }
+  try {
+    renameSync(link, dist);
+  } catch (e) {
+    rmSync(link, { force: true });
+    throw e;
   }
 }
 
-async function acquireLock(root, waitMs) {
-  const lock = join(root, EVAL_LOCK);
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      writeFileSync(join(lock, "owner"), String(process.pid));
-      return lock;
-    } catch (e) {
-      if (e?.code !== "EEXIST") throw e;
-      let owner = NaN;
-      try { owner = Number(readFileSync(join(lock, "owner"), "utf-8")); } catch { /* the owner file is not written yet */ }
-      if (Number.isInteger(owner) && owner > 0 && !pidAlive(owner)) {
-        rmSync(lock, { recursive: true, force: true });
-        continue;
-      }
-      if (Date.now() > deadline) throw new Error(`eval build: ${EVAL_LOCK} held by pid ${owner} for over ${waitMs} ms`);
-      await new Promise((r) => setTimeout(r, 50));
-    }
+/** Keeps the current and the previous generation; removes others (and abandoned temp builds) only once older than an hour. Names are without the EVAL_GEN prefix. */
+export function pruneGenerations(root, current, now = Date.now(), ageMs = EVAL_PRUNE_AGE_MS) {
+  const entries = readdirSync(root).filter((n) => n.startsWith(EVAL_GEN)).map((n) => ({ name: n.slice(EVAL_GEN.length), mtime: lstatSync(join(root, n)).mtimeMs }));
+  const previous = entries.filter((e) => e.name !== current && !e.name.startsWith("tmp-")).sort((a, b) => b.mtime - a.mtime)[0]?.name;
+  const removed = [];
+  for (const e of entries) {
+    if (e.name === current || e.name === previous) continue;
+    if (now - e.mtime < ageMs) continue;
+    rmSync(join(root, `${EVAL_GEN}${e.name}`), { recursive: true, force: true });
+    removed.push(e.name);
+  }
+  return removed;
+}
+
+function currentName(root) {
+  try {
+    const target = readlinkSync(join(root, EVAL_DIST));
+    return target.startsWith(EVAL_GEN) ? target.slice(EVAL_GEN.length) : null;
+  } catch {
+    return null;
   }
 }
 
 /**
- * Builds when the digest differs from the recorded one (or `force`); returns the digest and whether it built.
+ * Builds when the current generation's digest differs (or `force`); returns the digest and whether it built.
  *
- * Safe when several processes call it at once (vitest workers, a global setup, a human): one builder at a time
- * under EVAL_LOCK; the others wait, then find the bundle current. The build goes to a temp directory with its
- * digest record, and only a complete bundle is moved into EVAL_DIST, so no caller reads a half-written one.
- * The swap is two renames (the old bundle aside, then the new one in); between them EVAL_DIST is briefly absent,
- * which only a rebuild with changed inputs can cause.
+ * No lock. Each build goes to a private temp directory and is renamed to EVAL_GEN/<digest>. A generation is never
+ * modified after it appears; if the name already exists another builder won, and this build is discarded. Two
+ * concurrent builders of one digest both build (about 0.7 s) and one rename wins. EVAL_DIST is then swapped to the
+ * generation atomically. A failed build touches neither EVAL_DIST nor any generation.
+ *
+ * Residual: a reader that opens two files by the EVAL_DIST path across a swap can see two generations. A swap
+ * happens only when the inputs changed, which does not happen within one run after the global setup; a reader
+ * that resolves EVAL_DIST once (realpath) and reads under the result always sees one generation.
  */
-export async function buildEval(root, { force = false, build = tsupBuild, lockWaitMs = LOCK_WAIT_MS } = {}) {
+export async function buildEval(root, { force = false, build = tsupBuild, now = Date.now } = {}) {
   const digest = evalInputDigest(root);
-  if (!force && isCurrent(root, digest)) return { digest, built: false };
-  const lock = await acquireLock(root, lockWaitMs);
-  const tag = `${process.pid}-${Date.now().toString(36)}`;
-  const tmp = join(root, `${EVAL_DIST}.tmp-${tag}`);
-  const old = join(root, `${EVAL_DIST}.old-${tag}`);
-  try {
-    // Another caller may have built while this one waited.
-    if (!force && isCurrent(root, digest)) return { digest, built: false };
-    await build(root, tmp);
-    writeFileSync(join(tmp, "build-input.json"), JSON.stringify({ evalInputDigest: digest }, null, 2) + "\n");
-    const dist = join(root, EVAL_DIST);
-    if (existsSync(dist)) renameSync(dist, old);
-    renameSync(tmp, dist);
-    return { digest, built: true };
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-    rmSync(old, { recursive: true, force: true });
-    rmSync(lock, { recursive: true, force: true });
+  const name = force ? `${digest}-f${tag()}` : digest;
+  const gen = join(root, `${EVAL_GEN}${name}`);
+  if (!force && currentName(root) === name && complete(join(root, EVAL_DIST), digest)) return { digest, built: false };
+  let built = false;
+  if (!complete(gen, digest)) {
+    const tmp = join(root, `${EVAL_GEN}tmp-${tag()}`);
+    try {
+      await build(root, tmp);
+      writeFileSync(join(tmp, "build-input.json"), JSON.stringify({ evalInputDigest: digest }, null, 2) + "\n");
+      try {
+        renameSync(tmp, gen);
+        built = true;
+      } catch (e) {
+        // Another builder's generation already holds the name: it wins, and it is complete by construction.
+        if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(e?.code) || !complete(gen, digest)) throw e;
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   }
+  pointAt(root, name);
+  pruneGenerations(root, name, now());
+  return { digest, built };
 }
 
 // The script's own path, as a file path (a URL's pathname keeps a space percent-encoded), with symlinks resolved on

@@ -33,7 +33,7 @@
  * appended, both before the kill.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -320,8 +320,14 @@ async function start(): Promise<void> {
   else await import("../src/cli/index.js");
 }
 
-// Started only as the entry itself (the bundle), never when a test imports the module.
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Started only as the entry itself (the bundle), never when a test imports the module. Both sides are resolved
+// through symlinks: .eval-dist is a link to the current generation (suite reliability), and node resolves the
+// main module's real path, so an unresolved argv would silently skip the start.
+function isEntry(argv1: string | undefined): boolean {
+  if (argv1 === undefined || !existsSync(argv1)) return false;
+  return realpathSync(resolve(argv1)) === realpathSync(fileURLToPath(import.meta.url));
+}
+if (isEntry(process.argv[1])) {
   start().catch((err: unknown) => {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(2);

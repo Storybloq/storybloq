@@ -5,24 +5,26 @@
  * the real home is read or written.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { E2ECliFixture, runE2ECli } from "../../helpers/e2e-cli.js";
+import { git as fixtureGit } from "../../helpers/git-fixture.js";
 import { initProject } from "../../../src/core/init.js";
 import { handleNodeLink, handleNodeList, handleNodeRegister } from "../../../src/cli/commands/node.js";
-import { checkBoard, observeRelationship, registerNode } from "../../../src/core/node-register.js";
+import { checkBoard, observeRelationship, registerNode, shellQuote } from "../../../src/core/node-register.js";
 import { writeOrchestratorPointer } from "../../../src/core/orchestrator-link.js";
 import { runWithBoardWriteContext } from "../../../src/core/board-write-recorder.js";
 import { loadProject, withProjectLock, writeConfigUnlocked } from "../../../src/core/project-loader.js";
 import { ExitCode } from "../../../src/core/output-formatter.js";
 import type { Config } from "../../../src/models/config.js";
 
-const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
 const dirs: string[] = [];
 const locked: string[] = [];
-afterEach(() => {
+const fixtures: E2ECliFixture[] = [];
+afterEach(async () => {
+  for (const f of fixtures.splice(0)) await f.cleanup();
   for (const p of locked.splice(0)) {
     try {
       chmodSync(p, 0o644);
@@ -33,9 +35,9 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+/** W1: repository setup through the git fixture isolation (scrubbed env, sandboxed config, ceiling). */
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, env: GIT_ENV, encoding: "utf-8" });
+  return fixtureGit(cwd, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args]);
 }
 
 function tmp(prefix: string): string {
@@ -133,7 +135,8 @@ describe("node register: the state table (3.2)", () => {
       observed: { relationship: "another-root", detail: other },
       undo: [expect.stringMatching(/^storybloq node remove app/)],
     });
-    expect(data.finish.join("\n")).toMatch(/node register .*node link/s);
+    expect(data.finish).toEqual([`storybloq node link --force ${root}   (from ${node})`]);
+    expect(data.remaining).toMatch(/belongs to the orchestrator at/);
     expect(cfg(node).orchestrator).toBe(other);
     const md = await handleNodeRegister({ path: node }, "md", root);
     expect(md.output).toMatch(/NOT complete[\s\S]*root-only[\s\S]*To finish:[\s\S]*To undo:/);
@@ -221,6 +224,30 @@ describe("T1: the steps are bound to the captured entry", () => {
     expect(r).toMatchObject({ ok: false, state: "node-only", membership: { state: "absent" }, steps: { node: { outcome: "linked" } } });
   });
 
+  it("W2: the root replaced between the steps is refused inside the node lock; identity reported", async () => {
+    const { root, node, base } = await pair();
+    const r = await registerNode(root, node, {}, {
+      betweenSteps: async () => {
+        renameSync(root, join(base, "root-old"));
+        await board(root, "orchestrator", "root");
+      },
+    });
+    expect(r).toMatchObject({ ok: false, state: "unknown", identity: { root: "changed", node: "same" }, steps: { node: { outcome: "refused", reason: expect.stringMatching(/root's directory was replaced/) } } });
+    expect(cfg(node).orchestrator).toBeUndefined();
+  });
+
+  it("W3: after a redirect, no command removes the other entry", async () => {
+    const { root, node, base } = await pair();
+    const other = await board(join(base, "decoy"), "npm", "decoy");
+    const r = await registerNode(root, node, {}, {
+      betweenSteps: () => withProjectLock(root, { strict: false }, async ({ state }) => writeConfigUnlocked({ ...state.config, nodes: { app: { path: other } } } as unknown as Config, root)),
+    });
+    if (!("steps" in r)) throw new Error("refused");
+    expect(r.finish).toEqual([]);
+    expect(r.undo).toEqual([]);
+    expect(r.remaining).toMatch(/do NOT run node remove app/);
+  });
+
   it("the name redirected between the steps is reported", async () => {
     const { root, node, base } = await pair();
     const other = await board(join(base, "decoy"), "npm", "decoy");
@@ -238,9 +265,32 @@ describe("T1: the steps are bound to the captured entry", () => {
         await board(node, "npm", "app");
       },
     });
-    expect(r).toMatchObject({ ok: false, state: "root-only", steps: { node: { outcome: "refused", reason: expect.stringMatching(/replaced/) } } });
+    expect(r).toMatchObject({ ok: false, state: "unknown", identity: { node: "changed" }, steps: { node: { outcome: "refused", reason: expect.stringMatching(/replaced/) } }, finish: [], undo: [] });
     expect(cfg(node).orchestrator).toBeUndefined();
   });
+});
+
+describe("W3: recovery commands keep --as and quote paths", () => {
+  it("root-only after a refused link keeps the name and quotes a path with a space", async () => {
+    const { root, base } = await pair();
+    const spaced = await board(join(base, "my app"), "npm", "spaced");
+    const r = await registerNode(root, spaced, { as: "custom" }, { duringLink: () => setKey(spaced, "unrelated", 1) });
+    if (!("steps" in r)) throw new Error("refused");
+    expect(r.state).toBe("root-only");
+    expect(r.finish[0]).toBe(`storybloq node register '${spaced}' --as custom   (from ${root})`);
+    expect(r.undo).toEqual([`storybloq node remove custom   (from ${root})`]);
+    expect(shellQuote("a'b c")).toBe(`'a'\\''b c'`);
+  });
+});
+
+describe("W4: malformed root config after the node write", () => {
+  for (const [label, body] of [["null", "null"], ["an array", "[]"], ["nodes as an array", JSON.stringify({ nodes: [] })], ["not JSON", "{"]] as const) {
+    it(`${label}: unknown, with the step outcomes and node file report kept`, async () => {
+      const { root, node } = await pair();
+      const r = await registerNode(root, node, {}, { afterSteps: () => writeFileSync(join(root, ".story", "config.json"), body) });
+      expect(r).toMatchObject({ ok: false, state: "unknown", membership: { state: "unknown" }, steps: { root: { outcome: "added" }, node: { outcome: "linked" } }, nodeFilesWritten: [join(node, ".story", "config.json")] });
+    });
+  }
 });
 
 describe("T3: the observed relationship, never inferred from a failed write", () => {
@@ -339,12 +389,30 @@ describe("--commit commits the root only (3.5)", () => {
     expect(JSON.parse(value.output).data.nodeFilesWritten).toEqual([join(node, ".story", "config.json")]);
   });
 
-  it("through the CLI: the root's HEAD moves, the node's index and HEAD do not", async () => {
+  it("W5: a partial registration with --commit says the root change was left uncommitted", async () => {
+    const { root, node, base } = await pair();
+    const other = await board(join(base, "other"), "orchestrator", "other");
+    await register(other, node);
+    const json = await runWithBoardWriteContext("node register", true, () => handleNodeRegister({ path: node }, "json", root));
+    expect(JSON.parse(json.value.output).data.commit).toEqual({ requested: true, made: false, reason: expect.stringMatching(/left uncommitted/) });
+    const root2 = await board(join(base, "root2"), "orchestrator", "root2");
+    const md = await runWithBoardWriteContext("node register", true, () => handleNodeRegister({ path: node }, "md", root2));
+    expect(md.value.output).toMatch(/nothing was committed: the root's registry change is left uncommitted/);
+    const root3 = await board(join(base, "root3"), "orchestrator", "root3");
+    const noCommit = await runWithBoardWriteContext("node register", false, () => handleNodeRegister({ path: node }, "json", root3));
+    expect(JSON.parse(noCommit.value.output).data.commit).toBeUndefined();
+  });
+
+  it("W1: through the CLI in an isolated fixture: the root's HEAD moves, the node's index and HEAD do not", async () => {
     const { root, node } = await pair();
+    const fixture = await E2ECliFixture.create();
+    fixtures.push(fixture);
     const [rootHead, nodeHead] = [git(root, "rev-parse", "HEAD"), git(node, "rev-parse", "HEAD")];
-    const env = { ...GIT_ENV, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", STORYBLOQ_CLIENT_TASK_ID: "t577" };
-    const r = spawnSync(process.execPath, [CLI, "node", "register", node, "--commit", "--format", "json"], { cwd: root, encoding: "utf-8", env });
+    const env = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", STORYBLOQ_CLIENT_TASK_ID: "t577" };
+    const r = runE2ECli(fixture, ["node", "register", node, "--commit", "--format", "json"], { cwd: root, env });
+    fixture.recordResult(r);
     expect(r.status, r.stdout + r.stderr).toBe(0);
+    fixture.assertNoHousekeepingNotices();
     expect(git(root, "rev-parse", "HEAD")).not.toBe(rootHead);
     expect(git(node, "rev-parse", "HEAD")).toBe(nodeHead);
     expect(git(node, "diff", "--cached", "--name-only")).toBe("");

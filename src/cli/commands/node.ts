@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { withProjectLock, writeConfigUnlocked } from "../../core/project-loader.js";
 import { writeOrchestratorPointer } from "../../core/orchestrator-link.js";
 import { observeRelationship, registerNode, type RegisterResult } from "../../core/node-register.js";
+import { activeBoardWriteContext } from "../../core/board-write-recorder.js";
 import {
   NodeNameSchema,
   NodeSchema,
@@ -376,6 +377,10 @@ export async function handleNodeRegister(
   }
   const r = outcome;
   const exitCode = r.ok ? ExitCode.OK : ExitCode.USER_ERROR;
+  // W5: a partial registration exits non-zero, so --commit makes no commit;
+  // say so rather than leave the root's change silently uncommitted.
+  const uncommitted = !r.ok && activeBoardWriteContext()?.commit === true && r.steps.root.outcome === "added";
+  const UNCOMMITTED = "--commit was requested but registration is incomplete, so nothing was committed: the root's registry change is left uncommitted in this repository.";
   if (format === "json") {
     const data = {
       name: r.name,
@@ -385,7 +390,10 @@ export async function handleNodeRegister(
       observed: r.observed,
       membership: r.membership,
       state: r.state,
+      identity: r.identity,
+      remaining: r.remaining,
       partial: !r.ok,
+      ...(uncommitted ? { commit: { requested: true, made: false, reason: UNCOMMITTED } } : {}),
       nodeFilesWritten: r.nodeFilesWritten,
       ...(r.ok ? {} : { finish: r.finish, undo: r.undo }),
       note: TWO_WRITES_NOTE,
@@ -402,8 +410,11 @@ export async function handleNodeRegister(
     lines.push(`- Written in the node's repository (not committed here; commit it there): ${r.nodeFilesWritten.join(", ")}`);
   }
   if (!r.ok) {
-    lines.push("", "To finish:", ...r.finish.map((c) => `  ${c}`), "To undo:", ...r.undo.map((c) => `  ${c}`));
+    lines.push(`- Remaining: ${r.remaining}`);
+    if (r.finish.length > 0) lines.push("", "To finish:", ...r.finish.map((c) => `  ${c}`));
+    if (r.undo.length > 0) lines.push("", "To undo:", ...r.undo.map((c) => `  ${c}`));
   }
+  if (uncommitted) lines.push("", UNCOMMITTED);
   lines.push("", TWO_WRITES_NOTE);
   return { output: lines.join("\n"), exitCode };
 }

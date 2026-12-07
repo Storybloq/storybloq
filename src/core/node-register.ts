@@ -159,15 +159,23 @@ export type Membership = "listed" | "absent" | "redirected" | "unknown";
 
 /** The root's registry entry for `name`, read without a lock after the steps (T1). */
 export function observeMembership(rootReal: string, name: string, nodeReal: string): { state: Membership; detail?: string } {
-  let config: Record<string, unknown>;
+  // W4: bounded and validated; any shape it cannot settle is unknown, never absent.
+  const path = join(rootReal, ".story", "config.json");
+  let parsed: unknown;
   try {
-    config = JSON.parse(readFileSync(join(rootReal, ".story", "config.json"), "utf-8")) as Record<string, unknown>;
+    const st = lstatSync(path);
+    if (!st.isFile()) return { state: "unknown", detail: "the root's config is not a regular file" };
+    if (st.size > NODE_CONFIG_MAX_BYTES) return { state: "unknown", detail: "the root's config is larger than 1 MiB" };
+    parsed = JSON.parse(readFileSync(path, "utf-8"));
   } catch {
-    return { state: "unknown", detail: "the root's config cannot be read" };
+    return { state: "unknown", detail: "the root's config cannot be read or parsed" };
   }
-  const nodes = (config.nodes ?? {}) as Record<string, unknown>;
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { state: "unknown", detail: "the root's config is not an object" };
+  const nodes = (parsed as Record<string, unknown>).nodes;
+  if (nodes === undefined) return { state: "absent" };
+  if (nodes === null || typeof nodes !== "object" || Array.isArray(nodes)) return { state: "unknown", detail: "the root's node registry is not an object" };
   if (!Object.hasOwn(nodes, name)) return { state: "absent" };
-  const real = entryReal(rootReal, nodes[name]);
+  const real = entryReal(rootReal, (nodes as Record<string, unknown>)[name]);
   if (real === nodeReal) return { state: "listed" };
   return { state: "redirected", detail: real ?? "an unresolvable path" };
 }
@@ -188,6 +196,10 @@ export interface RegisterResult {
   readonly observed: Observation;
   readonly membership: { readonly state: Membership; readonly detail?: string };
   readonly state: RegistrationState;
+  /** W2: whether both boards are still the ones captured at the start. */
+  readonly identity: { readonly root: "same" | "changed"; readonly node: "same" | "changed" };
+  /** W3: what is left to do, from the observed state. */
+  readonly remaining: string;
   readonly nodeFilesWritten: readonly string[];
   readonly finish: readonly string[];
   readonly undo: readonly string[];
@@ -209,6 +221,13 @@ export interface RegisterHooks {
   readonly betweenSteps?: () => Promise<void> | void;
   /** Passed to the link step's afterSnapshot seam. */
   readonly duringLink?: () => Promise<void> | void;
+  /** Runs after both steps, before the observation (the malformed-root rows). */
+  readonly afterSteps?: () => Promise<void> | void;
+}
+
+/** POSIX single-quote a path for a printed command. */
+export function shellQuote(p: string): string {
+  return /^[A-Za-z0-9_./~:@%+=,-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
 export async function registerNode(
@@ -232,12 +251,14 @@ export async function registerNode(
   if (RESERVED_NODE_NAMES.includes(name)) return { ok: false, refused: `node name "${name}" is reserved (pass --as <name>)` };
 
   /** The snapshot each step re-checks inside its own lock (T1). */
-  const sameNode = (): string | undefined => {
-    const again = checkBoard(node.real);
-    if (!again.ok) return `the node changed: ${again.reason}`;
-    if (again.id.dev !== node.dev || again.id.ino !== node.ino) return "the node's directory was replaced while registering";
+  /** W2: BOTH captured boards, re-validated (path safety and identity) without taking the other board's lock. */
+  const sameBoard = (id: BoardIdentity, label: "root" | "node"): string | undefined => {
+    const again = checkBoard(id.real);
+    if (!again.ok) return `the ${label} changed: ${again.reason}`;
+    if (again.id.dev !== id.dev || again.id.ino !== id.ino) return `the ${label}'s directory was replaced while registering`;
     return undefined;
   };
+  const sameBoth = (): string | undefined => sameBoard(root, "root") ?? sameBoard(node, "node");
 
   // Step 1: the root side, under the ROOT lock only.
   let rootStep = { outcome: "failed", reason: "did not run" } as { outcome: RootStep; reason?: string };
@@ -248,7 +269,7 @@ export async function registerNode(
         rootStep = { outcome: "refused", reason: "this project is not a federation root (`storybloq init --type orchestrator`)" };
         return;
       }
-      const changed = sameNode();
+      const changed = sameBoth();
       if (changed) {
         rootStep = { outcome: "refused", reason: changed };
         return;
@@ -292,7 +313,7 @@ export async function registerNode(
   const written: string[] = [];
   try {
     const link = await runOutsideBoardWriteContext(() =>
-      writeOrchestratorPointer(node.real, root.real, { refuseOther: true, checkInLock: sameNode, ...(hooks.duringLink ? { afterSnapshot: hooks.duringLink } : {}) }),
+      writeOrchestratorPointer(node.real, root.real, { refuseOther: true, checkInLock: sameBoth, ...(hooks.duringLink ? { afterSnapshot: hooks.duringLink } : {}) }),
     );
     if (link.ok) {
       nodeStep = { outcome: link.unchanged ? "already-linked" : "linked" };
@@ -304,11 +325,24 @@ export async function registerNode(
     nodeStep = { outcome: "failed", reason: err instanceof Error ? err.message : String(err) };
   }
 
-  const observed = observeRelationship(node.real, root.real);
-  const membership = observeMembership(root.real, name, node.real);
-  const state = stateOf(membership.state, observed.relationship);
-  const finish = [`storybloq node register ${node.real}   (from ${root.real})`, `storybloq node link ${root.real}   (from ${node.real})`];
-  const undo = [`storybloq node remove ${name}   (from ${root.real})`];
+  await hooks.afterSteps?.();
+  const identity = {
+    root: sameBoard(root, "root") === undefined ? ("same" as const) : ("changed" as const),
+    node: sameBoard(node, "node") === undefined ? ("same" as const) : ("changed" as const),
+  };
+  let observed: Observation;
+  let membership: { state: Membership; detail?: string };
+  try {
+    observed = observeRelationship(node.real, root.real);
+    membership = observeMembership(root.real, name, node.real);
+  } catch (err: unknown) {
+    observed = { relationship: "unknown", detail: err instanceof Error ? err.message : String(err) };
+    membership = { state: "unknown" };
+  }
+  const state = identity.root === "same" && identity.node === "same" ? stateOf(membership.state, observed.relationship) : "unknown";
+  const plan = recovery(state, name, node.real, root.real, observed, membership, identity);
+  const finish = plan.finish;
+  const undo = plan.undo;
   return {
     ok: state === "registered",
     name,
@@ -318,8 +352,66 @@ export async function registerNode(
     observed,
     membership,
     state,
+    identity,
+    remaining: plan.remaining,
     nodeFilesWritten: written,
     finish,
     undo,
   };
+}
+
+/**
+ * W3: the finish and undo instructions, generated from the OBSERVED state.
+ * They keep the name (--as), quote paths, and never recommend removing an
+ * entry that was redirected to another node or cannot be read.
+ */
+export function recovery(
+  state: RegistrationState,
+  name: string,
+  nodeReal: string,
+  rootReal: string,
+  observed: Observation,
+  membership: { state: Membership; detail?: string },
+  identity: { root: "same" | "changed"; node: "same" | "changed" },
+): { finish: string[]; undo: string[]; remaining: string } {
+  const q = shellQuote;
+  const fromRoot = (c: string) => `${c}   (from ${q(rootReal)})`;
+  const fromNode = (c: string) => `${c}   (from ${q(nodeReal)})`;
+  const register = fromRoot(`storybloq node register ${q(nodeReal)} --as ${q(name)}`);
+  if (state === "registered") return { finish: [], undo: [], remaining: "nothing" };
+  if (identity.root === "changed" || identity.node === "changed") {
+    return { finish: [], undo: [], remaining: `a board was replaced or changed while registering (root: ${identity.root}, node: ${identity.node}); inspect both configs before running anything` };
+  }
+  if (state === "unknown") {
+    return { finish: [], undo: [], remaining: `the final state could not be read (${observed.detail ?? membership.detail ?? "unreadable"}); inspect both configs before running anything` };
+  }
+  if (membership.state === "redirected") {
+    return {
+      finish: [],
+      undo: [],
+      remaining: `the name "${name}" now points at ${membership.detail}; do NOT run node remove ${name} (it would remove that other entry); register this node under another name with --as`,
+    };
+  }
+  if (state === "root-only" && observed.relationship === "another-root") {
+    return {
+      finish: [fromNode(`storybloq node link --force ${q(rootReal)}`)],
+      undo: [fromRoot(`storybloq node remove ${q(name)}`)],
+      remaining: `the node belongs to the orchestrator at ${observed.detail}; move it here with node link --force from the node, or remove this root's entry`,
+    };
+  }
+  if (state === "root-only") {
+    return {
+      finish: [register, fromNode(`storybloq node link ${q(rootReal)}`)],
+      undo: [fromRoot(`storybloq node remove ${q(name)}`)],
+      remaining: "the node's pointer is not written yet",
+    };
+  }
+  if (state === "node-only") {
+    return {
+      finish: [register],
+      undo: [`remove the "orchestrator" key from ${q(nodeReal + "/.story/config.json")}`],
+      remaining: "the root does not list the node, though the node points here",
+    };
+  }
+  return { finish: [register], undo: [], remaining: "neither side is registered" };
 }

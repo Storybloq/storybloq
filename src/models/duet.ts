@@ -44,7 +44,7 @@ export const AssignmentInputSchema = z.object({
 }).strict();
 export const DuetEventSchema = z.object({
   id: key,
-  kind: z.enum(["progress", "question", "report", "review", "cursor", "status-demand", "obligations"]),
+  kind: z.enum(["progress", "question", "report", "review", "resolve", "cursor", "status-demand", "obligations"]),
   reportId: key.optional(),
   content: text.default(""),
   evidence: texts.default([]),
@@ -54,7 +54,9 @@ export const DuetEventSchema = z.object({
   resourceHolds: texts.optional(),
   pendingDecision: text.optional(),
 }).strict().superRefine((v, ctx) => {
-  if ((v.kind === "report" || v.kind === "review") && !v.reportId) ctx.addIssue({ code: "custom", message: "Report and review events require reportId" });
+  if ((v.kind === "report" || v.kind === "review" || v.kind === "resolve") && !v.reportId) ctx.addIssue({ code: "custom", message: "Report, review and resolve events require reportId" });
+  // ISS-1448: a resolve is a report and its acknowledging review in one write, so it must carry what was accepted.
+  if (v.kind === "resolve" && !v.evidence.some((e) => e.trim() !== "")) ctx.addIssue({ code: "custom", message: "Resolve events require evidence (a commit sha or a verdict reference)" });
   if (v.kind !== "cursor" && v.cursor !== undefined) ctx.addIssue({ code: "custom", message: "Only cursor events may carry a collection cursor" });
   if (v.kind === "cursor" && (v.cursor === undefined || v.content !== "" || v.evidence.length || v.reportId !== undefined || v.penOwes !== undefined || v.workerOwes !== undefined || v.resourceHolds !== undefined || v.pendingDecision !== undefined)) {
     ctx.addIssue({ code: "custom", message: "Cursor events carry only id, kind and cursor" });

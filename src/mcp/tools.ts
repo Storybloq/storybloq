@@ -1434,7 +1434,7 @@ export function registerAllTools(rawServer: McpServer, pinnedRoot: string, ctx?:
 
   // --- Arrangement tools ---
   registerWriteTool(server, "storybloq_arrangement_coordinate", {
-    description: "Persist pen-observed duet state. Requires current session/revision; only the bound pen may write. Receipt evidence is attributed, not authentication.",
+    description: "Persist pen-observed duet state. Requires current session/revision; only the bound pen may write. Event resolve: report plus review, one write. Receipt evidence is attributed, not authentication.",
     inputSchema: { operation: DuetOperationSchema },
   }, async (args) => ({ ...await runMcpWriteTool(pinnedRoot, (root, format) => handleDuetCoordinate(args.operation, format, root)) }));
   // No storybloq_arrangement_list (amendment A3): storybloq_status's

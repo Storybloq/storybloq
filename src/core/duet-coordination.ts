@@ -601,8 +601,10 @@ export async function coordinateDuet(root: string, input: DuetOperation): Promis
         if (!equal(existing.input, event)) refuse("Event retry conflicts with original content");
         finish(); return;
       }
-      if (event.kind === "report") {
-        const duplicate = assignment.events.find(e => e.input.kind === "report" && e.input.reportId === event.reportId);
+      if (event.kind === "report" || event.kind === "resolve") {
+        const duplicate = assignment.events.find(e => (e.input.kind === "report" || e.input.kind === "resolve") && e.input.reportId === event.reportId);
+        // ISS-1448: a resolve names a NEW result; an existing report is acknowledged with review.
+        if (duplicate && duplicate.input.kind !== event.kind) refuse(`Report ${event.reportId} is already recorded; acknowledge it with a review event`);
         if (duplicate) {
           const { id: _oldId, ...oldContent } = duplicate.input;
           const { id: _newId, ...newContent } = event;
@@ -618,8 +620,13 @@ export async function coordinateDuet(root: string, input: DuetOperation): Promis
         assignment.status = "resolved";
       }
       if (event.kind === "report") assignment.status = "needs-review";
+      // ISS-1448: the report and its acknowledging review in ONE compare-and-swap
+      // write. Persist measures the size after compaction has reduced the now
+      // resolved record, so this succeeds near the cap where a bare report,
+      // which an open assignment keeps in full, cannot.
+      if (event.kind === "resolve") assignment.status = "resolved";
       if (event.kind === "question") assignment.status = "needs-attention";
-      if (["progress", "question", "report"].includes(event.kind)) assignment.lastWorkerActivityAt = now;
+      if (["progress", "question", "report", "resolve"].includes(event.kind)) assignment.lastWorkerActivityAt = now;
       if (event.kind === "cursor") {
         if (event.cursor === undefined) refuse("Cursor event requires a collection cursor");
         assignment.cursor = event.cursor;

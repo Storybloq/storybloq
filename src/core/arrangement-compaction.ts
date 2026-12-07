@@ -60,7 +60,7 @@ function statusOf(assignment: CheckpointAssignment): string {
  */
 function resolvedAtOf(assignment: CheckpointAssignment): string {
   const events = assignment.events;
-  const review = [...events].reverse().find((e) => e.input.kind === "review");
+  const review = [...events].reverse().find((e) => e.input.kind === "review" || e.input.kind === "resolve");
   return review?.recordedAt ?? events[events.length - 1]?.recordedAt ?? assignment.lastWorkerActivityAt;
 }
 

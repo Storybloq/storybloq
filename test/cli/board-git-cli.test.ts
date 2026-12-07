@@ -12,6 +12,10 @@ import { fileURLToPath } from "node:url";
 import {
   cleanupTempDirs, git, gitLines, headFiles, headSha, installHook, isolateGit, makeProjectRepo, porcelain, tempDir,
 } from "../mcp/board-git-fixtures.js";
+import { BOARD_GIT_TEXT } from "../../src/core/board-git-state.js";
+
+/** ISS-1427 C1: every uncommitted CLI write ends with the commit hint. */
+const HINT = BOARD_GIT_TEXT.commitHint;
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
 
@@ -59,7 +63,7 @@ describe("board write git state on the CLI (ISS-1107)", () => {
     const { root } = await makeProjectRepo();
     const run = cli(root, "issue", "create", ...ISSUE);
     expect(run.status).toBe(0);
-    expect(gitLines(run.stdout)).toEqual(["Git: .story/issues/ISS-001.json untracked"]);
+    expect(gitLines(run.stdout)).toEqual(["Git: .story/issues/ISS-001.json untracked", HINT]);
   });
 
   it("C2: update prints modified", async () => {
@@ -67,7 +71,7 @@ describe("board write git state on the CLI (ISS-1107)", () => {
     expect(cli(root, "issue", "create", ...ISSUE, "--commit").status).toBe(0);
     const run = cli(root, "issue", "update", "ISS-001", "--impact", "changed");
     expect(run.status).toBe(0);
-    expect(gitLines(run.stdout)).toEqual(["Git: .story/issues/ISS-001.json modified"]);
+    expect(gitLines(run.stdout)).toEqual(["Git: .story/issues/ISS-001.json modified", HINT]);
   });
 
   it("C3: a multi-file operation lists each file", async () => {
@@ -81,6 +85,7 @@ describe("board write git state on the CLI (ISS-1107)", () => {
     expect(gitLines(run.stdout)).toEqual([
       "Git: .story/tickets/T-001.json modified",
       "Git: .story/roadmap.json modified",
+      HINT,
     ]);
   });
 

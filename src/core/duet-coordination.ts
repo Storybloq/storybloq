@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import type { z } from "zod";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { ArrangementSchema, type Arrangement, type ArrangementRebind } from "../models/arrangement.js";
 import { ArrangementIdSchema, CLIENT_TASK_ID_PATTERN } from "../models/types.js";
-import { DuetOperationSchema, DuetStateSchema, assignmentIdOf, isCompactedAssignment, type DuetOperation, type DuetState, type DuetAssignment, type CheckpointAssignment } from "../models/duet.js";
+import { DuetEventInputSchema, DuetEventSchema, DuetOperationSchema, DuetStateSchema, assignmentIdOf, isCompactedAssignment, type DuetOperation, type DuetState, type DuetAssignment, type CheckpointAssignment, type DuetEvent } from "../models/duet.js";
 import { arrangementCapacity, checkpointMatches, compactCheckpoint, type ArrangementCapacity } from "./arrangement-compaction.js";
 import { CROSS_NODE_REF_CAPTURE_REGEX } from "../models/ticket.js";
 import { generateCanonicalId } from "./canonical-id.js";
@@ -507,6 +508,40 @@ export async function rebindArrangement(
 }
 
 /** Operation identity and caller attribution are claims, never credentials. */
+/**
+ * ISS-1448: a `resolve` input becomes two STORED events every client already
+ * understands, written in the caller's single compare-and-swap write: a
+ * report `<id>.report` carrying the result and evidence, and a review
+ * `<id>.review` acknowledging it. Persist compacts before it measures, and a
+ * resolved assignment reduces to its last event, so the pair fits where a
+ * lone report (kept in full on an open assignment) does not. The derived ids
+ * make a retry of the same input a no-op; any other overlap is refused.
+ */
+function resolveInOneWrite(assignment: DuetAssignment, input: z.infer<typeof DuetEventInputSchema>, now: string, checkRevision: () => void): "applied" | "retry" {
+  const reportEventId = `${input.id}.report`;
+  const reviewEventId = `${input.id}.review`;
+  if (reviewEventId.length > 128) refuse("Resolve event id must leave room for its .report and .review suffixes (at most 121 characters)");
+  const { id: _id, kind: _kind, ...rest } = input;
+  const report: DuetEvent = DuetEventSchema.parse({ ...rest, id: reportEventId, kind: "report" });
+  const review: DuetEvent = DuetEventSchema.parse({ id: reviewEventId, kind: "review", reportId: input.reportId, evidence: input.evidence });
+  const byId = (id: string) => assignment.events.find(e => e.input.id === id);
+  const [storedReport, storedReview] = [byId(reportEventId), byId(reviewEventId)];
+  if (storedReport || storedReview) {
+    if (storedReport && storedReview && equal(storedReport.input, report) && equal(storedReview.input, review)) return "retry";
+    refuse("Resolve retry conflicts with recorded events");
+  }
+  if (byId(input.id)) refuse("Resolve event id is already used by a recorded event");
+  if (assignment.events.some(e => e.input.kind === "report" && e.input.reportId === input.reportId)) {
+    refuse(`Report ${input.reportId} is already recorded; acknowledge it with a review event`);
+  }
+  checkRevision();
+  if (assignment.status === "resolved") refuse("Resolved assignments cannot be reopened");
+  assignment.events.push({ input: report, recordedAt: now }, { input: review, recordedAt: now });
+  assignment.status = "resolved";
+  assignment.lastWorkerActivityAt = now;
+  return "applied";
+}
+
 export async function coordinateDuet(root: string, input: DuetOperation): Promise<DuetView> {
   const parsed = DuetOperationSchema.safeParse(input);
   if (!parsed.success) refuse(`Invalid duet operation: ${parsed.error.issues.map(i => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
@@ -595,47 +630,45 @@ export async function coordinateDuet(root: string, input: DuetOperation): Promis
       if (found && isCompactedAssignment(found)) refuse("Resolved assignments cannot be reopened");
       const assignment: DuetAssignment | undefined = found as DuetAssignment | undefined;
       if (!assignment) refuse("Unknown assignment; recover its identity before updating");
-      const event = op.event;
-      const existing = assignment.events.find(e => e.input.id === event.id);
-      if (existing) {
-        if (!equal(existing.input, event)) refuse("Event retry conflicts with original content");
-        finish(); return;
-      }
-      if (event.kind === "report" || event.kind === "resolve") {
-        const duplicate = assignment.events.find(e => (e.input.kind === "report" || e.input.kind === "resolve") && e.input.reportId === event.reportId);
-        // ISS-1448: a resolve names a NEW result; an existing report is acknowledged with review.
-        if (duplicate && duplicate.input.kind !== event.kind) refuse(`Report ${event.reportId} is already recorded; acknowledge it with a review event`);
-        if (duplicate) {
-          const { id: _oldId, ...oldContent } = duplicate.input;
-          const { id: _newId, ...newContent } = event;
-          if (!equal(oldContent, newContent)) refuse("Report id conflicts with recorded report");
+      if (op.event.kind === "resolve") {
+        // ISS-1448: input only; stored as a report and its acknowledging review.
+        if (resolveInOneWrite(assignment, op.event, now, checkRevision) === "retry") { finish(); return; }
+      } else {
+        const event = op.event as DuetEvent;
+        const existing = assignment.events.find(e => e.input.id === event.id);
+        if (existing) {
+          if (!equal(existing.input, event)) refuse("Event retry conflicts with original content");
           finish(); return;
         }
+        if (event.kind === "report") {
+          const duplicate = assignment.events.find(e => e.input.kind === "report" && e.input.reportId === event.reportId);
+          if (duplicate) {
+            const { id: _oldId, ...oldContent } = duplicate.input;
+            const { id: _newId, ...newContent } = event;
+            if (!equal(oldContent, newContent)) refuse("Report id conflicts with recorded report");
+            finish(); return;
+          }
+        }
+        checkRevision();
+        if (assignment.status === "resolved") refuse("Resolved assignments cannot be reopened");
+        if (event.kind === "review") {
+          const latest = [...assignment.events].reverse().find(e => e.input.kind === "report");
+          if (assignment.status !== "needs-review" || latest?.input.reportId !== event.reportId) refuse("Review must acknowledge the latest reported result");
+          assignment.status = "resolved";
+        }
+        if (event.kind === "report") assignment.status = "needs-review";
+        if (event.kind === "question") assignment.status = "needs-attention";
+        if (["progress", "question", "report"].includes(event.kind)) assignment.lastWorkerActivityAt = now;
+        if (event.kind === "cursor") {
+          if (event.cursor === undefined) refuse("Cursor event requires a collection cursor");
+          assignment.cursor = event.cursor;
+        }
+        if (event.kind === "status-demand") {
+          if (!duetStatusDemandDue(assignment)) refuse("Status demand requires 60 silent minutes and no previous demand in this interval");
+          assignment.lastStatusDemandAt = now;
+        }
+        assignment.events.push({ input: event, recordedAt: now });
       }
-      checkRevision();
-      if (assignment.status === "resolved") refuse("Resolved assignments cannot be reopened");
-      if (event.kind === "review") {
-        const latest = [...assignment.events].reverse().find(e => e.input.kind === "report");
-        if (assignment.status !== "needs-review" || latest?.input.reportId !== event.reportId) refuse("Review must acknowledge the latest reported result");
-        assignment.status = "resolved";
-      }
-      if (event.kind === "report") assignment.status = "needs-review";
-      // ISS-1448: the report and its acknowledging review in ONE compare-and-swap
-      // write. Persist measures the size after compaction has reduced the now
-      // resolved record, so this succeeds near the cap where a bare report,
-      // which an open assignment keeps in full, cannot.
-      if (event.kind === "resolve") assignment.status = "resolved";
-      if (event.kind === "question") assignment.status = "needs-attention";
-      if (["progress", "question", "report", "resolve"].includes(event.kind)) assignment.lastWorkerActivityAt = now;
-      if (event.kind === "cursor") {
-        if (event.cursor === undefined) refuse("Cursor event requires a collection cursor");
-        assignment.cursor = event.cursor;
-      }
-      if (event.kind === "status-demand") {
-        if (!duetStatusDemandDue(assignment)) refuse("Status demand requires 60 silent minutes and no previous demand in this interval");
-        assignment.lastStatusDemandAt = now;
-      }
-      assignment.events.push({ input: event, recordedAt: now });
     }
     state!.revision++;
     arrangement.updatedAt = now;

@@ -6,7 +6,10 @@
  * resolved record, so it succeeds exactly where report-then-review cannot.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, unlink } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { dirname } from "node:path";
+import { requireOldDists } from "../compat/old-dists.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -58,6 +61,10 @@ const aPath = () => join(root, ".story", "arrangements", `${id}.json`);
 const sPath = () => join(root, ".story", "duet-sessions", id, "state.json");
 const bytes = async () => (await stat(aPath())).size;
 const arrangement = () => loadArrangementsSafe(root).arrangements.find((a) => a.id === id)! as any;
+/** X1: no written file holds "resolve" as an event kind. */
+async function noStoredResolve() {
+  for (const f of [aPath(), sPath()]) expect(await readFile(f, "utf-8")).not.toMatch(/"kind":\s*"resolve"/);
+}
 const statuses = () => Object.fromEntries(arrangement().coordinationCheckpoint.assignments.map((a: any) => [a.input?.id ?? a.id, a.status]));
 
 /** Pads a field outside the checkpoint so the file sits `room` bytes under the cap. */
@@ -111,7 +118,14 @@ describe("ISS-1448: the one-call resolve escapes the all-open capacity trap", ()
     expect(await bytes()).toBeLessThanOrEqual(ARRANGEMENT_MAX_BYTES);
     const reduced = arrangement().coordinationCheckpoint.assignments.find((a: any) => a.id === "w-a2");
     expect(reduced.compacted).toBe(true);
-    expect(reduced.events.map((e: any) => e.input.kind)).toEqual(["resolve"]);
+    // X1: stored as a report and the review acknowledging it; the reduced record keeps the review.
+    expect(reduced.events.map((e: any) => [e.input.id, e.input.kind, e.input.reportId])).toEqual([["e-2-resolve.review", "review", "r-2"]]);
+    const runtime = JSON.parse(await readFile(sPath(), "utf-8")).assignments.find((a: any) => a.input.id === "w-a2");
+    expect(runtime.events.map((e: any) => [e.input.id, e.input.kind, e.input.reportId, e.input.evidence])).toEqual([
+      ["e-2-resolve.report", "report", "r-2", ["54dc8f31"]],
+      ["e-2-resolve.review", "review", "r-2", ["54dc8f31"]],
+    ]);
+    await noStoredResolve();
     // A retry of the same event is a no-op, never a second write.
     await call({ action: "update", assignmentId: "w-a2", event: result(2, "resolve", { evidence: ["54dc8f31"] }) });
     expect(revision).toBe(before + 1);
@@ -219,5 +233,44 @@ describe("ISS-1448: openAssignmentsLine on its own", () => {
     const line = openAssignmentsLine([mk("late", "2026-12-05T00:00:00.000Z", "assigned"), mk("early", "2026-11-01T00:00:00.000Z", "needs-review"), mk("done", "2026-10-01T00:00:00.000Z", "resolved")]);
     expect(line).toMatch(/^Open assignments: 2 \(oldest early, 2026-11-01\)\./);
     expect(openAssignmentsLine([mk("done", "2026-10-01T00:00:00.000Z", "resolved")])).toBeNull();
+  });
+});
+
+describe("ISS-1448 (X1): the published 1.16.0 reads a board after resolve, compaction and recovery", () => {
+  const { dists, skip } = requireOldDists(["1.16.0"]);
+  const bin = dists[0] ? dirname(dists[0].bin) : "";
+  function old(...args: string[]) {
+    const home = join(root, ".old-home");
+    const r = spawnSync(join(bin, "storybloq"), args, { cwd: root, encoding: "utf-8", timeout: 60_000, env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home } });
+    if (r.error) throw r.error;
+    return r;
+  }
+  function oldSees() {
+    const got = old("arrangement", "get", id, "--format", "json");
+    expect(got.status, got.stdout + got.stderr).toBe(0);
+    expect(JSON.parse(got.stdout).data.id).toBe(id);
+    const st = old("status", "--format", "json");
+    expect(st.status, st.stderr).toBe(0);
+    const data = JSON.parse(st.stdout).data;
+    expect(data.arrangements.map((a: any) => a.id)).toContain(id);
+    expect(JSON.stringify(data)).not.toMatch(/schema.?mismatch/i);
+  }
+  it.skipIf(skip !== null)("after a resolve, after compaction, and after recovery", async () => {
+    for (let n = 1; n <= 7; n++) await call({ action: "assign", assignment: assignment(n) });
+    for (let n = 1; n <= 7; n++) await call({ action: "update", assignmentId: `w-a${n}`, event: result(n, "resolve", { evidence: [`sha-${n}`] }) });
+    await noStoredResolve();
+    oldSees();
+    await padTo(6000);
+    const compact = await compactArrangementCheckpoint(root, id, pen.id);
+    revision = compact.view.state!.revision;
+    expect((arrangement().coordinationCheckpoint.compactedAssignments ?? []).length).toBeGreaterThan(0);
+    await noStoredResolve();
+    oldSees();
+    const priorSession = session;
+    await unlink(sPath());
+    session = randomUUID();
+    await call({ action: "recover", expectedSessionId: priorSession, newSessionId: session, mode: "native-return", recoveryEvidence: "runtime lost in test" });
+    await noStoredResolve();
+    oldSees();
   });
 });

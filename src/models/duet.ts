@@ -42,9 +42,12 @@ export const AssignmentInputSchema = z.object({
   resourceHolds: texts.default([]),
   pendingDecision: text.default(""),
 }).strict();
-export const DuetEventSchema = z.object({
+/** Event kinds a stored runtime or checkpoint may hold. Never widened lightly: an older client rejects an unknown stored kind and drops the whole arrangement. */
+const STORED_EVENT_KINDS = ["progress", "question", "report", "review", "cursor", "status-demand", "obligations"] as const;
+function duetEventSchema<K extends readonly [string, ...string[]]>(kinds: K) {
+  return z.object({
   id: key,
-  kind: z.enum(["progress", "question", "report", "review", "resolve", "cursor", "status-demand", "obligations"]),
+  kind: z.enum(kinds),
   reportId: key.optional(),
   content: text.default(""),
   evidence: texts.default([]),
@@ -62,6 +65,15 @@ export const DuetEventSchema = z.object({
     ctx.addIssue({ code: "custom", message: "Cursor events carry only id, kind and cursor" });
   }
 });
+}
+/** A stored event, in the runtime and the checkpoint. */
+export const DuetEventSchema = duetEventSchema(STORED_EVENT_KINDS);
+/**
+ * ISS-1448: what an update operation may carry. `resolve` is INPUT ONLY: the
+ * write turns it into a stored report and the review acknowledging it, so no
+ * stored file ever holds a kind an older client does not know.
+ */
+export const DuetEventInputSchema = duetEventSchema([...STORED_EVENT_KINDS, "resolve"] as const);
 export const DuetAssignmentSchema = z.object({
   input: AssignmentInputSchema,
   dispatchSessionId: CoordinationSessionIdSchema,
@@ -162,10 +174,11 @@ export const DuetOperationSchema = z.discriminatedUnion("action", [
   z.object({ ...current, action: z.literal("recover"), newSessionId: CoordinationSessionIdSchema, mode: DuetModeSchema, recoveryEvidence: text.min(1) }).strict(),
   z.object({ ...current, action: z.literal("receipt"), receipt: ReceiptInputSchema }).strict(),
   z.object({ ...current, action: z.literal("assign"), assignment: AssignmentInputSchema }).strict(),
-  z.object({ ...current, action: z.literal("update"), assignmentId: key, event: DuetEventSchema }).strict(),
+  z.object({ ...current, action: z.literal("update"), assignmentId: key, event: DuetEventInputSchema }).strict(),
 ]);
 export type CommunicationReceipt = z.infer<typeof CommunicationReceiptSchema>;
 export type DuetState = z.infer<typeof DuetStateSchema>;
 export type DuetOperation = z.input<typeof DuetOperationSchema>;
 export type DuetAssignment = z.infer<typeof DuetAssignmentSchema>;
 export type DuetCheckpoint = z.infer<typeof DuetCheckpointSchema>;
+export type DuetEvent = z.infer<typeof DuetEventSchema>;

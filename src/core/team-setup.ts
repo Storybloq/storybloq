@@ -41,7 +41,16 @@ export const MERGE_DRIVER_V5_NAME = "storybloq-json-v5";
 export const MERGE_DRIVER_V5_CMD = "storybloq merge-driver --protocol 5 %O %A %B %P";
 export const MERGE_DRIVER_V5_DISPLAY_NAME = "Storybloq JSON three-way merge (resolution kinds)";
 /** Every registration merges structurally. */
-export const STRUCTURAL_MERGE_DRIVERS: ReadonlySet<string> = new Set([MERGE_DRIVER_NAME, MERGE_DRIVER_V4_NAME, MERGE_DRIVER_V5_NAME]);
+/**
+ * T-572: the journey registration. Its command passes `--protocol 6`, which a
+ * pre-T-572 CLI rejects. It is selected for `journeys/*.json` only, by the
+ * per-clone override; the tracked file marks journeys `merge=binary`, so a
+ * clone without the override records a conflict instead of merging.
+ */
+export const MERGE_DRIVER_V6_NAME = "storybloq-json-v6";
+export const MERGE_DRIVER_V6_CMD = "storybloq merge-driver --protocol 6 %O %A %B %P";
+export const MERGE_DRIVER_V6_DISPLAY_NAME = "Storybloq JSON three-way merge (journeys)";
+export const STRUCTURAL_MERGE_DRIVERS: ReadonlySet<string> = new Set([MERGE_DRIVER_NAME, MERGE_DRIVER_V4_NAME, MERGE_DRIVER_V5_NAME, MERGE_DRIVER_V6_NAME]);
 
 /**
  * T-486 A2/A5: each supported driver name and the exact command setup
@@ -57,6 +66,8 @@ export const MERGE_DRIVER_CONTRACTS: ReadonlyMap<string, { readonly command: str
   [MERGE_DRIVER_V4_NAME, { command: MERGE_DRIVER_V4_CMD, protocol: 4 }],
   // T-486: resolution kinds.
   [MERGE_DRIVER_V5_NAME, { command: MERGE_DRIVER_V5_CMD, protocol: 5 }],
+  // T-572: journeys.
+  [MERGE_DRIVER_V6_NAME, { command: MERGE_DRIVER_V6_CMD, protocol: 6 }],
 ]);
 
 /** The drivers that honour owner checkpoints. */
@@ -126,6 +137,32 @@ function endsWithBlock(text: string, begin: string, end: string, lines: readonly
 
 const CHECKPOINT_LINES = (): string[] => LEDGER_PATTERNS.map((p) => `${p} -merge`);
 
+/** T-572: the tracked journey safety block, its own markers so an older `team setup` keeps it. */
+export const JOURNEY_BLOCK_BEGIN = "# storybloq-journey-begin";
+export const JOURNEY_BLOCK_END = "# storybloq-journey-end";
+export const JOURNEY_TRACKED_LINES: readonly string[] = ["journeys/*.json merge=binary"];
+
+/**
+ * T-572: writes `journeys/*.json merge=binary` in the tracked
+ * `.story/.gitattributes`, unconditionally, in its own block. Every clone
+ * then records a conflict on a two-sided journey change unless its own
+ * `info/attributes` selects the journey driver.
+ */
+export function writeJourneyGitattributes(storyDir: string): void {
+  const filePath = join(storyDir, ".gitattributes");
+  const existing = existsSync(filePath) ? readFileSync(filePath, "utf-8") : "";
+  const next = withBlockLast(existing, JOURNEY_BLOCK_BEGIN, JOURNEY_BLOCK_END, JOURNEY_TRACKED_LINES);
+  if (next !== existing) writeFileSync(filePath, next, "utf-8");
+}
+
+/** Whether the tracked file carries the journey block exactly once and whole (its position does not matter: no other line names journeys). */
+export function hasJourneyGitattributes(storyDir: string): boolean {
+  const filePath = join(storyDir, ".gitattributes");
+  if (!existsSync(filePath)) return false;
+  const text = readFileSync(filePath, "utf-8");
+  return text.split(JOURNEY_BLOCK_BEGIN).length === 2 && text.includes([JOURNEY_BLOCK_BEGIN, ...JOURNEY_TRACKED_LINES, JOURNEY_BLOCK_END].join("\n"));
+}
+
 /**
  * T-537: marks every ledger pattern `-merge` in the tracked
  * `.story/.gitattributes`, in its own block after the managed one. A clone
@@ -191,7 +228,11 @@ export async function writeLocalCheckpointAttributes(gitRoot: string, storyDir: 
   const { stdout } = await execFileAsync("git", ["rev-parse", "--git-path", "info/attributes"], { cwd: gitRoot, timeout: 5000 });
   const filePath = resolve(gitRoot, stdout.trim());
   const prefix = relative(realpathSync(gitRoot), realpathSync(storyDir)).split(sep).join("/");
-  const lines = LEDGER_PATTERNS.map((p) => `${attributePattern(`${escapeGlob(prefix)}/${p}`)} merge=${MERGE_DRIVER_V5_NAME}`);
+  const lines = [
+    ...LEDGER_PATTERNS.map((p) => `${attributePattern(`${escapeGlob(prefix)}/${p}`)} merge=${MERGE_DRIVER_V5_NAME}`),
+    // T-572: journeys merge structurally only in a clone this setup configured.
+    `${attributePattern(`${escapeGlob(prefix)}/journeys/*.json`)} merge=${MERGE_DRIVER_V6_NAME}`,
+  ];
   const key = attributePattern(prefix);
   const existing = existsSync(filePath) ? readFileSync(filePath, "utf-8") : "";
   const next = withBlockLast(existing, localBlockBegin(key), localBlockEnd(key), lines);
@@ -234,6 +275,14 @@ export async function installMergeDriver(gitRoot: string): Promise<void> {
   );
   await execFileAsync(
     "git", ["config", "--local", `merge.${MERGE_DRIVER_V5_NAME}.name`, MERGE_DRIVER_V5_DISPLAY_NAME],
+    { cwd: gitRoot, timeout: 5000 },
+  );
+  await execFileAsync(
+    "git", ["config", "--local", `merge.${MERGE_DRIVER_V6_NAME}.driver`, MERGE_DRIVER_V6_CMD],
+    { cwd: gitRoot, timeout: 5000 },
+  );
+  await execFileAsync(
+    "git", ["config", "--local", `merge.${MERGE_DRIVER_V6_NAME}.name`, MERGE_DRIVER_V6_DISPLAY_NAME],
     { cwd: gitRoot, timeout: 5000 },
   );
 }
@@ -425,6 +474,8 @@ export async function teamSetup(root: string): Promise<SetupResult> {
   await writeGitattributes(storyDir);
   // A rewritten managed block must not end up after the checkpoint block:
   // a ledger that has one keeps it last.
+  // T-572: the journey safety block, unconditionally, BEFORE the checkpoint block, which must stay last.
+  writeJourneyGitattributes(storyDir);
   if (mentionsCheckpointBlock(storyDir)) writeCheckpointGitattributes(storyDir);
   await writeLocalCheckpointAttributes(gitRoot, storyDir);
   const overrides = registrationOverrides(gitRoot);

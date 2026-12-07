@@ -20,6 +20,8 @@ import { RulingSchema } from "../../models/ruling.js";
 import { CapabilityCatalogSchema } from "../../models/capability.js";
 import { GlossaryCatalogSchema } from "../../models/glossary.js";
 import { MAX_SUPPORTED_SCHEMA_VERSION } from "../../core/errors.js";
+import { JourneySchema } from "../../models/journey.js";
+import { mergeJourney } from "../../core/journey-merge.js";
 
 /**
  * T-537: the merge-driver protocol a checkpoint-enabled ledger requires. Team
@@ -33,7 +35,9 @@ import { MAX_SUPPORTED_SCHEMA_VERSION } from "../../core/errors.js";
  * those keys field by field. This build serves both; the newest is current.
  */
 export const MERGE_DRIVER_PROTOCOL = 5;
-export const SUPPORTED_MERGE_DRIVER_PROTOCOLS: readonly number[] = [4, 5];
+/** T-572: protocol 6 adds the journey strategy; journeys merge only under it. */
+export const JOURNEY_MERGE_PROTOCOL = 6;
+export const SUPPORTED_MERGE_DRIVER_PROTOCOLS: readonly number[] = [4, 5, 6];
 
 /** The one test for capability dispatch and merge refusal alike. */
 export function isSupportedMergeDriverProtocol(protocol: unknown): protocol is number {
@@ -47,7 +51,7 @@ export function mergeDriverCapabilities(protocol: number = MERGE_DRIVER_PROTOCOL
 
 /** The refusal for a protocol this build does not serve: an older binary than the registration. */
 export function unsupportedProtocolMessage(protocol: unknown): string {
-  return `merge-driver protocol ${String(protocol)} is not supported by this build (supports ${SUPPORTED_MERGE_DRIVER_PROTOCOLS.join(" and ")}); update storybloq, then run storybloq team setup`;
+  return `merge-driver protocol ${String(protocol)} is not supported by this build (supports ${SUPPORTED_MERGE_DRIVER_PROTOCOLS.slice(0, -1).join(", ")} and ${SUPPORTED_MERGE_DRIVER_PROTOCOLS.at(-1)}); update storybloq, then run storybloq team setup`;
 }
 
 /**
@@ -231,6 +235,9 @@ export function handleMergeDriver(
       return 2;
     }
   }
+  // T-572: a journey merges only under protocol 6 (the per-clone override). Any other registration
+  // that reaches a journey path, or none, records a conflict.
+  if (basename(dirname(pathname)) === "journeys") return mergeJourneyFile(ancestorPath, oursPath, theirsPath, pathname, protocol);
   const strategy = strategyFromPath(pathname);
   if (!strategy) {
     diag(`unknown .story path "${pathname}" (no merge strategy)`);
@@ -293,4 +300,42 @@ export function handleMergeDriver(
   }
 
   return final.exit;
+}
+
+/** T-572 C: the journey branch of the driver. Exit 0 clean, 1 conflicts recorded, 2 nothing written. */
+function mergeJourneyFile(ancestorPath: string, oursPath: string, theirsPath: string, pathname: string, protocol: number | undefined): number {
+  if (protocol !== JOURNEY_MERGE_PROTOCOL) {
+    diag(`"${pathname}" is a journey; journeys merge only under protocol ${JOURNEY_MERGE_PROTOCOL} (run storybloq team setup); recording a conflict`);
+    return 2;
+  }
+  let sides: Record<string, unknown>[];
+  try {
+    const rawBase = readFileSync(ancestorPath, "utf-8");
+    sides = [rawBase.trim() === "" ? {} : JSON.parse(rawBase), JSON.parse(readFileSync(oursPath, "utf-8")), JSON.parse(readFileSync(theirsPath, "utf-8"))];
+  } catch (err) {
+    diag(`cannot read/parse merge inputs for "${pathname}": ${err instanceof Error ? err.message : String(err)}`);
+    return 2;
+  }
+  if (sides.some((v) => typeof v !== "object" || v === null || Array.isArray(v))) {
+    diag(`a side of "${pathname}" is not a JSON object`);
+    return 2;
+  }
+  const outcome = mergeJourney(sides[0]!, sides[1]!, sides[2]!);
+  if (outcome === null) {
+    diag(`a side of "${pathname}" has children that are not a list of ids; recording a conflict`);
+    return 2;
+  }
+  for (const c of outcome.invalidChildren) diag(`"${pathname}" keeps child ${JSON.stringify(c)}, which is not a stable ticket id; validate names it`);
+  const merged = outcome.result.merged;
+  if (!JourneySchema.safeParse(merged).success) {
+    diag(`"${pathname}" would not load after the merge; recording a conflict`);
+    return 2;
+  }
+  try {
+    writeFileSync(oursPath, JSON.stringify(merged, null, 2) + "\n", "utf-8");
+  } catch (err) {
+    diag(`cannot write merge output for "${pathname}": ${err instanceof Error ? err.message : String(err)}`);
+    return 2;
+  }
+  return outcome.result.clean ? 0 : 1;
 }

@@ -60,10 +60,10 @@ describe("merge-driver --capabilities through the CLI (A8-2)", () => {
   });
 
   it("an unsupported protocol is refused, naming what this build serves and team setup", () => {
-    const r = cli("merge-driver", "--protocol", "6", "--capabilities");
+    const r = cli("merge-driver", "--protocol", "7", "--capabilities");
     expect(r.status).toBe(2);
     expect(r.stdout).toBe("");
-    expect(r.stderr).toContain("protocol 6 is not supported by this build (supports 4 and 5); update storybloq, then run storybloq team setup");
+    expect(r.stderr).toContain("protocol 7 is not supported by this build (supports 4, 5 and 6); update storybloq, then run storybloq team setup");
   });
 });
 

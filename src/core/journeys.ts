@@ -24,7 +24,7 @@ export const JOURNEY_SCAN_BUDGET = { entries: 5000, journeys: 2000, bytes: 16 * 
 
 export interface JourneyLoadWarning {
   readonly file: string;
-  readonly reason: "read" | "parse" | "schema" | "filename" | "containment";
+  readonly reason: "read" | "parse" | "schema" | "filename" | "containment" | "conflict";
   readonly message: string;
 }
 
@@ -127,6 +127,9 @@ export function loadJourneys(root: string, budget = JOURNEY_SCAN_BUDGET): Journe
     }
     // A file's name must equal its id, so two files can never claim one id.
     if (`${parsed.data.id}.json` !== name) { warnings.push({ file, reason: "filename", message: "the file name does not match its id" }); continue; }
+    // A merge that recorded a disagreement leaves `_conflicts`; such a journey is never read as clean.
+    const pending = (parsed.data as Record<string, unknown>)._conflicts;
+    if (Array.isArray(pending) && pending.length > 0) { warnings.push({ file, reason: "conflict", message: `${pending.length} unresolved merge conflict(s); not read until resolved` }); continue; }
     journeys.push(parsed.data);
   }
   return { journeys, warnings, incomplete };

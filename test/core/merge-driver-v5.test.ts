@@ -104,11 +104,12 @@ const ISSUE = ".story/issues/i-1.json";
 const V5_ONLY = [MERGE_DRIVER_V5_NAME];
 
 describe("registration: attribute, command and exact contract (R1-R5, R7)", () => {
-  it("the contract table names exactly the three generated commands", () => {
+  it("the contract table names exactly the four generated commands", () => {
     expect([...MERGE_DRIVER_CONTRACTS.entries()]).toEqual([
       ["storybloq-json", { command: "storybloq merge-driver %O %A %B %P", protocol: null }],
       ["storybloq-json-v4", { command: "storybloq merge-driver --protocol 4 %O %A %B %P", protocol: 4 }],
       ["storybloq-json-v5", { command: "storybloq merge-driver --protocol 5 %O %A %B %P", protocol: 5 }],
+      ["storybloq-json-v6", { command: "storybloq merge-driver --protocol 6 %O %A %B %P", protocol: 6 }],
     ]);
   });
 

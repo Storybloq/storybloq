@@ -93,8 +93,8 @@ const READY: CheckpointEnableDeps = { capabilities: async (_root, protocol) => m
 const OLD_BINARY: CheckpointEnableDeps = { capabilities: async () => null };
 
 describe("merge-driver protocols 4 and 5", () => {
-  it("serves 4 and 5, 5 current, and reports each protocol's capabilities", () => {
-    expect(SUPPORTED_MERGE_DRIVER_PROTOCOLS).toEqual([4, 5]);
+  it("serves 4, 5 and 6 (T-572: 6 is journeys only), 5 current for the ledger, and reports each protocol's capabilities", () => {
+    expect(SUPPORTED_MERGE_DRIVER_PROTOCOLS).toEqual([4, 5, 6]);
     expect(MERGE_DRIVER_PROTOCOL).toBe(5);
     // T-538: the build reads schema 5 (immutable checkpoint evidence), on both protocols.
     expect(mergeDriverCapabilities()).toEqual({ protocol: 5, maxSchemaVersion: MAX_SUPPORTED_SCHEMA_VERSION, checkpoints: true });
@@ -123,8 +123,8 @@ describe("merge-driver protocols 4 and 5", () => {
 
   it("refuses an unsupported protocol, naming the protocols it serves and team setup", async () => {
     const { root } = await project({ git: false, team: false });
-    for (const protocol of [3, 6, 4.5]) {
-      expect(protocolRefusal(protocol, ".story/tickets/t-1.json", root)).toMatch(new RegExp(`protocol ${protocol} is not supported by this build \\(supports 4 and 5\\); update storybloq, then run storybloq team setup`));
+    for (const protocol of [3, 7, 4.5]) {
+      expect(protocolRefusal(protocol, ".story/tickets/t-1.json", root)).toMatch(new RegExp(`protocol ${protocol} is not supported by this build \\(supports 4, 5 and 6\\); update storybloq, then run storybloq team setup`));
     }
   });
 
@@ -233,7 +233,7 @@ describe("team setup registers v4 and v5 for this clone and selects v5", () => {
     const local = readFileSync(join(repo, git(repo, "rev-parse", "--git-path", "info/attributes")), "utf-8");
     // An unquoted name would split its block marker, leaving the rest of the
     // name as a pattern line of its own and the block unfindable next time.
-    const stray = local.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#") && !l.includes(` merge=${MERGE_DRIVER_V5_NAME}`));
+    const stray = local.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#") && !l.includes(` merge=${MERGE_DRIVER_V5_NAME}`) && !l.includes(" merge=storybloq-json-v6"));
     expect(stray, local).toEqual([]);
     expect(local.split("# storybloq-checkpoint-local-begin").length - 1, local).toBe(1);
   });

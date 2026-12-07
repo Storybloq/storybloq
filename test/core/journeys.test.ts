@@ -3,7 +3,7 @@
  * projection, the derived state, the read commands and validate's warnings.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initProject } from "../../src/core/init.js";
@@ -290,6 +290,16 @@ describe("T-572 A review: B1 to B6", () => {
     for (const m of msgs) {
       expect(m).not.toContain("\n");
       expect(m).not.toContain("\u001b");
+    }
+  });
+  it("C-pre-1: an unlistable .story (lstat fails, not ENOENT) is Partial, never an empty complete result", async () => {
+    const root = await board([], [journey(1, [])]);
+    const story = join(root, ".story");
+    await chmod(story, 0o600);
+    try {
+      expect(loadJourneys(root)).toMatchObject({ journeys: [], incomplete: "directory" });
+    } finally {
+      await chmod(story, 0o755);
     }
   });
 });

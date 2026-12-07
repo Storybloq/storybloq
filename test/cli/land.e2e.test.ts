@@ -300,14 +300,20 @@ describe("storybloq land on the CLI (ISS-1432)", () => {
     expect(readFileSync(fx.ticket.path, "utf-8")).toBe(ticket);
   });
 
-  it("X9: an unreadable board in the landed repository does not stop land without --item, and is HELD 0 with it", async () => {
+  /** X9 setup: a separate board, an unreadable .story in the landed repository, one commit. */
+  async function x9(): Promise<{ fx: Fx; cwd: string; sha: string; restore: () => void }> {
     // ISS-1503: the board is discovered from the landed repository, so the unreadable .story sits there.
     const fx = await fixture({ board: "separate" });
     const cwd = fx.repo;
     mkdirSync(join(cwd, ".story"), { recursive: true });
     chmodSync(join(cwd, ".story"), 0o000);
+    const sha = commit(fx, { "b.txt": "b\n" });
+    return { fx, cwd, sha, restore: () => chmodSync(join(cwd, ".story"), 0o755) };
+  }
+
+  it("X9a: an unreadable board in the landed repository is HELD 0 with --item, and nothing is pushed", async () => {
+    const { fx, cwd, sha, restore } = await x9();
     try {
-      const sha = commit(fx, { "b.txt": "b\n" });
       const held = cli(fx, cwd, [sha, "--repo", fx.repo, "--item", fx.ticket.display, "--format", "json"]);
       expect(held.status, held.stdout + held.stderr).toBe(1);
       const h = data(held);
@@ -316,6 +322,14 @@ describe("storybloq land on the CLI (ISS-1432)", () => {
       expect(h.held?.number).toBe(0);
       expect(h.held?.reason).toMatch(/^board could not be discovered: /);
       expect(remoteTip(fx)).toBe(fx.T);
+    } finally {
+      restore();
+    }
+  });
+
+  it("X9b: an unreadable board in the landed repository does not stop land without --item", async () => {
+    const { fx, cwd, sha, restore } = await x9();
+    try {
       const landed = cli(fx, cwd, [sha, "--repo", fx.repo, "--format", "json"]);
       expect(landed.status, landed.stdout + landed.stderr).toBe(0);
       const d = data(landed);
@@ -323,22 +337,22 @@ describe("storybloq land on the CLI (ISS-1432)", () => {
       expect(d.status).toBe("landed");
       expect(remoteTip(fx)).toBe(sha);
     } finally {
-      chmodSync(join(cwd, ".story"), 0o755);
+      restore();
     }
   });
 
-  it("X10: a credential in the remote URL is HELD 0 and appears in no output and no board file", async () => {
-    const fx = await fixture();
-    git(fx.repo, "config", "remote.origin.url", "https://user:SENTINEL-c4f1e9@127.0.0.1:9/x.git");
-    const sha = commit(fx, { "b.txt": "b\n" });
-    for (const extra of [[], ["--format", "json"]]) {
+  for (const [row, extra] of [["X10a", []], ["X10b", ["--format", "json"]]] as const) {
+    it(`${row}: a credential in the remote URL is HELD 0 and appears in no ${extra.length ? "JSON" : "text"} output and no board file`, async () => {
+      const fx = await fixture();
+      git(fx.repo, "config", "remote.origin.url", "https://user:SENTINEL-c4f1e9@127.0.0.1:9/x.git");
+      const sha = commit(fx, { "b.txt": "b\n" });
       const run = cli(fx, fx.repo, [sha, "--item", fx.ticket.display, ...extra]);
       expect(run.status).toBe(1);
       expect(run.stdout).toContain("remote origin URL carries credentials; use a credential helper");
       expect(run.stdout + run.stderr).not.toContain("SENTINEL");
-    }
-    for (const f of listFiles(join(fx.board, ".story"))) {
-      expect(readFileSync(join(fx.board, ".story", f), "utf-8")).not.toContain("SENTINEL");
-    }
-  });
+      for (const f of listFiles(join(fx.board, ".story"))) {
+        expect(readFileSync(join(fx.board, ".story", f), "utf-8")).not.toContain("SENTINEL");
+      }
+    });
+  }
 });

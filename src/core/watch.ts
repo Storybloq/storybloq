@@ -126,7 +126,8 @@ export async function watchBoard(node: string, root: string, w: ActivityWindow, 
   // Q3: one event budget runs through the scan, the seats and the receipts.
   const budget = { left: read.eventsLeft, exhausted: read.eventsTruncated };
   const rowWriters = new Set(read.rows.map((r) => r.writer).filter((x): x is string => x !== null));
-  const seats = classifySeats(arrangements, w, budget, rowWriters, read.state === "complete" && incomplete.length === 0);
+  const classified = classifySeats(arrangements, w, budget, rowWriters, read.state === "complete" && incomplete.length === 0);
+  const seatReadCut = budget.exhausted && !read.eventsTruncated;
   // Q2: stored ids and display ids are separate lookups; a display id two items share is ambiguous.
   const byId = new Map<string, { ref: string; displayId: string }>();
   const byDisplay = new Map<string, { ref: string; displayId: string } | "ambiguous">();
@@ -152,17 +153,25 @@ export async function watchBoard(node: string, root: string, w: ActivityWindow, 
     if (alias === "ambiguous") { ambiguous.add(tok); return undefined; }
     return byId.get(tok) ?? alias;
   };
-  // An unread receipt could suppress a graph row, so after a cut receipt read the graph rows are withheld.
-  const graph: GraphLandingSource = receiptsCut
-    ? { status: "unknown", reason: "receipt read cut by the event budget: graph rows withheld" }
+  // The one completeness value, from every source, computed after every shared-budget read.
+  if (read.state === "partial") incomplete.push(read.eventsTruncated ? "event budget exhausted during the record scan" : `record limit reached (maxScan ${limits.maxScan})`);
+  if (seatReadCut) incomplete.push("seat read cut by the event budget");
+  if (receiptsCut) incomplete.push("receipt read cut by the event budget");
+  const partial = incomplete.length > 0;
+  // Every dependent label derives from it here, and nowhere else: the scan
+  // state, the counts' basis, the seats and the graph rows (an unread record
+  // or receipt could suppress a graph row, so a partial board withholds them).
+  const scan: NodeScan = { ...read, state: partial ? "partial" : "complete", eventsTruncated: read.eventsTruncated || budget.exhausted, eventsLeft: budget.left };
+  const seats: SeatResult[] = partial
+    ? classified.map((x) => ({ arrangementRef: x.arrangementRef, node: x.node, role: x.role, identity: x.identity, state: "unknown" as const, reason: "scan partial" }))
+    : classified;
+  const graph: GraphLandingSource = partial
+    ? { status: "unknown", reason: "board partial: graph rows withheld" }
     : await graphSource(root, state.config, resolve);
   const landings = collectLandings(node, receipts, graph, w);
   for (const d of [...ambiguous].sort()) warnings.push(`display id ${d} names more than one item; a commit naming it is credited to none`);
-  if (receiptsCut) incomplete.push("receipt read cut by the event budget");
-  if (budget.exhausted && !incomplete.includes("event budget exhausted")) incomplete.push("event budget exhausted");
-  const scan: NodeScan = incomplete.length > 0 ? { ...read, state: "partial", eventsTruncated: read.eventsTruncated || budget.exhausted, eventsLeft: budget.left } : { ...read, eventsLeft: budget.left };
   const counts = boardCounts(node, state.tickets, now);
-  return { node, scan, seats, landings, counts, completeness: incomplete.length > 0 ? { state: "partial", reasons: incomplete, counts: "at least" } : { state: "complete", reasons: [], counts: "whole" }, warnings };
+  return { node, scan, seats, landings, counts, completeness: partial ? { state: "partial", reasons: incomplete, counts: "at least" } : { state: "complete", reasons: [], counts: "whole" }, warnings };
 }
 
 export interface WatchResult {

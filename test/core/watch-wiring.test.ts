@@ -3,7 +3,7 @@
  * the real coordination path and real git repositories in temp folders.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -219,8 +219,57 @@ describe("watch wiring (D1)", () => {
     const cut = await watchBoard("this", root, wide(), { ...LIMITS, maxEvents: 50 });
     expect(cut.landings.rows.filter((r) => r.source === "receipt").length).toBeLessThanOrEqual(50);
     expect(cut.landings.rows.some((r) => r.source === "graph")).toBe(false);
-    expect(cut.landings.graph).toEqual({ status: "unknown", reason: "receipt read cut by the event budget: graph rows withheld" });
+    expect(cut.landings.graph).toEqual({ status: "unknown", reason: "board partial: graph rows withheld" });
     expect(cut.completeness).toMatchObject({ state: "partial", counts: "at least" });
     expect(cut.completeness.reasons).toContain("receipt read cut by the event budget");
+  });
+
+  it("T: one completeness per board: each source of incompleteness, one at a time, flips the scan state, the counts' basis, every seat and the graph together", async () => {
+    const w = await silentFixture();
+    const { body } = await ticketFile();
+    const sha = await repoWithOrigin("T-001 start");
+    const R = 5;
+    const entry = (i: number) => ({ sha: i.toString(16).padStart(40, "0"), remote: "origin", remoteUrl: "https://example.invalid/x/y.git", branch: "main", priorTip: sha, landedAt: new Date().toISOString(), steps: [{ step: "push", outcome: "passed" }, { step: "verify", outcome: "passed" }] });
+    await writeFile(join(root, ".story", "tickets", "T-001.json"), JSON.stringify({ ...body, landings: Array.from({ length: R }, (_, i) => entry(i + 1)) }, null, 2));
+    const full = await watchBoard("this", root, w, LIMITS);
+    // Premise: whole, the worker silent, the graph read.
+    expect(full.completeness).toEqual({ state: "complete", reasons: [], counts: "whole" });
+    expect(full.seats.find((x) => x.role === "worker")!.state).toBe("silent");
+    expect(full.landings.graph.status).toBe("complete");
+    const used = LIMITS.maxEvents - full.scan.eventsLeft;
+    const seatsCost = 4; // two parties, one receipt, one assignment
+    const scanCost = used - seatsCost - R;
+    const partialEverywhere = (b: Awaited<ReturnType<typeof watchBoard>>, reason: (r: string) => boolean, label: string) => {
+      expect(b.completeness.state, label).toBe("partial");
+      expect(b.completeness.counts, label).toBe("at least");
+      expect(b.completeness.reasons.some(reason), `${label}: ${JSON.stringify(b.completeness.reasons)}`).toBe(true);
+      expect(b.scan.state, label).toBe("partial");
+      expect(b.seats.length, label).toBeGreaterThan(0);
+      for (const x of b.seats) { expect(x, label).toMatchObject({ state: "unknown", reason: "scan partial" }); expect(x.evidence, label).toBeUndefined(); }
+      expect(b.landings.graph, label).toEqual({ status: "unknown", reason: "board partial: graph rows withheld" });
+      expect(b.landings.rows.some((r) => r.source === "graph"), label).toBe(false);
+      const m = mergeWatch([b], w, LIMITS);
+      expect(m.completeness[0], label).toMatchObject({ state: "partial", counts: "at least" });
+      expect(m.activity.scans[0], label).toMatchObject({ state: "partial" });
+    };
+    // Seat read cut: enough for the scan, not for the seats.
+    partialEverywhere(await watchBoard("this", root, w, { ...LIMITS, maxEvents: scanCost + 2 }), (r) => r === "seat read cut by the event budget", "seat read");
+    // Receipt read cut: the seats complete, the receipts do not (Codex's T1 row).
+    partialEverywhere(await watchBoard("this", root, w, { ...LIMITS, maxEvents: scanCost + seatsCost + 2 }), (r) => r === "receipt read cut by the event budget", "receipt read");
+    // Record limit only (T2).
+    partialEverywhere(await watchBoard("this", root, w, { ...LIMITS, maxScan: 1 }), (r) => r === "record limit reached (maxScan 1)", "record limit");
+    // Loaders, one at a time, each undone before the next.
+    const cases: [string, string, (r: string) => boolean][] = [
+      [join(root, ".story", "tickets", "T-009.json"), "record", (r) => r.startsWith("record not loaded:")],
+      [join(root, ".story", "rulings", "r-0000000000000000.json"), "ruling", (r) => r.startsWith("ruling not loaded:") || r.startsWith("rulings:")],
+      [join(root, ".story", "arrangements", "a-0000000000000000.json"), "arrangement", (r) => r.startsWith("arrangement not loaded:")],
+    ];
+    for (const [file, label, reason] of cases) {
+      await mkdir(join(file, ".."), { recursive: true });
+      await writeFile(file, "{ not json");
+      partialEverywhere(await watchBoard("this", root, w, LIMITS), reason, label);
+      await rm(file);
+      expect((await watchBoard("this", root, w, LIMITS)).completeness.state, `${label} undone`).toBe("complete");
+    }
   });
 });

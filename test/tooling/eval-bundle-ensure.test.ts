@@ -16,7 +16,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { buildEval, EVAL_DIST, EVAL_GEN, EVAL_METAFILE, EVAL_PRUNE_HINT_AT, evalEntryPath, listGenerations, pruneGenerations, pruneHint } from "../../scripts/build-eval.mjs";
+import { buildEval, EVAL_DIST, EVAL_GEN, EVAL_METAFILE, EVAL_PRUNE_HINT_AT, evalEntryPath, legacyDistMessage, listGenerations, pruneGenerations, pruneHint } from "../../scripts/build-eval.mjs";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const BUILD_EVAL = join(PKG, "scripts", "build-eval.mjs");
@@ -98,7 +98,9 @@ const slow = (content: string) => async (_root: string, out: string): Promise<vo
   mkdirSync(out, { recursive: true });
   for (const f of FILES) writeFileSync(join(out, f), content);
 };
-const fail = (code: string) => Object.assign(new Error(`injected ${code}`), { code });
+/** Every file under `dir` with its bytes, to prove a directory was left untouched. */
+const snapshot = (dir: string): Record<string, string> =>
+  Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => [relative(dir, join(e.parentPath, e.name)), readFileSync(join(e.parentPath, e.name), "base64")]));
 
 describe("immutable generations behind an atomically swapped link (no lock)", () => {
   it("two separate processes building at once from clean both exit 0; one generation; the link resolves to it, whole", async () => {
@@ -248,96 +250,39 @@ describe("immutable generations behind an atomically swapped link (no lock)", ()
     expect(listGenerations(r2)).toEqual(["x"]);
   });
 
-  it("migrates a real .eval-dist directory from an older checkout: kept as a generation, then the link installed", async () => {
+  it("a real .eval-dist directory from an older checkout is refused with the command that clears it, and left byte-untouched", async () => {
     const r = root();
     mkdirSync(join(r, EVAL_DIST));
     writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
-    await buildEval(r, { build: slow("new") });
-    expect(lstatSync(join(r, EVAL_DIST)).isSymbolicLink()).toBe(true);
-    expect(readFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "utf-8")).toBe("new");
-    const legacy = gens(r).filter((g) => g.startsWith("legacy-"));
-    expect(legacy).toHaveLength(1);
-    expect(readFileSync(join(r, `${EVAL_GEN}${legacy[0]!}`, "eval-mcp.js"), "utf-8")).toBe("old");
-    expect(stray(r)).toEqual([]);
-  });
-
-  it("migration: if the link cannot be created, the real directory is never moved", async () => {
-    const r = root();
-    mkdirSync(join(r, EVAL_DIST));
-    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
-    await expect(buildEval(r, { build: slow("new"), fsOps: { symlink: () => { throw fail("EPERM"); } } })).rejects.toThrow("injected EPERM");
+    const before = snapshot(join(r, EVAL_DIST));
+    let built = 0;
+    const counting = async (root_: string, out: string): Promise<void> => { built++; await slow("new")(root_, out); };
+    await expect(buildEval(r, { build: counting })).rejects.toThrow(legacyDistMessage(r));
+    expect(legacyDistMessage(r)).toContain("rm -rf .eval-dist");
+    expect(legacyDistMessage(r)).toContain("when no test run is active");
+    expect(built).toBe(0);
     expect(lstatSync(join(r, EVAL_DIST)).isDirectory()).toBe(true);
-    expect(readFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "utf-8")).toBe("old");
-    expect(gens(r).filter((g) => g.startsWith("legacy-"))).toEqual([]);
+    expect(snapshot(join(r, EVAL_DIST))).toEqual(before);
+    expect(listGenerations(r)).toEqual([]);
     expect(stray(r)).toEqual([]);
   });
 
-  it("migration: if the link cannot be renamed into place, the real directory is moved back", async () => {
+  it("two separate processes hitting a real .eval-dist directory both refuse; after it is deleted, a build succeeds", async () => {
     const r = root();
     mkdirSync(join(r, EVAL_DIST));
     writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
-    const rename = (from: string, to: string): void => {
-      if (from.includes(`${EVAL_DIST}.link-`)) throw fail("EIO");
-      renameSync(from, to);
-    };
-    await expect(buildEval(r, { build: slow("new"), fsOps: { rename } })).rejects.toThrow("injected EIO");
-    expect(lstatSync(join(r, EVAL_DIST)).isDirectory()).toBe(true);
-    expect(readFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "utf-8")).toBe("old");
-    expect(gens(r).filter((g) => g.startsWith("legacy-"))).toEqual([]);
-    expect(stray(r)).toEqual([]);
-  });
-
-  it("migration: the move back never overwrites another publisher's link that arrived meanwhile", async () => {
-    const r = root();
-    mkdirSync(join(r, EVAL_DIST));
-    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
-    mkdirSync(join(r, `${EVAL_GEN}theirs`));
-    writeFileSync(join(r, `${EVAL_GEN}theirs`, "eval-mcp.js"), "theirs");
-    // Another publisher installs its link after this one moved the directory aside, then this one's rename fails.
-    const rename = (from: string, to: string): void => {
-      if (from.includes(`${EVAL_DIST}.link-`)) {
-        symlinkSync(`${EVAL_GEN}theirs`, join(r, EVAL_DIST), "dir");
-        throw fail("EIO");
-      }
-      renameSync(from, to);
-    };
-    await expect(buildEval(r, { build: slow("new"), fsOps: { rename } })).rejects.toThrow("injected EIO");
-    expect(readlinkSync(join(r, EVAL_DIST))).toBe(`${EVAL_GEN}theirs`);
-    const legacy = gens(r).filter((g) => g.startsWith("legacy-"));
-    expect(legacy).toHaveLength(1);
-    expect(readFileSync(join(r, `${EVAL_GEN}${legacy[0]!}`, "eval-mcp.js"), "utf-8")).toBe("old");
-  });
-
-  it("migration: a concurrent migrator that moved the directory first is tolerated (ENOENT, state read again)", async () => {
-    const r = root();
-    mkdirSync(join(r, EVAL_DIST));
-    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
-    // Simulates the other migrator winning between this one's lstat and its rename.
-    const rename = (from: string, to: string): void => {
-      if (from === join(r, EVAL_DIST) && existsSync(from) && !lstatSync(from).isSymbolicLink()) {
-        renameSync(from, join(r, `${EVAL_GEN}legacy-other`));
-        throw fail("ENOENT");
-      }
-      renameSync(from, to);
-    };
-    await buildEval(r, { build: slow("new"), fsOps: { rename } });
-    expect(readFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "utf-8")).toBe("new");
-    expect(gens(r).filter((g) => g.startsWith("legacy-"))).toEqual(["legacy-other"]);
-    expect(stray(r)).toEqual([]);
-  });
-
-  it("migration: two separate migrator processes from one real directory both exit 0; the link is valid and the old files kept once", async () => {
-    const r = root();
-    mkdirSync(join(r, EVAL_DIST));
-    writeFileSync(join(r, EVAL_DIST, "eval-mcp.js"), "old");
+    const before = snapshot(join(r, EVAL_DIST));
     const [a, b] = await Promise.all([child(BUILDER, [r]), child(BUILDER, [r])]);
-    expect([a.status, b.status], a.err + b.err).toEqual([0, 0]);
+    expect([a.status, b.status]).toEqual([1, 1]);
+    for (const c of [a, b]) expect(c.err).toContain(legacyDistMessage(r));
+    expect(snapshot(join(r, EVAL_DIST))).toEqual(before);
+    expect(listGenerations(r)).toEqual([]);
+    expect(stray(r)).toEqual([]);
+    // The person deletes it, as the message says; the next build publishes the link.
+    rmSync(join(r, EVAL_DIST), { recursive: true });
+    expect((await child(BUILDER, [r])).status).toBe(0);
     expect(lstatSync(join(r, EVAL_DIST)).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(r, EVAL_DIST, "eval-cli.js"), "utf-8")).not.toBe("old");
-    const legacy = gens(r).filter((g) => g.startsWith("legacy-"));
-    expect(legacy).toHaveLength(1);
-    expect(readFileSync(join(r, `${EVAL_GEN}${legacy[0]!}`, "eval-mcp.js"), "utf-8")).toBe("old");
-    expect(stray(r)).toEqual([]);
   });
 
   it("a bundle entry started through the link still starts when the link moves between module load and the entry check", () => {

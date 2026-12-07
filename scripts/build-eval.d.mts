@@ -15,12 +15,10 @@ export declare function listGenerations(root: string): string[];
 export declare function pruneGenerations(root: string): string[];
 /** A bundle entry's real path, resolved through .eval-dist once (the link path if it does not resolve). */
 export declare function evalEntryPath(root: string, file: string): string;
-/** No lock: immutable generations beside .eval-dist, an atomically swapped symlink. `build` and `fsOps` are test seams. */
+/** The refusal buildEval throws when .eval-dist is a real directory from an older checkout. */
+export declare function legacyDistMessage(root: string): string;
+/** No lock: immutable generations beside .eval-dist, an atomically swapped symlink. `build` is a test seam. */
 export declare function buildEval(
   root: string,
-  options?: {
-    force?: boolean;
-    build?: (root: string, outDir: string) => Promise<void>;
-    fsOps?: { symlink?: (target: string, path: string, type: "dir") => void; rename?: (from: string, to: string) => void };
-  },
+  options?: { force?: boolean; build?: (root: string, outDir: string) => Promise<void> },
 ): Promise<{ digest: string; built: boolean; generations: number }>;

@@ -574,8 +574,10 @@ describe("G12: the eval bundle is rebuilt by content", () => {
     mkdirSync(copy);
     for (const input of EVAL_INPUTS) cpSync(join(PKG, input), join(copy, input), { recursive: true });
     symlinkSync(join(PKG, "node_modules"), join(copy, "node_modules"));
-    mkdirSync(join(copy, ".eval-dist"));
-    for (const name of ["eval-cli.js", "eval-mcp.js"]) writeFileSync(join(copy, ".eval-dist", name), "stale");
+    // A stale bundle in the current layout: .eval-dist links to a generation holding stale files.
+    mkdirSync(join(copy, ".eval-gen-stale"));
+    for (const name of ["eval-cli.js", "eval-mcp.js"]) writeFileSync(join(copy, ".eval-gen-stale", name), "stale");
+    symlinkSync(".eval-gen-stale", join(copy, ".eval-dist"), "dir");
     expect((await buildEval(copy)).built).toBe(true);
     for (const name of ["eval-cli.js", "eval-mcp.js"]) expect(readFileSync(join(copy, ".eval-dist", name), "utf-8")).not.toBe("stale");
     const digest = spawnSync(process.execPath, [join(copy, "scripts", "build-eval.mjs"), "--digest"], { encoding: "utf-8" });

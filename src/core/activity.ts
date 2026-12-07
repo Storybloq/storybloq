@@ -363,7 +363,7 @@ const label = (v: unknown, fallback: string): string => (typeof v === "string" &
  * entry is charged, a malformed one included.
  */
 export interface EventBudget { left: number; exhausted: boolean }
-const take = (b: EventBudget | undefined): boolean => {
+export const takeEvent = (b: EventBudget | undefined): boolean => {
   if (!b) return true;
   if (b.left <= 0) { b.exhausted = true; return false; }
   b.left--;
@@ -380,13 +380,13 @@ export function recordRows(input: RecordInput, w: ActivityWindow, budget?: Event
   const out: ActivityRow[] = [];
   const push = (r: ActivityRow | undefined) => { if (r) out.push(r); };
   if (kind === "ruling") {
-    if (!take(budget)) return out;
+    if (!takeEvent(budget)) return out;
     push(eventRow(input, kind, "created", rec.createdAt, "createdAt", { by: rec.recordedBy, source: "recordedBy" }, 0, w));
     const lifecycle = ["acceptance", "withdrawal", "narrative", "ending"] as const;
     for (let i = 0; i < lifecycle.length; i++) {
       const k = lifecycle[i]!;
       if (rec[k] === undefined) continue;
-      if (!take(budget)) return out;
+      if (!takeEvent(budget)) return out;
       const e = rec[k];
       if (isRecord(e)) push(eventRow(input, kind, k, e.createdAt, `${k}.createdAt`, { by: e.recordedBy, source: `${k}.recordedBy` }, i + 1, w));
     }
@@ -395,7 +395,7 @@ export function recordRows(input: RecordInput, w: ActivityWindow, budget?: Event
   if (kind === "checkpoint") {
     const h = rawHistory(rec);
     for (let i = 0; i < h.length; i++) {
-      if (!take(budget)) return out;
+      if (!takeEvent(budget)) return out;
       const e = h[i];
       if (!isRecord(e)) continue;
       push(eventRow(input, kind, `checkpoint ${label(e.event, "event")}`, e.at, `history[${i}].at`, { by: e.by, source: `history[${i}].by` }, i, w));

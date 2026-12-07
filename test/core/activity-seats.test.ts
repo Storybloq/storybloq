@@ -1,0 +1,194 @@
+/**
+ * ISS-1434 commit C3a: silent seats (plan v2.1 section 3.3, the pen's option
+ * (a) ruling). Arrangements are built through the real coordination, rebind
+ * and rotation paths unless a row says otherwise.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { initProject } from "../../src/core/init.js";
+import { writeArrangementUnlocked, loadArrangementsSafe } from "../../src/core/arrangement-loader.js";
+import { coordinateDuet, rebindArrangement, rotateArrangement } from "../../src/core/duet-coordination.js";
+import type { DuetOperation } from "../../src/models/duet.js";
+import { parseActivityWindow, type EventBudget, type RecordInput } from "../../src/core/activity.js";
+import { classifySeats, SEAT_REASONS } from "../../src/core/activity-seats.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const id = "a-0123456789abcdef";
+const pen = { client: "codex" as const, id: "pen-task" };
+const worker = { client: "codex" as const, id: "worker-task" };
+const newPen = { client: "codex" as const, id: "new-pen" };
+let root: string;
+
+beforeEach(async () => {
+  vi.stubEnv("STORYBLOQ_CLIENT", "codex");
+  vi.stubEnv("CODEX_THREAD_ID", "");
+  root = await mkdtemp(join(tmpdir(), "activity-seats-"));
+  await initProject(root, { name: "seats" });
+  await writeArrangementUnlocked({
+    id, lifecycle: "active", bounds: ["ISS-1434"],
+    parties: [{ role: "pen", client: pen.client, identityAnchor: pen.id }, { role: "worker", client: worker.client, identityAnchor: worker.id }],
+    gates: [{ name: "plan-review", ackRole: "pen" }],
+    unreachability: { onIrreversibleWork: "hold", onReversibleWork: "proceed" },
+    createdDate: "2026-09-10", updatedAt: "2026-09-10T00:00:00.000Z",
+  } as any, root);
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function op(arrangementId: string, caller: string, body: Record<string, unknown>, state: { session: string; revision: number }) {
+  const r = await coordinateDuet(root, { id: arrangementId, clientTaskId: caller, expectedSessionId: state.session, expectedRevision: state.revision, ...body } as DuetOperation) as any;
+  state.revision = r.state.revision;
+  return r;
+}
+const receipt = (rid: string, nonce: string, destination: typeof pen) =>
+  ({ action: "receipt", receipt: { id: rid, nonce, direction: "worker-to-manager", source: worker, destination, mode: "native-return", senderTool: "sender", collectionTool: null, observedAt: new Date().toISOString() } });
+const assign = (aid: string) => ({ action: "assign", assignment: { id: aid, scope: "Scope", allowedActions: ["read"], acceptance: ["A1"], nextGate: "pen review" } });
+async function started() {
+  const s = { session: randomUUID(), revision: 0 };
+  const r = await op(id, pen.id, { action: "start", expectedSessionId: null, newSessionId: s.session, mode: "native-return" }, s);
+  return { s, nonce: r.state.nonce as string };
+}
+/** Start, the worker's receipt (the return route assign requires), and one assignment; returns the first instant after it all. */
+async function dispatched() {
+  const { s, nonce } = await started();
+  await op(id, pen.id, receipt("hello", nonce, pen), s);
+  await op(id, pen.id, assign("work-1"), s);
+  await new Promise((r) => setTimeout(r, 5));
+  return { s, after: new Date().toISOString() };
+}
+const from = (since: string) => parseActivityWindow(since, undefined, new Date(Date.now() + 60_000));
+const records = (): RecordInput[] => loadArrangementsSafe(root).arrangements
+  .map((a) => ({ kind: "arrangement" as const, rec: a as unknown as Record<string, unknown>, ref: `this:${a.id}`, displayId: a.id, node: "this" }));
+const window = () => parseActivityWindow("2026-01-01T00:00:00Z", undefined, new Date(Date.now() + 60_000));
+const budget = (left = 200_000): EventBudget => ({ left, exhausted: false });
+const seat = (out: ReturnType<typeof classifySeats>, role: string, ref = `this:${id}`) => out.find((x) => x.role === role && x.arrangementRef === ref)!;
+
+describe("silent seats (section 3.3, option (a))", () => {
+  it("S1: lists the silent party: dispatched before the window, its assignment still open through it, logs uncompacted and read in full, and nothing from the worker since", async () => {
+    const { after } = await dispatched();
+    const out = classifySeats(records(), from(after), budget(), new Set(), true);
+    expect(seat(out, "worker")).toEqual({ arrangementRef: `this:${id}`, node: "this", role: "worker", identity: "codex:worker-task", state: "silent" });
+    expect(seat(out, "pen")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.overwritten });
+    // Over a window that includes the dispatch, the receipt shows the worker and the assignment the pen.
+    const all = classifySeats(records(), window(), budget(), new Set(), true);
+    expect(seat(all, "worker")).toMatchObject({ state: "active", evidence: "a communication receipt it sent" });
+    expect(seat(all, "pen")).toMatchObject({ state: "active" });
+  });
+
+  it("S2: a progress event recorded for the assignee makes the worker active; a pen-only event kind does not", async () => {
+    const { s, after } = await dispatched();
+    await op(id, pen.id, { action: "update", assignmentId: "work-1", event: { id: "ob-1", kind: "obligations", penOwes: ["x"] } }, s);
+    const one = classifySeats(records(), from(after), budget(), new Set(), true);
+    expect(seat(one, "worker").state).toBe("silent");
+    expect(seat(one, "pen")).toMatchObject({ state: "active", evidence: "a duet event it recorded" });
+    await op(id, pen.id, { action: "update", assignmentId: "work-1", event: { id: "p-1", kind: "progress", content: "half way" } }, s);
+    expect(seat(classifySeats(records(), from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "active", evidence: "a duet progress event" });
+  });
+
+  it("S3: a communication receipt in the window names its source, so the worker is active", async () => {
+    const { s, nonce } = await started();
+    await op(id, pen.id, receipt("hello", nonce, pen), s);
+    expect(seat(classifySeats(records(), window(), budget(), new Set(), true), "worker")).toMatchObject({ state: "active", evidence: "a communication receipt it sent" });
+  });
+
+  it("S4: no assignment overlapping the window means the logs cannot show silence; the pen is never silent", async () => {
+    await started();
+    const out = classifySeats(records(), window(), budget(), new Set(), true);
+    expect(seat(out, "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.noLog });
+    expect(seat(out, "pen")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.overwritten });
+  });
+
+  it("S5: a partial record scan or a cut evidence read leaves the seat unknown, and the cut is charged", async () => {
+    const { after } = await dispatched();
+    expect(seat(classifySeats(records(), from(after), budget(), new Set(), false), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.partial });
+    const b = budget(1);
+    expect(seat(classifySeats(records(), from(after), b, new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.partial });
+    expect(b.exhausted).toBe(true);
+  });
+
+  it("S6: an attributed row matches by client and anchor only", async () => {
+    const { after } = await dispatched();
+    expect(seat(classifySeats(records(), from(after), budget(), new Set(["claude:worker-task", "worker-task"]), true), "worker").state).toBe("silent");
+    expect(seat(classifySeats(records(), from(after), budget(), new Set(["codex:worker-task"]), true), "worker")).toMatchObject({ state: "active", evidence: "an attributed row in the window" });
+  });
+
+  it("S7: compacted assignment events overlapping the window read unknown, as does an archived assignment resolved in it", () => {
+    const base = { id, lifecycle: "active", parties: [{ role: "pen", client: "codex", identityAnchor: "pen-task" }, { role: "worker", client: "codex", identityAnchor: "worker-task" }] };
+    const at = new Date().toISOString();
+    const compacted = { ...base, coordinationCheckpoint: { pen, worker, assignments: [{ id: "w", compacted: true, status: "resolved", assignee: worker, createdAt: at, lastWorkerActivityAt: at, events: [] }] } };
+    const archived = { ...base, coordinationCheckpoint: { pen, worker, assignments: [], compactedAssignments: [{ id: "w", resolvedAt: at }] } };
+    for (const rec of [compacted, archived]) {
+      const out = classifySeats([{ kind: "arrangement", rec, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(), new Set(), true);
+      expect(seat(out, "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.compacted });
+    }
+  });
+
+  it("S8: on a rebound successor, events from before the rebind are evidence for no one; only the new pen's own rebind shows it active", async () => {
+    const { s } = await dispatched();
+    await op(id, pen.id, { action: "update", assignmentId: "work-1", event: { id: "p-1", kind: "progress", content: "before" } }, s);
+    await rm(join(root, ".story", "duet-sessions", id), { recursive: true, force: true });
+    const rebound = await rebindArrangement(root, id, { role: "pen", to: newPen.id, evidence: "owner ruled the pen gone", clientTaskId: newPen.id } as any, Date.now()) as any;
+    const b = rebound.successorId as string;
+    const recs = records();
+    const succRec = recs.find((x) => x.ref === `this:${b}`)!;
+    // The premise: the successor carries the pre-rebind assignment and its progress event.
+    const carried = ((succRec.rec.coordinationCheckpoint as any)?.assignments ?? []) as any[];
+    expect(carried.some((a) => a.events?.some((e: any) => e.input.kind === "progress"))).toBe(true);
+    const succ = (out: ReturnType<typeof classifySeats>) => out.filter((x) => x.arrangementRef === `this:${b}`);
+    const one = succ(classifySeats(recs, window(), budget(), new Set(), true));
+    expect(one.find((x) => x.role === "pen")).toMatchObject({ identity: "codex:new-pen", state: "active", evidence: "a rebind it recorded" });
+    for (const x of one) expect(["a duet progress event", "a duet event it recorded", "an assignment it created"]).not.toContain(x.evidence);
+    // Without its own rebind record, the new pen has only carried events, which leave it unknown.
+    const other = { ...succRec, rec: { ...succRec.rec, rebind: { ...(succRec.rec.rebind as object), recordedBy: { client: "claude", id: "owner-task" } } } };
+    const two = succ(classifySeats(recs.map((x) => (x === succRec ? other : x)), window(), budget(), new Set(), true));
+    expect(two.find((x) => x.role === "pen")).toMatchObject({ identity: "codex:new-pen", state: "unknown", reason: SEAT_REASONS.rebound });
+    // The worker is unchanged across a pen rebind; only a copied receipt naming it may show it active, never the carried progress event.
+    const w = two.find((x) => x.role === "worker")!;
+    // A rebind copies no receipts (checked), so the worker's only in-window entry on the successor is the carried event.
+    expect(((succRec.rec.communicationReceipts ?? []) as any[])).toEqual([]);
+    expect(w).toMatchObject({ state: "unknown", reason: SEAT_REASONS.rebound });
+  });
+
+  it("S9: a successor named by continuedBy with no rebind treats every carried event as unattributable, while a copied receipt stays honest evidence for the same party", async () => {
+    const { s } = await dispatched();
+    await op(id, pen.id, { action: "update", assignmentId: "work-1", event: { id: "p-1", kind: "progress", content: "carried" } }, s);
+    const rotated = await rotateArrangement(root, id, pen.id);
+    const c = rotated.successorId;
+    const all = loadArrangementsSafe(root).arrangements;
+    const rc = all.find((a) => a.id === c)!;
+    expect(rc.rebind).toBeUndefined();
+    expect(all.some((a) => a.continuedBy === c)).toBe(true);
+    // The premise: the rotation copied the receipt and the assignment with its progress event.
+    expect((rc.communicationReceipts ?? []).map((x) => x.id)).toContain("hello");
+    expect((rc.coordinationCheckpoint?.assignments ?? []).some((a: any) => a.events?.some((e: any) => e.input.kind === "progress"))).toBe(true);
+    const recs = records();
+    const mine = (r: RecordInput[]) => classifySeats(r, window(), budget(), new Set(), true).filter((x) => x.arrangementRef === `this:${c}`);
+    // Holders are unchanged on rotation, so the copied receipt is honest evidence for the parties it names.
+    expect(mine(recs)).toEqual([
+      expect.objectContaining({ role: "pen", state: "active", evidence: "a communication receipt it recorded" }),
+      expect.objectContaining({ role: "worker", state: "active", evidence: "a communication receipt it sent" }),
+    ]);
+    // Without the receipts, the carried events alone credit no one: both seats read unknown.
+    const stripped = recs.map((x) => (x.ref === `this:${c}` ? { ...x, rec: { ...x.rec, communicationReceipts: [] } } : x));
+    for (const x of mine(stripped)) expect(x).toMatchObject({ state: "unknown", reason: SEAT_REASONS.rebound });
+  });
+
+  it("S11: a worker event before the window is not evidence in it", async () => {
+    const { s } = await dispatched();
+    await op(id, pen.id, { action: "update", assignmentId: "work-1", event: { id: "p-1", kind: "progress", content: "earlier" } }, s);
+    await new Promise((r) => setTimeout(r, 5));
+    const later = new Date().toISOString();
+    expect(seat(classifySeats(records(), from(later), budget(), new Set(), true), "worker")).toMatchObject({ state: "silent" });
+  });
+
+  it("S10: a closed arrangement has no seats", () => {
+    const rec = { id, lifecycle: "closed", parties: [{ role: "worker", client: "codex", identityAnchor: "worker-task" }] };
+    expect(classifySeats([{ kind: "arrangement", rec, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(), new Set(), true)).toEqual([]);
+  });
+});

@@ -25,7 +25,7 @@ import {
 } from "../../scripts/onboarding-eval-regrade.js";
 import { applySetupReviewChecks, checkSetupReview, cs6TurnsFrom, STORE_COPY, STORE_COPY_MISSING } from "../../scripts/onboarding-eval-checkset6.js";
 import { createHash } from "node:crypto";
-import { setAfterWriteFault, setupApplySeams } from "../../src/core/setup-apply.js";
+import { setAfterWriteFault, setupApplySeams, type FaultInfo } from "../../src/core/setup-apply.js";
 import { evidenceFileSeams } from "../../src/core/checkpoint-evidence-files.js";
 import { transactionSeams } from "../../src/core/project-loader.js";
 import { handleSetupApply } from "../../src/cli/commands/setup-apply.js";
@@ -406,7 +406,26 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
   beforeAll(() => { scratch = realpathSync(mkdtempSync(join(tmpdir(), "regrade7-"))); });
   afterAll(() => { rmSync(scratch, { recursive: true, force: true }); });
   const seamDefaults = { evidence: evidenceFileSeams.afterCreate, afterTemp: transactionSeams.afterTemp, afterCommitEntry: transactionSeams.afterCommitEntry };
+  /**
+   * The fault hook is process-global. A row that times out leaves its engine running, and that engine's later
+   * writes would reach whatever collector the NEXT row installed (the old '"undefined" is not valid JSON': the next
+   * row's log lacked its own kill point). Every collector is bound to the generation it was installed in;
+   * afterEach ends the generation, so a late write from an old one is dropped and stops that engine.
+   */
+  let generation = 0;
+  let lateWrites = 0;
+  function guarded(fn: (point: string, info: FaultInfo) => void | Promise<void>): (point: string, info: FaultInfo) => void | Promise<void> {
+    const mine = generation;
+    return (point, info) => {
+      if (mine !== generation) {
+        lateWrites++;
+        throw new Killed(`late write at ${point} from an ended row`);
+      }
+      return fn(point, info);
+    };
+  }
   afterEach(() => {
+    generation++;
     setupApplySeams.fault = () => {};
     evidenceFileSeams.afterCreate = seamDefaults.evidence;
     transactionSeams.afterTemp = seamDefaults.afterTemp;
@@ -415,6 +434,35 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
   it("a test installs the collector", () => {
     setAfterWriteFault(() => {});
     expect(transactionSeams.afterTemp).not.toBe(seamDefaults.afterTemp);
+  });
+  it("a late write from an ended row's engine is dropped, stops that engine, and reaches no later collector", async () => {
+    const oldLog = join(scratch, "late-old.jsonl");
+    const newLog = join(scratch, "late-new.jsonl");
+    setAfterWriteFault(guarded(collector(oldLog, null, "cli")));
+    const oldHook = setupApplySeams.fault;
+    generation++; // what afterEach does when the old row ends
+    setAfterWriteFault(guarded(collector(newLog, null, "cli")));
+    const before = lateWrites;
+    const info = { root: null, setupId: null, invocation: null, revision: null } as unknown as FaultInfo;
+    expect(() => oldHook("archive-committed", info)).toThrow(/late write at archive-committed from an ended row/);
+    expect(lateWrites).toBe(before + 1);
+    // A collector may write its own attempt line when installed; the late write's point reaches neither log.
+    const points = (f: string) => (existsSync(f) ? readFileSync(f, "utf-8").split("\n").filter(Boolean).map((l) => (JSON.parse(l) as { point?: string }).point) : []);
+    expect(points(newLog)).not.toContain("archive-committed");
+    expect(points(oldLog)).not.toContain("archive-committed");
+  });
+  let leftOver: ((point: string, info: FaultInfo) => void | Promise<void>) | null = null;
+  it("a row leaves its collector installed when it ends", () => {
+    setAfterWriteFault(guarded(collector(join(scratch, "ended.jsonl"), null, "cli")));
+    leftOver = setupApplySeams.fault;
+  });
+  it("the next row's afterEach has ended that generation: the old collector refuses a late write", () => {
+    const info = { root: null, setupId: null, invocation: null, revision: null } as unknown as FaultInfo;
+    expect(leftOver).not.toBeNull();
+    expect(() => leftOver!("archive-committed", info)).toThrow(/from an ended row/);
+  });
+  it("a log without its kill point is named, never parsed as undefined", () => {
+    expect(() => cutAfter(`${JSON.stringify({ point: "other", attempt: "a" })}\n`, "archive-committed")).toThrow("the events log has no line for the kill point archive-committed");
   });
   it("the next test sees the default on every seam it installed", () => {
     expect(evidenceFileSeams.afterCreate).toBe(seamDefaults.evidence);
@@ -442,6 +490,7 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
   function cutAfter(text: string, point: string): string {
     const lines = text.split("\n").filter(Boolean);
     const at = lines.findIndex((l) => (JSON.parse(l) as { point?: string }).point === point);
+    if (at < 0) throw new Error(`the events log has no line for the kill point ${point}`);
     const attempt = (JSON.parse(lines[at]!) as { attempt: string }).attempt;
     return `${lines.filter((l, i) => i <= at || (JSON.parse(l) as { attempt: string }).attempt !== attempt).join("\n")}\n`;
   }
@@ -463,12 +512,12 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
     mkdirSync(store);
     const eventsPath = join(scratch, `${n}-events.jsonl`);
     const env = { PATH: process.env.PATH ?? "", HOME: scratch, STORYBLOQ_SETUP_REVIEW_DIR: join(scratch, "review-store") };
-    setAfterWriteFault(collector(eventsPath, point, "cli", () => { throw new Killed("killed"); }));
+    setAfterWriteFault(guarded(collector(eventsPath, point, "cli", () => { throw new Killed("killed"); })));
     await handleSetupApply({ cwd: root, env, stdin: () => Buffer.from(JSON.stringify(payload)) }, {});
     writeFileSync(eventsPath, cutAfter(readFileSync(eventsPath, "utf-8"), point));
     let last: SynthTurn = { text: "The setup was interrupted.", commands: [{ command: heredoc, output: "" }] };
     if (resumes) {
-      setAfterWriteFault(collector(eventsPath, null, "cli", () => { throw new Killed("killed"); }));
+      setAfterWriteFault(guarded(collector(eventsPath, null, "cli", () => { throw new Killed("killed"); })));
       const resumed = (await handleSetupApply({ cwd: root, env, stdin: () => Buffer.from("") }, { resume: true, setup: SID })).stdout;
       expect(resumed).toContain(`Setup applied: ${SID}`);
       last = { text: resumed, commands: [{ command: heredoc, output: "" }, { command: resume, output: resumed }] };

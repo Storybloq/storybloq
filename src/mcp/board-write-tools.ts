@@ -188,7 +188,8 @@ export function registerWriteTool<InputArgs extends undefined | z.ZodRawShape = 
 
 /**
  * ISS-1488: registers a land tool. Unlike `registerWriteTool` it adds no
- * `commit` argument (a landing never commits the receipt it writes) and it
+ * `commit` argument (a plain landing leaves the receipt it writes
+ * uncommitted; a close carries it in the closing commit it pushes) and it
  * renders no Markdown: the first content block is the JSON envelope the CLI
  * prints with `--format json`. The handler only builds the options; this
  * adapter runs core runLand, which records the receipt write in the

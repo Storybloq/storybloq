@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
 import { commit, fixture, g, remoteTip, type Fx } from "../core/land-fixtures.js";
 import { landToolCall } from "../../src/mcp/land-tool.js";
+import { expectTyped, type Data } from "./land-e2e-shape.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
 
@@ -39,7 +40,9 @@ describe("T-576: --close is exposed", () => {
     expect(r.status, r.out).toBe(0);
     expect(r.data?.status).toBe("landed");
     expect(r.data?.receipt?.status).toBe("in-closing-commit");
+    expectTyped(r.data as Data);
     const tip = remoteTip(fx)!;
+    expect(r.data?.closingCommit).toBe(tip);
     expect(g(fx.repo, "rev-parse", `${tip}^`).trim()).toBe(c1);
     const rel = fx.ticket.path.slice(fx.repo.length + 1);
     const closed = JSON.parse(g(fx.repo, "show", `${tip}:${rel}`)) as { status: string; landings: unknown[] };
@@ -54,6 +57,7 @@ describe("T-576: --close is exposed", () => {
     expect(r.status, r.out).toBe(1);
     expect(r.data?.status).toBe("held");
     expect(r.data?.held).toMatchObject({ step: "close", reason: "close needs an item" });
+    expectTyped(r.data as Data);
     expect(remoteTip(fx)).toBe(fx.T);
   }, 120_000);
 

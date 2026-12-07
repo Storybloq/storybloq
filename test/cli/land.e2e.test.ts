@@ -10,6 +10,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanupTempDirs, git, isolateGit } from "../mcp/board-git-fixtures.js";
 import { commit, fixture, landingsOf, listFiles, refsAndCount, remoteTip, type Fx } from "../core/land-fixtures.js";
+import { data, expectTyped, type Run } from "./land-e2e-shape.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
 
@@ -20,7 +21,6 @@ beforeAll(() => {
 beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
 
-interface Run { status: number | null; stdout: string; stderr: string }
 
 function cli(fx: Fx, cwd: string, args: string[], extraEnv: Record<string, string> = {}): Run {
   const env: Record<string, string> = {
@@ -37,40 +37,6 @@ function cli(fx: Fx, cwd: string, args: string[], extraEnv: Record<string, strin
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-type Data = Record<string, unknown> & {
-  status: string; sha: string; repo: string | null; boardRoot: string | null; remote: string; remoteUrl: string | null;
-  branch: string; priorTip: string | null; steps: { step: string; number: number; outcome: string; detail?: string }[];
-  held?: { step: string; number: number; reason: string; outcomeUnknown: boolean };
-  receipt: { status: string; item?: string; reason?: string; error?: string; entry?: Record<string, unknown> };
-  git?: { path: string; state: string }[]; gitCommit?: unknown; gitUnavailable?: { reason: string };
-};
-
-function data(run: Run): Data {
-  return (JSON.parse(run.stdout) as { data: Data }).data;
-}
-
-function expectTyped(d: Data): void {
-  expect(["landed", "held"]).toContain(d.status);
-  expect(typeof d.sha).toBe("string");
-  expect(typeof d.remote).toBe("string");
-  expect(typeof d.branch).toBe("string");
-  expect(d.repo === null || typeof d.repo === "string").toBe(true);
-  expect(d.boardRoot === null || typeof d.boardRoot === "string").toBe(true);
-  expect(d.remoteUrl === null || typeof d.remoteUrl === "string").toBe(true);
-  expect(d.priorTip === null || typeof d.priorTip === "string").toBe(true);
-  for (const s of d.steps) {
-    expect(typeof s.step).toBe("string");
-    expect(typeof s.number).toBe("number");
-    expect(["passed", "skipped", "held"]).toContain(s.outcome);
-  }
-  if (d.status === "held") {
-    expect(typeof d.held?.reason).toBe("string");
-    expect(typeof d.held?.outcomeUnknown).toBe("boolean");
-  } else {
-    expect(d.held).toBeUndefined();
-  }
-  expect(["not-requested", "not-attempted", "written", "failed"]).toContain(d.receipt.status);
-}
 
 /** Runs the same scenario in text and JSON, each on a fresh fixture. */
 async function both(setup: (fx: Fx) => string[] | Promise<string[]>): Promise<{ text: Run; json: Run; fxText: Fx; fxJson: Fx }> {

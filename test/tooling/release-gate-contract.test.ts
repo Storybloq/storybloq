@@ -24,9 +24,9 @@ function fileResult(name: string, tests: Test[], extra: { status?: string; messa
     assertionResults: tests.map((t) => ({ fullName: t.name, status: t.status, failureMessages: t.messages ?? [] })),
   };
 }
-function attempt(files: ReturnType<typeof fileResult>[], exitCode?: number): AttemptResult {
+function attempt(files: ReturnType<typeof fileResult>[], exitCode?: number, runnerErrors: string[] = []): AttemptResult {
   const failed = files.some((f) => f.status === "failed");
-  return classifyAttempt({ report: { testResults: files }, exitCode: exitCode ?? (failed ? 1 : 0) });
+  return classifyAttempt({ report: { testResults: files }, exitCode: exitCode ?? (failed ? 1 : 0), expectedFiles: files.map((f) => f.name), runnerErrors });
 }
 const timeoutF = () => attempt([fileResult(F, [{ name: T1, status: "failed", messages: [TIMEOUT] }, { name: T2, status: "passed" }])]);
 const passF = () => attempt([fileResult(F, [{ name: T1, status: "passed" }, { name: T2, status: "passed" }])]);
@@ -74,7 +74,7 @@ describe("classifyAttempt", () => {
 
   it("a malformed report is a problem (blocking), one status", () => {
     for (const report of [null, {}, { testResults: "x" }, { testResults: [{ name: F }] }, { testResults: [{ name: F, assertionResults: [null] }] }]) {
-      const a = classifyAttempt({ report, exitCode: 1 });
+      const a = classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [] });
       expect(a.problems.length).toBeGreaterThan(0);
       expect(a.problems[0]).toMatch(/^malformed report/);
       expect(fileVerdict(F, [a]).outcome).toBe("blocking");
@@ -82,7 +82,7 @@ describe("classifyAttempt", () => {
   });
 
   it("incomplete discovery is a problem", () => {
-    const a = classifyAttempt({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, expectedFiles: [F, G] });
+    const a = classifyAttempt({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, expectedFiles: [F, G], runnerErrors: [] });
     expect(a.problems).toEqual(["incomplete discovery: 1 expected file(s) not reported"]);
     expect(fileVerdict(F, [a]).outcome).toBe("blocking");
   });
@@ -102,6 +102,59 @@ describe("classifyAttempt", () => {
     const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: ["Error: Test timed out in 5000ms waiting for .eval-dist/eval-mcp.js"] }])]);
     expect(a.failures[0]).toMatchObject({ kind: "blocking", signature: expect.stringMatching(/^prerequisite: /) });
     expect(nextStep(F, [a])).toBe("done");
+  });
+});
+
+describe("review round 1 (V1 to V4)", () => {
+  it("V1: a runner-level error beside a timeout blocks permanently, even after a passing rerun with a live exception", () => {
+    const withUnhandled = attempt([fileResult(F, [{ name: T1, status: "failed", messages: [TIMEOUT] }, { name: T2, status: "passed" }])], 1, ["Unhandled Rejection: Error: boom\n    at x.ts:1"]);
+    expect(withUnhandled.problems).toEqual(["runner-level error(s): Unhandled Rejection: Error: boom"]);
+    const v = fileVerdict(F, [withUnhandled, passF()]);
+    expect(v.outcome).toBe("blocking");
+    expect(packageRow([v], [entry()], ctx()).row.status).toBe("FAIL");
+  });
+
+  it("V1: absent or malformed runner-level error evidence is malformed (blocking)", () => {
+    const base = { report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, expectedFiles: [F] };
+    for (const runnerErrors of [undefined, null, "x", [1]]) {
+      const a = classifyAttempt({ ...base, runnerErrors } as never);
+      expect(a.problems).toEqual(["malformed runner-level error evidence: absent or not a list of strings"]);
+      expect(fileVerdict(F, [a]).outcome).toBe("blocking");
+    }
+  });
+
+  it("V2: the file must appear on the first attempt too, and the expected set is required", () => {
+    const empty = classifyAttempt({ report: { testResults: [] }, exitCode: 0, expectedFiles: [], runnerErrors: [] });
+    expect(fileVerdict(F, [empty])).toMatchObject({ outcome: "blocking", reason: "attempt 1 did not report the file" });
+    const onlyOther = attempt([fileResult(G, [{ name: T1, status: "passed" }])]);
+    expect(fileVerdict(F, [onlyOther]).outcome).toBe("blocking");
+    const noExpected = classifyAttempt({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, runnerErrors: [] } as never);
+    expect(noExpected.problems).toEqual(["malformed input: no expected file set"]);
+    expect(fileVerdict(F, [noExpected]).outcome).toBe("blocking");
+  });
+
+  it("V3: statuses outside the pinned reporter's set, missing names, and mixed failure messages are malformed", () => {
+    const cases = [
+      { testResults: [{ name: F, status: "passed", assertionResults: [{ fullName: T1, status: "crashed", failureMessages: ["Error: boom"] }] }] },
+      { testResults: [{ name: F, assertionResults: [{ fullName: T1, status: "passed", failureMessages: [] }] }] },
+      { testResults: [{ name: F, status: "weird", assertionResults: [] }] },
+      { testResults: [{ name: F, status: "failed", assertionResults: [{ status: "failed", failureMessages: [TIMEOUT] }] }] },
+      { testResults: [{ name: F, status: "failed", assertionResults: [{ fullName: T1, status: "failed", failureMessages: [TIMEOUT, 42] }] }] },
+      { testResults: [{ name: F, status: "failed", assertionResults: [{ fullName: T1, status: "failed" }] }] },
+    ];
+    for (const report of cases) {
+      const a = classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [] });
+      expect(a.problems[0]).toMatch(/^malformed report/);
+      expect(fileVerdict(F, [a]).outcome).toBe("blocking");
+    }
+  });
+
+  it("V4: a duplicate full name is ambiguous: a rerun that skips one twin and passes the other is not a pass", () => {
+    const twins = attempt([fileResult(F, [{ name: T1, status: "skipped" }, { name: T1, status: "passed" }, { name: T2, status: "passed" }])]);
+    expect(twins.failures).toEqual([{ file: F, test: T1, kind: "blocking", signature: "ambiguous test identity: the full name appears more than once" }]);
+    const v = fileVerdict(F, [timeoutF(), twins]);
+    expect(v.outcome).toBe("blocking");
+    expect(packageRow([v], [entry()], ctx()).row.status).toBe("FAIL");
   });
 });
 

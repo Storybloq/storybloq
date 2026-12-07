@@ -11,6 +11,27 @@
  * explain, and any failure caused by a missing prerequisite (a build, the
  * evaluation bundle, a pinned dist).
  *
+ * Input is validated against the pinned Vitest 3.2.7 JSON reporter
+ * (node_modules/vitest/dist/chunks/index.VByaPkjc.js): its StatusMap (lines
+ * 1678-1686) yields only passed, failed, pending, skipped and todo for a test,
+ * and a file is passed or failed (line 1742). Anything else, a missing or
+ * empty test name, or a failureMessages list that is not all strings makes the
+ * attempt malformed (blocking); invalid entries are never filtered out.
+ *
+ * That reporter DROPS runner-level errors: `onFinished(files, _errors = [])`
+ * (line 1765) ignores them, so an unhandled rejection beside a reported timeout
+ * leaves the JSON and exit code identical to a timeout-only run. The runner
+ * therefore captures them independently (a supplemental reporter, change 2) and
+ * passes them as `runnerErrors`, which is REQUIRED: absent or malformed evidence
+ * blocks, and any runner-level error blocks the attempt permanently.
+ *
+ * Test identity is the reporter's full name. It is not guaranteed unique, so a
+ * full name that appears twice in one file is ambiguous and blocks that file
+ * (the rerun rule could otherwise read a passing twin as the failed test).
+ *
+ * Every attempt must report the file it is asked about, the whole run
+ * included, and the expected file set is required.
+ *
  * Pure: no subprocesses, no file system. The runner (change 2) feeds it.
  */
 
@@ -29,9 +50,18 @@ export interface AttemptInput {
   /** The parsed Vitest JSON report, or anything (a malformed report blocks). */
   readonly report: unknown;
   readonly exitCode: number;
-  /** Files the run was asked to cover; any not reported is incomplete discovery. */
-  readonly expectedFiles?: readonly string[];
+  /** Files the run was asked to cover; any not reported is incomplete discovery. Required. */
+  readonly expectedFiles: readonly string[];
+  /**
+   * Runner-level errors (unhandled rejections, uncaught exceptions) captured
+   * independently of the JSON reporter, which drops them. Required evidence:
+   * an empty array means "captured, none". Absent or malformed blocks.
+   */
+  readonly runnerErrors: readonly string[];
 }
+
+const TEST_STATUSES: ReadonlySet<string> = new Set(["passed", "failed", "pending", "skipped", "todo"]);
+const FILE_STATUSES: ReadonlySet<string> = new Set(["passed", "failed"]);
 
 export interface AttemptResult {
   readonly failures: readonly TestFailure[];
@@ -68,9 +98,16 @@ export function isPrerequisiteSignature(signature: string): boolean {
 export function classifyAttempt(input: AttemptInput): AttemptResult {
   const problems: string[] = [];
   const failures: TestFailure[] = [];
+  const runnerErrors = (input as { runnerErrors?: unknown }).runnerErrors;
+  if (!Array.isArray(runnerErrors) || runnerErrors.some((e) => typeof e !== "string")) {
+    problems.push("malformed runner-level error evidence: absent or not a list of strings");
+  } else if (runnerErrors.length > 0) {
+    problems.push(`runner-level error(s): ${runnerErrors.map((e) => signatureOf(e)).join("; ")}`);
+  }
+  if (!Array.isArray((input as { expectedFiles?: unknown }).expectedFiles)) problems.push("malformed input: no expected file set");
   const report = input.report as { testResults?: unknown } | null;
   if (report === null || typeof report !== "object" || !Array.isArray(report.testResults)) {
-    return { failures, problems: ["malformed report: no testResults array"], files: [], statuses: {} };
+    return { failures, problems: [...problems, "malformed report: no testResults array"], files: [], statuses: {} };
   }
   const files: string[] = [];
   const statuses: Record<string, Record<string, string>> = {};
@@ -80,21 +117,37 @@ export function classifyAttempt(input: AttemptInput): AttemptResult {
       problems.push("malformed report: a test result without a name or assertion list");
       continue;
     }
+    if (typeof r.status !== "string" || !FILE_STATUSES.has(r.status)) {
+      problems.push(`malformed report: file status ${JSON.stringify(r.status)} in ${r.name}`);
+      continue;
+    }
     const file = r.name;
     files.push(file);
     const fileStatuses: Record<string, string> = (statuses[file] ??= {});
     let failedTests = 0;
     for (const a of r.assertionResults as unknown[]) {
       const t = a as { fullName?: unknown; status?: unknown; failureMessages?: unknown };
-      if (t === null || typeof t !== "object" || typeof t.status !== "string") {
-        problems.push(`malformed report: an assertion result in ${file}`);
+      if (t === null || typeof t !== "object" || typeof t.status !== "string" || !TEST_STATUSES.has(t.status)) {
+        problems.push(`malformed report: an assertion status ${JSON.stringify((t as { status?: unknown } | null)?.status)} in ${file}`);
         continue;
       }
-      const name = typeof t.fullName === "string" ? t.fullName : "(unnamed test)";
+      if (typeof t.fullName !== "string" || t.fullName.trim() === "") {
+        problems.push(`malformed report: a test without a full name in ${file}`);
+        continue;
+      }
+      if (!Array.isArray(t.failureMessages) || t.failureMessages.some((m) => typeof m !== "string")) {
+        problems.push(`malformed report: failureMessages not a list of strings for "${t.fullName}" in ${file}`);
+        continue;
+      }
+      const name = t.fullName;
+      if (Object.hasOwn(fileStatuses, name)) {
+        failures.push({ file, test: name, kind: "blocking", signature: `ambiguous test identity: the full name appears more than once` });
+        continue;
+      }
       fileStatuses[name] = t.status;
       if (t.status !== "failed") continue;
       failedTests++;
-      const messages = Array.isArray(t.failureMessages) ? t.failureMessages.filter((m): m is string => typeof m === "string") : [];
+      const messages = t.failureMessages as string[];
       const kind = kindOf(messages);
       const prereq = messages.some((m) => PREREQUISITE.test(m));
       failures.push({
@@ -111,7 +164,7 @@ export function classifyAttempt(input: AttemptInput): AttemptResult {
       failures.push({ file, test: null, kind: "blocking", signature: (prereq ? "prerequisite: " : "") + signatureOf(fileMessage || "file failed with no failed test (crash or collection error)") });
     }
   }
-  if (input.expectedFiles !== undefined) {
+  if (Array.isArray(input.expectedFiles)) {
     const seen = new Set(files);
     const missing = input.expectedFiles.filter((f) => !seen.has(f));
     if (missing.length > 0) problems.push(`incomplete discovery: ${missing.length} expected file(s) not reported`);
@@ -155,7 +208,7 @@ export function fileVerdict(file: string, attempts: readonly AttemptResult[]): F
     seen.push(...mine);
     const base = { file, attempts: i + 1, failures: seen };
     if (a.problems.length > 0) return { ...base, outcome: "blocking", longTimeout: false, reason: `attempt ${i + 1}: ${a.problems.join("; ")}` };
-    if (i > 0 && !a.files.includes(file)) return { ...base, outcome: "blocking", longTimeout: false, reason: `attempt ${i + 1} did not report the file` };
+    if (!a.files.includes(file)) return { ...base, outcome: "blocking", longTimeout: false, reason: `attempt ${i + 1} did not report the file` };
     const blocking = mine.find((f) => f.kind === "blocking");
     if (blocking) return { ...base, outcome: "blocking", longTimeout: false, reason: `attempt ${i + 1}: ${blocking.test ?? "file-level"}: ${blocking.signature}` };
     if (mine.length === 0) {

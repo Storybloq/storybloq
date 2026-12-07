@@ -107,9 +107,14 @@ describe("silent seats (section 3.3, option (a))", () => {
   it("S5: a partial record scan or a cut evidence read leaves the seat unknown, and the cut is charged", async () => {
     const { after } = await dispatched();
     expect(seat(classifySeats(records(), from(after), budget(), new Set(), false), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.partial });
-    const b = budget(1);
-    expect(seat(classifySeats(records(), from(after), b, new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.partial });
+    // Cut after both parties: every seat unknown, evidence found before the cut included.
+    const b = budget(3);
+    const cut = classifySeats(records(), from(after), b, new Set(["codex:pen-task"]), true);
+    expect(cut.map((x) => [x.role, x.state, x.reason])).toEqual([["pen", "unknown", SEAT_REASONS.partial], ["worker", "unknown", SEAT_REASONS.partial]]);
     expect(b.exhausted).toBe(true);
+    // Cut inside the parties list: the unread ones are one named unknown entry.
+    const one = classifySeats(records(), from(after), budget(1), new Set(), true);
+    expect(one.map((x) => [x.role, x.state, x.reason])).toEqual([["parties not read", "unknown", SEAT_REASONS.partial], ["pen", "unknown", SEAT_REASONS.partial]]);
   });
 
   it("S6: an attributed row matches by client and anchor only", async () => {
@@ -185,6 +190,65 @@ describe("silent seats (section 3.3, option (a))", () => {
     await new Promise((r) => setTimeout(r, 5));
     const later = new Date().toISOString();
     expect(seat(classifySeats(records(), from(later), budget(), new Set(), true), "worker")).toMatchObject({ state: "silent" });
+  });
+
+  it("E1a: a successor is never silent: an empty carried assignment, no events in the window, and the rebind time absent or the record named by a continuedBy", async () => {
+    const { after } = await dispatched();
+    const base = records().find((x) => x.ref === `this:${id}`)!;
+    // Premise: the same record, not a successor, reads silent.
+    expect(seat(classifySeats([base], from(after), budget(), new Set(), true), "worker").state).toBe("silent");
+    const pred = { kind: "arrangement" as const, rec: { id: "a-pred000000000000", lifecycle: "closed", continuedBy: id }, ref: "this:a-pred000000000000", displayId: "a-pred000000000000", node: "this" };
+    const named = classifySeats([pred, base], from(after), budget(), new Set(), true);
+    expect(seat(named, "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.successor });
+    const noTime = { ...base, rec: { ...base.rec, rebind: { role: "pen", recordedBy: { client: "claude", id: "owner-task" } } } };
+    expect(seat(classifySeats([noTime], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.successor });
+  });
+
+  it("E1b: coverage needs an assignment of the current worker: a retained assignment of a former worker covers nothing", async () => {
+    const { after } = await dispatched();
+    const base = records().find((x) => x.ref === `this:${id}`)!;
+    const parties = (base.rec.parties as any[]).map((p) => (p.role === "worker" ? { ...p, identityAnchor: "new-worker" } : p));
+    const out = classifySeats([{ ...base, rec: { ...base.rec, parties } }], from(after), budget(), new Set(), true);
+    expect(seat(out, "worker")).toMatchObject({ identity: "codex:new-worker", state: "unknown", reason: SEAT_REASONS.noLog });
+  });
+
+  it("E2: an unreadable log is never read as an empty one: events not an array, an entry not a record, an unreadable event time, a malformed receipt", async () => {
+    const { after } = await dispatched();
+    const base = records().find((x) => x.ref === `this:${id}`)!;
+    const cp = base.rec.coordinationCheckpoint as any;
+    const withEvents = (events: unknown) => ({ ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments: cp.assignments.map((x: any) => ({ ...x, events })) } } });
+    const ok = { input: { id: "p", kind: "obligations" }, recordedAt: "2026-01-02T00:00:00.000Z" };
+    for (const r of [
+      withEvents("x"),
+      withEvents([ok, "x"]),
+      withEvents([{ ...ok, recordedAt: "2026-01-02T00:00:00" }]),
+      { ...base, rec: { ...base.rec, communicationReceipts: [...(base.rec.communicationReceipts as any[]), { observedAt: "never" }] } },
+      { ...base, rec: { ...base.rec, coordinationCheckpoint: { ...cp, assignments: "x" } } },
+    ]) {
+      expect(seat(classifySeats([r], from(after), budget(), new Set(), true), "worker")).toMatchObject({ state: "unknown", reason: SEAT_REASONS.unreadable });
+    }
+    // Premise: well-formed events from before the window keep the seat silent.
+    expect(seat(classifySeats([withEvents([ok])], from(after), budget(), new Set(), true), "worker").state).toBe("silent");
+  });
+
+  it("E3: a small budget cannot traverse a large parties array", () => {
+    let reads = 0;
+    const big = new Proxy(new Array(1_000_000).fill({ role: "worker", client: "codex", identityAnchor: "w" }), {
+      get(t, k, r) { if (typeof k === "string" && /^\d+$/.test(k)) reads++; return Reflect.get(t, k, r); },
+    });
+    const rec = { id, lifecycle: "active", parties: big };
+    const b = budget(10);
+    const out = classifySeats([{ kind: "arrangement", rec, ref: `this:${id}`, displayId: id, node: "this" }], window(), b, new Set(), true);
+    expect(reads).toBeLessThanOrEqual(10);
+    expect(b.exhausted).toBe(true);
+    expect(out[0]).toMatchObject({ role: "parties not read", state: "unknown", reason: SEAT_REASONS.partial });
+    expect(out.every((x) => x.state === "unknown")).toBe(true);
+    // The rebind read is charged too: a budget that covers only the parties cuts before it.
+    const rebound = { id, lifecycle: "active", parties: [{ role: "pen", client: "codex", identityAnchor: "pen-task" }, { role: "worker", client: "codex", identityAnchor: "worker-task" }],
+      rebind: { role: "pen", recordedBy: { client: "codex", id: "pen-task" }, at: new Date().toISOString() } };
+    const r2 = classifySeats([{ kind: "arrangement", rec: rebound, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(2), new Set(), true);
+    expect(r2.map((x) => [x.role, x.state, x.reason])).toEqual([["pen", "unknown", SEAT_REASONS.partial], ["worker", "unknown", SEAT_REASONS.partial]]);
+    expect(seat(classifySeats([{ kind: "arrangement", rec: rebound, ref: `this:${id}`, displayId: id, node: "this" }], window(), budget(3), new Set(), true), "pen")).toMatchObject({ state: "active", evidence: "a rebind it recorded" });
   });
 
   it("S10: a closed arrangement has no seats", () => {

@@ -92,7 +92,8 @@
     "storybloq_ticket_meta_unset",
     "storybloq_ticket_next",
     "storybloq_ticket_update",
-    "storybloq_validate"
+    "storybloq_validate",
+    "storybloq_watch"
   ],
   "withheld": {
     "storybloq_bus_ack": "reaches other sessions",

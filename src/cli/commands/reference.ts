@@ -583,6 +583,12 @@ export const COMMANDS: readonly CommandEntry[] = [
     flags: ["--format"],
   },
   {
+    name: "watch",
+    description: "What changed in a window: records, landings, silent seats, owner-owed",
+    usage: "storybloq watch --since <value> [--until <value>] [--node <value>] [--format <json|md>]",
+    flags: ["--since", "--until", "--node", "--format"],
+  },
+  {
     name: "export",
     description: "Self-contained project document for sharing",
     usage: "storybloq export [--phase <value>] [--all] [--format <json|md>]",
@@ -1211,6 +1217,7 @@ export const MCP_TOOLS: readonly McpToolEntry[] = [
   { name: "storybloq_blocker_list", description: "All roadmap blockers with status", params: [] },
   { name: "storybloq_validate", description: "Reference, schema, source-provenance, and loader-independent JSON checks", params: ["format?","integrityOnly?"] },
   { name: "storybloq_recap", description: "Session diff: changes since last snapshot", params: [] },
+  { name: "storybloq_watch", description: "What changed in a window: records, landings, silent seats, owner-owed", params: ["since","until?","node?","format?"] },
   { name: "storybloq_recommend", description: "Context-aware ranked work suggestions", params: ["count?","node?"] },
   { name: "storybloq_snapshot", description: "Save current project state snapshot", params: ["commit?"] },
   { name: "storybloq_export", description: "Self-contained project document", params: ["phase?","all?"] },

@@ -91,6 +91,7 @@ async function runCli(taskLocal = false): Promise<void> {
     registerValidateCommand,
     registerSnapshotCommand,
     registerRecapCommand,
+    registerWatchCommand,
     registerReviewStatsCommand,
     registerExportCommand,
     registerNoteCommand,
@@ -305,6 +306,7 @@ async function runCli(taskLocal = false): Promise<void> {
   cli = registerMigrateCommand(cli);
   cli = registerSnapshotCommand(cli);
   cli = registerRecapCommand(cli);
+  cli = registerWatchCommand(cli);
   cli = registerReviewStatsCommand(cli);
   cli = registerExportCommand(cli);
   cli = registerRecommendCommand(cli);

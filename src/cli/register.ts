@@ -3377,6 +3377,32 @@ export function registerRecapCommand(yargs: Argv): Argv {
 }
 
 // ---------------------------------------------------------------------------
+// watch (ISS-1434): read-only, the project root is discovered without loading
+// ---------------------------------------------------------------------------
+
+export function registerWatchCommand(yargs: Argv): Argv {
+  return yargs.command(
+    "watch",
+    "What changed in a window: records, landings, silent seats, owner-owed",
+    (y) =>
+      addFormatOption(
+        y.option("since", { type: "string", demandOption: true, describe: "Window start: an ISO time or a duration such as 2h or 1d" })
+          .option("until", { type: "string", describe: "Window end (default: now)" })
+          .option("node", { type: "string", describe: "A federation node, \".\" for this board, or \"all\" (orchestrator only)" }),
+      ),
+    async (argv) => {
+      const format = parseOutputFormat(argv.format);
+      const root = (await import("../core/project-root-discovery.js")).discoverProjectRoot();
+      if (!root) { writeOutput(formatError("not_found", "No .story/ project found. Run `storybloq init` first.", format), format); process.exitCode = ExitCode.USER_ERROR; return; }
+      const { runWatch, renderWatch } = await import("./commands/watch.js");
+      const out = renderWatch(await runWatch(root, { since: argv.since as string, until: argv.until as string | undefined, node: argv.node as string | undefined }), format);
+      writeOutput(out.text, format);
+      if (out.isError) process.exitCode = ExitCode.USER_ERROR;
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------
 // review-stats
 // ---------------------------------------------------------------------------
 

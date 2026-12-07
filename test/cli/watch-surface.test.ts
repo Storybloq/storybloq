@@ -1,0 +1,278 @@
+/**
+ * ISS-1434 commit D2: `storybloq watch` and storybloq_watch, through the real
+ * yargs tree and a real MCP client. S1 (the silent seat) through both
+ * surfaces, the acceptance fixture, read-only, errors, federation, runtime.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import yargs, { type Argv } from "yargs";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { initProject } from "../../src/core/init.js";
+import { writeArrangementUnlocked } from "../../src/core/arrangement-loader.js";
+import { coordinateDuet } from "../../src/core/duet-coordination.js";
+import type { DuetOperation } from "../../src/models/duet.js";
+import { WATCH_NOT_SHOWN } from "../../src/core/watch.js";
+import { createCheckpoint } from "../../src/core/checkpoint-lifecycle.js";
+import { CHECKPOINT_SCHEMA_VERSION } from "../../src/core/errors.js";
+import { registerWatchCommand } from "../../src/cli/register.js";
+import { registerAllTools } from "../../src/mcp/tools.js";
+import { git } from "../helpers/git-fixture.js";
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const id = "a-0123456789abcdef";
+const pen = { client: "codex" as const, id: "pen-task" };
+const worker = { client: "codex" as const, id: "worker-task" };
+const dirs: string[] = [];
+let root: string;
+let home: string;
+
+async function newProject(name: string): Promise<string> {
+  const d = await mkdtemp(join(tmpdir(), `watch-surface-${name}-`));
+  dirs.push(d);
+  await initProject(d, { name });
+  return d;
+}
+
+beforeEach(async () => {
+  vi.stubEnv("STORYBLOQ_CLIENT", "codex");
+  vi.stubEnv("CODEX_THREAD_ID", "");
+  home = await mkdtemp(join(tmpdir(), "watch-surface-home-"));
+  dirs.push(home);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("GIT_CONFIG_GLOBAL", join(home, "gitconfig"));
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  root = await newProject("watch");
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+async function tree(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (d: string) => {
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) await walk(p);
+      else out.push(`${p.slice(dir.length)} ${(await stat(p)).mtimeMs} ${createHash("sha256").update(await readFile(p)).digest("hex")}`);
+    }
+  };
+  await walk(dir);
+  return out.sort();
+}
+
+/** The real `storybloq watch` yargs tree, in-process from `cwd`. */
+async function cli(cwd: string, args: string[]): Promise<{ code: number; stdout: string }> {
+  const out: string[] = [];
+  const origOut = process.stdout.write;
+  const origCwd = process.cwd();
+  const origExit = process.exitCode;
+  (process.stdout.write as unknown) = (chunk: string | Uint8Array) => { out.push(String(chunk)); return true; };
+  try {
+    process.chdir(cwd);
+    process.exitCode = undefined;
+    await (registerWatchCommand(yargs(["watch", ...args]) as Argv)).exitProcess(false).fail(false).parseAsync();
+    return { code: (process.exitCode as number | undefined) ?? 0, stdout: out.join("") };
+  } finally {
+    process.stdout.write = origOut;
+    process.chdir(origCwd);
+    process.exitCode = origExit;
+  }
+}
+
+async function mcp(pinned: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+  const server = new McpServer({ name: "storybloq", version: "0.0.0" });
+  registerAllTools(server, pinned);
+  const client = new Client({ name: "watch-test", version: "0.0.0" });
+  const [c, s] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(s), client.connect(c)]);
+  try {
+    const r = await client.callTool({ name: "storybloq_watch", arguments: args }) as { content: { text: string }[]; isError?: boolean };
+    return { text: r.content[0]!.text, isError: r.isError === true };
+  } finally { await client.close(); }
+}
+
+/** An active duet whose worker was assigned before the window and has said nothing since. Returns the window start. */
+async function silentFixture(dir: string): Promise<string> {
+  await writeArrangementUnlocked({
+    id, lifecycle: "active", bounds: ["ISS-1434"],
+    parties: [{ role: "pen", client: pen.client, identityAnchor: pen.id }, { role: "worker", client: worker.client, identityAnchor: worker.id }],
+    gates: [{ name: "plan-review", ackRole: "pen" }], unreachability: { onIrreversibleWork: "hold", onReversibleWork: "proceed" },
+    createdDate: "2026-09-10", updatedAt: "2026-09-10T00:00:00.000Z",
+  } as any, dir);
+  const st = { session: randomUUID(), revision: 0 };
+  const op = async (body: Record<string, unknown>) => {
+    const r = await coordinateDuet(dir, { id, clientTaskId: pen.id, expectedSessionId: st.session, expectedRevision: st.revision, ...body } as DuetOperation) as any;
+    st.revision = r.state.revision;
+    return r;
+  };
+  const started = await op({ action: "start", expectedSessionId: null, mode: "native-return", newSessionId: st.session });
+  await op({ action: "receipt", receipt: { id: "hello", nonce: started.state.nonce, direction: "worker-to-manager", source: worker, destination: pen, mode: "native-return", senderTool: "sender", collectionTool: null, observedAt: new Date().toISOString() } });
+  await op({ action: "assign", assignment: { id: "work-1", scope: "Scope", allowedActions: ["read"], acceptance: ["A1"], nextGate: "pen review" } });
+  await new Promise((r) => setTimeout(r, 5));
+  return new Date().toISOString();
+}
+
+const data = (text: string) => (JSON.parse(text) as { data: any }).data;
+const worker1 = (d: any) => d.seats.find((x: any) => x.role === "worker");
+
+describe("watch surface (ISS-1434 D2)", () => {
+  it("S1 through the CLI: the silent worker, the not-shown statement, json and md, nothing written", async () => {
+    const since = await silentFixture(root);
+    const before = await tree(root);
+    const j = await cli(root, ["--since", since, "--format", "json"]);
+    expect(j.code, j.stdout).toBe(0);
+    const d = data(j.stdout);
+    expect(worker1(d)).toMatchObject({ state: "silent", node: "this" });
+    expect(d.notShown).toBe(WATCH_NOT_SHOWN);
+    expect(d.completeness).toEqual([{ node: "this", state: "complete", reasons: [], counts: "whole" }]);
+    const md = await cli(root, ["--since", since]);
+    expect(md.code).toBe(0);
+    expect(md.stdout).toContain(WATCH_NOT_SHOWN);
+    expect(md.stdout).toMatch(/worker codex:worker-task: silent/);
+    expect(await tree(root)).toEqual(before);
+  });
+
+  it("S1 through MCP: the same result as the CLI, classified a read, nothing written", async () => {
+    const since = await silentFixture(root);
+    const before = await tree(root);
+    const r = await mcp(root, { since, format: "json" });
+    expect(r.isError, r.text).toBe(false);
+    const d = data(r.text);
+    expect(worker1(d)).toMatchObject({ state: "silent" });
+    expect(d.notShown).toBe(WATCH_NOT_SHOWN);
+    const viaCli = data((await cli(root, ["--since", since, "--until", d.window.until, "--format", "json"])).stdout);
+    expect(viaCli.window.until).toBe(d.window.until);
+    expect({ ...d, window: null }).toEqual({ ...viaCli, window: null });
+    const md = await mcp(root, { since });
+    expect(md.text).toContain(WATCH_NOT_SHOWN);
+    expect(await tree(root)).toEqual(before);
+  });
+
+  it("errors: a bad window, an unknown node and --node all off an orchestrator are refused on both surfaces", async () => {
+    for (const [args, code] of [[["--since", "yesterday"], "invalid_input"], [["--since", "1d", "--node", "nope"], "not_found"], [["--since", "1d", "--node", "all"], "invalid_input"]] as const) {
+      const c = await cli(root, [...args, "--format", "json"]);
+      expect(c.code, c.stdout).toBe(1);
+      expect(JSON.parse(c.stdout).error.code, c.stdout).toBe(code);
+      const m = await mcp(root, { since: args[1], ...(args[3] ? { node: args[3] } : {}), format: "json" });
+      expect(m.isError).toBe(true);
+      expect(JSON.parse(m.text).error.code).toBe(code);
+    }
+  });
+
+  it("acceptance: three writers and one landing group by writer, the landing sits under the ticket it names, the silent party and the open checkpoint are listed, and the json keys are stable", async () => {
+    const cfgPath = join(root, ".story", "config.json");
+    const cfg = JSON.parse(await readFile(cfgPath, "utf-8"));
+    await writeFile(cfgPath, JSON.stringify({ ...cfg, schemaVersion: CHECKPOINT_SCHEMA_VERSION, gitState: { ...(cfg.gitState ?? {}), defaultBranch: "main" } }, null, 2));
+    const since = await silentFixture(root);
+    const now = new Date().toISOString();
+    const writers = ["claude:task-a", "claude:task-b", "codex:task-c"];
+    for (const [i, w] of writers.entries()) {
+      const tid = `T-00${i + 1}`;
+      await writeFile(join(root, ".story", "tickets", `${tid}.json`), JSON.stringify({
+        id: tid, title: `Ticket ${i + 1}`, description: "", type: "task", status: "open", phase: null, order: 10 * (i + 1),
+        createdDate: now.slice(0, 10), createdAt: now, createdBy: w, completedDate: null, blockedBy: [], parentTicket: null,
+      }, null, 2));
+    }
+    const cp = await createCheckpoint(root, { title: "Ship it?", description: "", phase: null as never, owner: "owner", content: { kind: "acceptance", criteria: "Screens match", evidenceRefs: [] }, actor: "owner@example.test" });
+    // Commit times are whole seconds: commit in a later second than the window start.
+    await new Promise((r) => setTimeout(r, 1_100));
+    git(root, ["init", "-q", "-b", "main"]);
+    git(root, ["config", "user.email", "t@example.com"]);
+    git(root, ["config", "user.name", "T"]);
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-q", "-m", "T-002 fix the thing"]);
+    const sha = git(root, ["rev-parse", "HEAD"]);
+    git(root, ["update-ref", "refs/remotes/origin/main", sha]);
+    git(root, ["remote", "add", "origin", "https://example.invalid/x/y.git"]);
+    const r = await cli(root, ["--since", since, "--format", "json"]);
+    expect(r.code, r.stdout).toBe(0);
+    const d = data(r.stdout);
+    expect(Object.keys(d)).toEqual(["window", "activity", "seats", "landings", "graph", "counts", "completeness", "ownerOwed", "warnings", "notShown"]);
+    expect(d.completeness[0], JSON.stringify(d.completeness)).toMatchObject({ state: "complete" });
+    const byWriter = Object.fromEntries(d.activity.writers.items.map((g: any) => [g.writer, g.count]));
+    for (const w of writers) expect(byWriter[w], JSON.stringify(d.activity.writers.items)).toBe(1);
+    const landing = d.landings.find((l: any) => l.key.sha === sha);
+    expect(landing, JSON.stringify(d.graph) + JSON.stringify(d.landings)).toMatchObject({ source: "graph", items: [{ ref: "this:T-002", displayId: "T-002" }] });
+    expect(worker1(d)).toMatchObject({ state: "silent" });
+    expect(d.ownerOwed.map((o: any) => o.ref)).toEqual([`this:${cp.id}`]);
+    const md = (await cli(root, ["--since", since])).stdout;
+    expect(md).toContain("[T-002]");
+    expect(md).toMatch(/## Owner-owed: 1 pending/);
+  });
+
+  it("--node all: this board and every readable node, an unreadable node listed with its reason and counted nowhere", async () => {
+    const alpha = await newProject("alpha");
+    const cfgPath = join(root, ".story", "config.json");
+    const cfg = JSON.parse(await readFile(cfgPath, "utf-8"));
+    const node = (path: string) => ({ path, health: "grey", dependsOn: [], stack: "", role: "", summary: "" });
+    // broken resolves, but its board cannot be loaded.
+    const broken = await newProject("broken");
+    await writeFile(join(broken, ".story", "config.json"), "{ not json");
+    await writeFile(cfgPath, JSON.stringify({ ...cfg, type: "orchestrator", nodes: { alpha: node(alpha), broken: node(broken), ghost: node(join(home, "missing")) } }, null, 2));
+    const since = await silentFixture(alpha);
+    const before = [await tree(root), await tree(alpha)];
+    const r = await cli(root, ["--since", since, "--node", "all", "--format", "json"]);
+    expect(r.code, r.stdout).toBe(0);
+    const d = data(r.stdout);
+    expect(d.completeness.map((c: any) => c.node)).toEqual(["this", "alpha"]);
+    expect(d.seats.find((x: any) => x.role === "worker")).toMatchObject({ node: "alpha", state: "silent" });
+    expect(d.federation.nodesUnavailable.map((x: any) => x.node)).toEqual(["broken", "ghost"]);
+    expect(d.federation.nodesUnavailable[0].reason).toMatch(/^not read: /);
+    expect(d.federation.nodesUnavailable[1].reason.length).toBeGreaterThan(0);
+    expect(d.federation.totals).toBeNull();
+    // One node by name.
+    const one = data((await cli(root, ["--since", since, "--node", "alpha", "--format", "json"])).stdout);
+    expect(one.completeness.map((c: any) => c.node)).toEqual(["alpha"]);
+    expect(worker1(one)).toMatchObject({ node: "alpha", state: "silent" });
+    expect([await tree(root), await tree(alpha)]).toEqual(before);
+    // With a scan cache: its totals, its timestamp, the cache itself untouched.
+    const at = "2026-12-06T01:02:03.000Z";
+    await writeFile(join(root, ".story", "federation-cache.json"), JSON.stringify({ lastScanTimestamp: at, nodes: {
+      alpha: { reachable: true, countingContract: 2, ticketCount: 3, openTickets: 2, completeTickets: 1, deliveredTickets: 0, withdrawnTickets: 0, issueCount: 0, openIssues: 0 },
+      ghost: { reachable: false, unreachableReason: "path missing at scan" },
+    } }, null, 2));
+    const cached = await tree(root);
+    const f = data((await cli(root, ["--since", since, "--node", "all", "--format", "json"])).stdout).federation;
+    expect(f.asOf).toBe(at);
+    expect(f.totals, JSON.stringify(f)).not.toBeNull();
+    expect(f.totals, JSON.stringify(f.totals)).toMatchObject({ totalTickets: 3, totalOpenTickets: 2, totalCompleteTickets: 1 });
+    expect(f.nodesUnavailable.map((x: any) => x.node)).toEqual(["broken", "ghost"]);
+    expect(await tree(root)).toEqual(cached);
+  });
+
+  it("--node . is this board, on any project", async () => {
+    const since = await silentFixture(root);
+    const a = data((await cli(root, ["--since", since, "--node", ".", "--format", "json"])).stdout);
+    const b = data((await cli(root, ["--since", since, "--until", a.window.until, "--format", "json"])).stdout);
+    expect(a.completeness.map((c: any) => c.node)).toEqual(["this"]);
+    expect({ ...a, window: null }).toEqual({ ...b, window: null });
+  });
+
+  it("runtime: a 1000-record board answers well under the loose bound", async () => {
+    const dir = join(root, ".story", "tickets");
+    await mkdir(dir, { recursive: true });
+    const now = new Date().toISOString();
+    for (let i = 1; i <= 1000; i++) {
+      await writeFile(join(dir, `T-${String(i).padStart(4, "0")}.json`), JSON.stringify({
+        id: `T-${String(i).padStart(4, "0")}`, title: `T ${i}`, description: "", type: "task", status: "open", phase: null, order: i,
+        createdDate: now.slice(0, 10), createdAt: now, createdBy: `claude:w${i % 3}`, completedDate: null, blockedBy: [], parentTicket: null,
+      }));
+    }
+    const t0 = performance.now();
+    const r = await cli(root, ["--since", "1d", "--format", "json"]);
+    const ms = performance.now() - t0;
+    expect(r.code).toBe(0);
+    expect(data(r.stdout).activity.rows.ticket).toBe(1000);
+    expect(data(r.stdout).counts[0].tickets.total ?? 1000).toBeGreaterThanOrEqual(1000);
+    console.log(`WATCH_MS ${Math.round(ms)}`);
+    // Asserted loosely (the acceptance says one second; a loaded CI box gets slack).
+    expect(ms).toBeLessThan(5_000);
+  });
+});

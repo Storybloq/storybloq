@@ -22,7 +22,7 @@ function extractNodeEntries(
   );
 }
 
-function reconstructFromCache(
+export function reconstructFromCache(
   cache: FederationCache,
   config: Config,
 ): FederationState | null {

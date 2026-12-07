@@ -476,6 +476,9 @@ describe("tool description contract (T-460)", () => {
     // the ruling_list status values, asQuestion and context, and
     // storybloq_ruling_current), measured on its own base: 90,513 bytes at
     // 9e13823a, 91,978 at the T-567 head (cost 1,465). Ceiling unchanged.
+    // ISS-1434 adds storybloq_watch (2026-12-06): 97,542 with it, 96,926
+    // without (the tool is 616 bytes: since, until, node, format and a
+    // one-line description). Ceiling unchanged.
     expect(bytes).toBeLessThan(99_000);
   });
 
@@ -552,6 +555,8 @@ describe("tool description contract (T-460)", () => {
     // now, a read an agent needs while enriching a spec.
     // ISS-1509 adds storybloq_issue_append (96 -> 97): a finding added to an
     // issue that already exists instead of a duplicate.
-    expect(result.tools.length).toBe(97);
+    // ISS-1434 adds storybloq_watch (97 -> 98): what changed in a window, the
+    // read an agent needs to see a silent seat or a landing without polling.
+    expect(result.tools.length).toBe(98);
   });
 });

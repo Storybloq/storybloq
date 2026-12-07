@@ -17,6 +17,9 @@ const ENV_CALL = /\benv\s*:\s*(\w+)\.env\(/g;
  * `E2ECliFixture.create(` (with or without await), or declared with the type
  * `E2ECliFixture` (a parameter or a `let` filled later). An `.env()` on any
  * other object, e.g. `{ env: () => process.env }`, isolates nothing.
+ * Residual, stated: a name typed E2ECliFixture is trusted by its type; the
+ * class has a private constructor, so an object literal does not satisfy it
+ * under tsc.
  */
 export function fixtureNames(src: string): Set<string> {
   const names = new Set<string>();

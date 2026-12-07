@@ -5,7 +5,7 @@
  * fixture; nothing spawns the CLI and nothing under the real home is touched.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git as fixtureGit } from "../../helpers/git-fixture.js";
@@ -210,6 +210,48 @@ describe("T1: the removal is bound to the captured entry", () => {
       if (format === "json") expect(JSON.parse(value.output).data.commit).toEqual({ requested: true, made: false, reason: expect.stringMatching(/nothing was committed/) });
       else expect(value.output).toMatch(/--commit was requested but unregistration is incomplete, so nothing was committed/);
     }
+  });
+});
+
+describe("Y1: success needs an affirmative detached observation", () => {
+  for (const [label, act] of [
+    ["unreadable", (node: string) => { const p = join(node, ".story", "config.json"); chmodSync(p, 0o000); locked.push(p); }],
+    ["malformed", (node: string) => writeFileSync(join(node, ".story", "config.json"), "{")],
+  ] as const) {
+    it(`a node config made ${label} after the unlink: non-zero, unknown kept in the text`, async () => {
+      const { root, node } = await registered();
+      const r = await unregisterNode(root, "app", {}, { betweenSteps: () => act(node) });
+      if (!("steps" in r)) throw new Error("refused early");
+      expect(r).toMatchObject({ ok: false, steps: { node: { outcome: "unlinked" }, root: { outcome: "removed" } }, observed: { relationship: "unknown" }, membership: { state: "absent" } });
+      expect(r.remaining).toMatch(/could not be confirmed \(node: unknown/);
+    });
+  }
+});
+
+describe("Y2: the root removal is bound to the entry's current target", () => {
+  it("a symlinked entry retargeted between the steps is refused, not removed", async () => {
+    const { root, node, base } = await registered();
+    const link = join(base, "app-link");
+    symlinkSync(node, link);
+    await setNodes(root, { app: { path: link } });
+    const other = await board(join(base, "other-app"), "npm", "other");
+    const r = await unregisterNode(root, "app", {}, { betweenSteps: () => { unlinkSync(link); symlinkSync(other, link); } });
+    if (!("steps" in r)) throw new Error("refused early");
+    expect(r).toMatchObject({ ok: false, steps: { root: { outcome: "refused", reason: expect.stringMatching(/now identifies a different directory/) } } });
+    expect(nodesOf(root).app?.path).toBe(link);
+  });
+
+  it("a directory replaced at the same path between the steps is refused, not removed", async () => {
+    const { root, node, base } = await registered();
+    const r = await unregisterNode(root, "app", {}, {
+      betweenSteps: async () => {
+        renameSync(node, join(base, "app-old"));
+        await board(node, "npm", "app");
+      },
+    });
+    if (!("steps" in r)) throw new Error("refused early");
+    expect(r).toMatchObject({ ok: false, steps: { root: { outcome: "refused", reason: expect.stringMatching(/different directory/) } } });
+    expect(nodesOf(root).app).toBeDefined();
   });
 });
 

@@ -586,6 +586,24 @@ export async function unregisterNode(
     if (!Object.hasOwn(nodes, name)) return { ok: false, reason: `the entry "${name}" was removed by another command` };
     const now = (nodes[name] as { path?: unknown } | null)?.path;
     if (now !== snapshotPath) return { ok: false, reason: `the entry "${name}" was replaced (it now names ${String(now)}); it was not removed` };
+    // Y2: the same string can name a different repository (a retargeted link,
+    // a directory replaced at the same path). When the target was reachable at
+    // the start, its CURRENT canonical target and directory identity must be
+    // the captured ones. A target unreachable from the start (--root-only) is
+    // bound by the path string alone, as captured.
+    if (node) {
+      const target = entryReal(root.real, { path: now });
+      let same = false;
+      if (target === node.real) {
+        try {
+          const st = statSync(target);
+          same = st.dev === node.dev && st.ino === node.ino;
+        } catch {
+          same = false;
+        }
+      }
+      if (!same) return { ok: false, reason: `the entry "${name}" now identifies a different directory (${target ?? "unresolvable"}) than when unregister started; it was not removed` };
+    }
     const check = removalCheck(nodes, tickets, name, opts);
     if (!check.ok) return { ok: false, reason: check.reason, conflict: true };
     return { ok: true, nodes };
@@ -654,14 +672,18 @@ export async function unregisterNode(
 
   const membership = observeMembership(root.real, name, node?.real ?? nodeReal ?? "");
   const observed = node ? observeRelationship(node.real, root.real) : null;
-  const detached = membership.state === "absent" && (observed === null || observed.relationship !== "linked" || opts.rootOnly === true);
-  const ok = detached && rootStep.outcome === "removed";
+  // Y1: success needs an AFFIRMATIVE detached observation of the node; a node
+  // that is missing or unreadable is accepted only under explicit --root-only.
+  const affirmative = observed !== null && observed.relationship === "unlinked";
+  const ok = membership.state === "absent" && rootStep.outcome === "removed" && (affirmative || opts.rootOnly === true);
   let remaining = "nothing";
   const finish: string[] = [];
   if (!ok) {
-    if (membership.state === "listed" && observed?.relationship !== "linked") {
+    if (membership.state === "listed" && observed?.relationship === "unlinked") {
       remaining = "root-only: the node no longer points here but this root still lists it";
-      if (membership.state === "listed" && rootStep.outcome !== "refused") finish.push(`storybloq node unregister ${shellQuote(name)}   (from ${shellQuote(root.real)})`);
+      if (rootStep.outcome !== "refused") finish.push(`storybloq node unregister ${shellQuote(name)}   (from ${shellQuote(root.real)})`);
+    } else if (membership.state === "absent" && rootStep.outcome === "removed") {
+      remaining = `this root's entry was removed, but the node's state could not be confirmed (node: ${observed?.relationship ?? "not reached"}${observed?.detail ? `, ${observed.detail}` : ""}); check its .story/config.json and run \`storybloq node unlink\` there if it still points here`;
     } else if (membership.state === "redirected") {
       remaining = `the name "${name}" now points at ${membership.detail}; it was not removed`;
     } else {

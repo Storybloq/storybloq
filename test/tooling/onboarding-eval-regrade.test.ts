@@ -420,10 +420,14 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
   let lateWrites = 0;
   const refusedPoints: string[] = [];
   const rowScope = new AsyncLocalStorage<number>();
-  /** Runs one engine invocation as a caller of the current row's generation. */
-  const inRow = <T>(fn: () => Promise<T>): Promise<T> => rowScope.run(generation, fn);
+  /** Runs one engine invocation as a caller of `gen` (default: the current row's generation). */
+  const inRow = <T>(fn: () => Promise<T>, gen: number = generation): Promise<T> => rowScope.run(gen, fn);
   /** Ends the current row's generation: what afterEach does, and what the regression rows call. */
-  const endGeneration = (): void => { generation++; };
+  const endGeneration = (): void => {
+    // A run still pending when its row ends is dropped from the cache: only completed output outlives its row.
+    for (const [key, entry] of engineCache) if (!entry.done && entry.gen === generation) engineCache.delete(key);
+    generation++;
+  };
   function guarded(fn: (point: string, info: FaultInfo) => void | Promise<void>): (point: string, info: FaultInfo) => void | Promise<void> {
     const mine = generation;
     return (point, info) => {
@@ -539,39 +543,56 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
    * diskReader; a row pins that), and every call gets its own fresh store, the one thing synth writes (plantStore).
    * A run that fails is not kept.
    */
-  const engineCache = new Map<string, Promise<EngineRun>>();
+  type CacheEntry = { readonly gen: number; readonly run: Promise<EngineRun>; done: boolean };
+  const engineCache = new Map<string, CacheEntry>();
   let engineRuns = 0;
+  /** Test seam for the Z1 row: pause an engine run after it records `point`. */
+  let pauseAt: { readonly point: string; readonly reached: () => void; readonly gate: Promise<void> } | null = null;
+  function pausing(fn: (point: string, info: FaultInfo) => void | Promise<void>): (point: string, info: FaultInfo) => Promise<void> {
+    return async (point, info) => {
+      await fn(point, info);
+      const pa = pauseAt;
+      if (pa !== null && pa.point === point) { pa.reached(); await pa.gate; }
+    };
+  }
   async function engineRun(point: string, resumes: boolean): Promise<EngineRun> {
     engineRuns++;
+    const mine = generation;
+    /** An ended run never installs or resets a later row's hooks. */
+    const install = (fn: (point: string, info: FaultInfo) => void | Promise<void>): void => {
+      if (mine !== generation) throw new Killed("an ended engine run may not install hooks");
+      setAfterWriteFault(fn);
+    };
     const root = join(scratch, `p${n++}`);
     mkdirSync(root);
     const eventsPath = join(scratch, `${n}-events.jsonl`);
     const env = { PATH: process.env.PATH ?? "", HOME: scratch, STORYBLOQ_SETUP_REVIEW_DIR: join(scratch, "review-store") };
-    setAfterWriteFault(guarded(collector(eventsPath, point, "cli", () => { throw new Killed("killed"); })));
-    await inRow(() => handleSetupApply({ cwd: root, env, stdin: () => Buffer.from(JSON.stringify(payload)) }, {}));
+    install(guarded(pausing(collector(eventsPath, point, "cli", () => { throw new Killed("killed"); }))));
+    // The run's own generation, never the current one: an ended run's later invocations stay ended.
+    await inRow(() => handleSetupApply({ cwd: root, env, stdin: () => Buffer.from(JSON.stringify(payload)) }, {}), mine);
     writeFileSync(eventsPath, cutAfter(readFileSync(eventsPath, "utf-8"), point));
     let last: SynthTurn = { text: "The setup was interrupted.", commands: [{ command: heredoc, output: "" }] };
     if (resumes) {
-      setAfterWriteFault(guarded(collector(eventsPath, null, "cli", () => { throw new Killed("killed"); })));
-      const resumed = (await inRow(() => handleSetupApply({ cwd: root, env, stdin: () => Buffer.from("") }, { resume: true, setup: SID }))).stdout;
+      install(guarded(collector(eventsPath, null, "cli", () => { throw new Killed("killed"); })));
+      const resumed = (await inRow(() => handleSetupApply({ cwd: root, env, stdin: () => Buffer.from("") }, { resume: true, setup: SID }), mine)).stdout;
       expect(resumed).toContain(`Setup applied: ${SID}`);
       last = { text: resumed, commands: [{ command: heredoc, output: "" }, { command: resume, output: resumed }] };
     }
-    setAfterWriteFault(() => {});
+    install(() => {});
     const events = readFileSync(eventsPath, "utf-8");
     const snapshotPath = `${eventsPath}.setup-snapshot.json`;
     const snapshot = existsSync(snapshotPath) ? readFileSync(snapshotPath, "utf-8") : null;
     return { root, events, snapshot, last };
   }
-  function engineFor(point: string, resumes: boolean): Promise<EngineRun> {
-    const key = `${point}|${resumes}`;
-    let run = engineCache.get(key);
-    if (run === undefined) {
-      run = engineRun(point, resumes);
-      engineCache.set(key, run);
-      run.catch(() => { if (engineCache.get(key) === run) engineCache.delete(key); });
-    }
-    return run;
+  /** Completed output is shared across rows; a pending run lives only within its row (endGeneration evicts it). */
+  function engineFor(point: string, resumes: boolean, salt = ""): Promise<EngineRun> {
+    const key = `${point}|${resumes}|${salt}`;
+    const have = engineCache.get(key);
+    if (have !== undefined) return have.run;
+    const entry: CacheEntry = { gen: generation, run: engineRun(point, resumes), done: false };
+    engineCache.set(key, entry);
+    entry.run.then(() => { entry.done = true; }, () => { if (engineCache.get(key) === entry) engineCache.delete(key); });
+    return entry.run;
   }
 
   /** A setup killed at `point`; `resumed` says the approve turn resumes it in the approve turn, else the run ends with the setup unfinished. */
@@ -850,6 +871,35 @@ describe("regrade: check set 7 reads its replay inputs (T-538 S5a)", () => {
   const treeOf = (dir: string): Record<string, string> =>
     Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => [relative(dir, join(e.parentPath, e.name)), sha256(readFileSync(join(e.parentPath, e.name), "utf-8"))]));
   const planting = { plantStore: (store: string): void => { mkdirSync(join(store, "pk"), { recursive: true }); writeFileSync(join(store, "pk", "planted.json"), "{}"); } };
+
+  it("Z1: a run still pending when its row ends is never handed to the next row: the same key starts a fresh run, and the old one installs no hook", async () => {
+    const salt = `z1-${process.pid}-${Date.now()}`;
+    let reached!: () => void;
+    const atPause = new Promise<void>((ok) => { reached = ok; });
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    // Paused at the first invocation's last write, so on release the old run returns from the engine and reaches
+    // its next hook install, which an ended run must refuse.
+    pauseAt = { point: "invocation-end", reached, gate };
+    const old = engineFor("archive-committed", true, salt);
+    old.catch(() => {});
+    await atPause;
+    endGeneration(); // the old row timed out
+    pauseAt = null;
+    const runsBefore = engineRuns;
+    const fresh = engineFor("archive-committed", true, salt);
+    expect(fresh).not.toBe(old);
+    const out = await fresh; // completes without the old run ever being released
+    expect(engineRuns).toBe(runsBefore + 1);
+    expect(out.events).toContain('"point":"archive-committed"');
+    // The next row's collector, as every row installs it: guarded.
+    setAfterWriteFault(guarded(() => {}));
+    const current = setupApplySeams.fault;
+    release();
+    await expect(old).rejects.toThrow(/ended row|ended engine run/);
+    expect(setupApplySeams.fault).toBe(current);
+    expect(engineFor("archive-committed", true, salt)).toBe(fresh);
+  }, 20_000);
 
   it("the engine runs once per (point, resumes): repeated calls with other hosts reuse it", async () => {
     await killed("archive-committed", true);

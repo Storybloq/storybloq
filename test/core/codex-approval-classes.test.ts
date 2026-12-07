@@ -7,7 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { initProject } from "../../src/core/init.js";
 import { CODEX_READ_ONLY_APPROVAL_TOOLS } from "../../src/cli/commands/setup-skill.js";
-import { CODEX_APPROVABLE_WRITE_TOOLS, CODEX_NEVER_PREAPPROVED_TOOLS, CODEX_UNLISTED_READ_TOOLS } from "../../src/core/codex-approval-classes.js";
+import { CODEX_APPROVABLE_WRITE_TOOLS, CODEX_NEVER_PREAPPROVED_TOOLS, CODEX_UNLISTED_READ_TOOLS, CODEX_WRITE_TOOL_TRAITS } from "../../src/core/codex-approval-classes.js";
 import { HIDDEN_LEGACY_TOOLS, WRITE_FAMILIES } from "../../src/core/write-families.js";
 
 export async function registeredToolNames(): Promise<string[]> {
@@ -50,5 +50,23 @@ describe("ISS-1489: Codex approval classes", () => {
 
   it("every class 3 entry carries a reason", () => {
     for (const [name, reason] of Object.entries(CODEX_NEVER_PREAPPROVED_TOOLS)) expect(reason.trim().length, name).toBeGreaterThan(10);
+  });
+
+  it("B1: every class 2 tool states whether it accepts commit and whether it creates an id; commit matches the registered schema", async () => {
+    expect(Object.keys(CODEX_WRITE_TOOL_TRAITS).sort()).toEqual([...CODEX_APPROVABLE_WRITE_TOOLS].sort());
+    const root = await mkdtemp(join(tmpdir(), "codex-traits-"));
+    try {
+      await initProject(root, { name: "traits" });
+      const server = new McpServer({ name: "t", version: "0" });
+      registerAllTools(server, root);
+      const registered = (server as unknown as { _registeredTools: Record<string, { inputSchema?: unknown }> })._registeredTools;
+      for (const tool of CODEX_APPROVABLE_WRITE_TOOLS) {
+        const schema = registered[tool]!.inputSchema as { shape?: Record<string, unknown> } | Record<string, unknown> | undefined;
+        const shape = (schema && "shape" in schema && schema.shape ? schema.shape : schema ?? {}) as Record<string, unknown>;
+        expect(CODEX_WRITE_TOOL_TRAITS[tool]!.commit, tool).toBe("commit" in shape);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

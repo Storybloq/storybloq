@@ -114,6 +114,55 @@ export const CODEX_NEVER_PREAPPROVED_TOOLS: Readonly<Record<string, string>> = O
   storybloq_autonomous_guide: "start runs the project's configured test command in a shell and starts a background liveness process",
 });
 
+/**
+ * ISS-1489 B1: which residual each class-2 tool can trigger. `commit`: the
+ * tool accepts `commit: true` (R-a, commit hooks). `createsId`: the tool
+ * allocates a display id, which on a git-refs team board pushes an id ref
+ * (R-b). Every class-2 tool must have an entry; the every-tool test checks
+ * `commit` against the registered schema.
+ */
+export const CODEX_WRITE_TOOL_TRAITS: Readonly<Record<string, { readonly commit: boolean; readonly createsId: boolean }>> = Object.freeze({
+  storybloq_arrangement_coordinate: { commit: true, createsId: false },
+  storybloq_arrangement_create: { commit: true, createsId: false },
+  storybloq_arrangement_rebind: { commit: true, createsId: false },
+  storybloq_arrangement_update: { commit: true, createsId: false },
+  storybloq_bus_ack: { commit: false, createsId: false },
+  storybloq_bus_redeliver: { commit: false, createsId: false },
+  storybloq_bus_send: { commit: false, createsId: false },
+  storybloq_bus_thread_update: { commit: false, createsId: false },
+  storybloq_capability_check: { commit: false, createsId: false },
+  storybloq_capability_write: { commit: true, createsId: false },
+  storybloq_checkpoint_evidence: { commit: true, createsId: false },
+  storybloq_checkpoint_write: { commit: true, createsId: false },
+  storybloq_earmark_write: { commit: true, createsId: false },
+  storybloq_gate_ack_contest: { commit: true, createsId: false },
+  storybloq_gate_ack_create: { commit: true, createsId: false },
+  storybloq_handover_create: { commit: true, createsId: false },
+  storybloq_issue_append: { commit: true, createsId: false },
+  storybloq_issue_create: { commit: true, createsId: true },
+  storybloq_issue_meta_set: { commit: true, createsId: false },
+  storybloq_issue_meta_unset: { commit: true, createsId: false },
+  storybloq_issue_update: { commit: true, createsId: false },
+  storybloq_lesson_create: { commit: true, createsId: true },
+  storybloq_lesson_reinforce: { commit: true, createsId: false },
+  storybloq_lesson_update: { commit: true, createsId: false },
+  storybloq_note_create: { commit: true, createsId: true },
+  storybloq_note_update: { commit: true, createsId: false },
+  storybloq_phase_create: { commit: true, createsId: false },
+  storybloq_projection_write: { commit: true, createsId: false },
+  storybloq_receipt_add: { commit: true, createsId: false },
+  storybloq_review_lenses_prepare: { commit: false, createsId: false },
+  storybloq_review_lenses_synthesize: { commit: false, createsId: true },
+  storybloq_ruling_write: { commit: true, createsId: false },
+  storybloq_session_milestone: { commit: false, createsId: false },
+  storybloq_snapshot: { commit: true, createsId: false },
+  storybloq_term_write: { commit: true, createsId: false },
+  storybloq_ticket_create: { commit: true, createsId: true },
+  storybloq_ticket_meta_set: { commit: true, createsId: false },
+  storybloq_ticket_meta_unset: { commit: true, createsId: false },
+  storybloq_ticket_update: { commit: true, createsId: false },
+});
+
 /** What `--approve-writes` pre-approves beyond Storybloq's own records (the residuals above), in plain words. */
 export const CODEX_WRITE_RESIDUALS: readonly string[] = Object.freeze([
   "A write that asks to commit makes a git commit, which runs this repository's commit hooks outside Codex's sandbox.",

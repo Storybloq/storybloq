@@ -31,7 +31,7 @@
  */
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import { CODEX_APPROVABLE_WRITE_TOOLS } from "../codex-approval-classes.js";
+import { CODEX_APPROVABLE_WRITE_TOOLS, CODEX_WRITE_TOOL_TRAITS } from "../codex-approval-classes.js";
 import { sanitizeDisplayText } from "../display-text.js";
 import { okCheck, adviseCheck, skipCheck, type HealthCheck, type HealthContext, type HealthDeps } from "./types.js";
 
@@ -51,6 +51,8 @@ export interface ScopeVerdict {
   readonly missing: readonly string[];
   readonly explicit: readonly { tool: string; source: Source }[];
   readonly unrecognised: readonly { tool: string; source: Source }[];
+  /** Enabled tools whose effective approval mode is approve. */
+  readonly approved: readonly string[];
 }
 
 export type ServerState = "absent" | "disabled" | "registered" | "malformed";
@@ -89,17 +91,18 @@ export function codexApprovalScopes(doc: Table, tools: readonly string[] = CODEX
     const missing: string[] = [];
     const explicit: { tool: string; source: Source }[] = [];
     const unrecognised: { tool: string; source: Source }[] = [];
+    const approved: string[] = [];
     for (const tool of tools) {
       if (disabled.has(tool) || (enabled !== null && !enabled.has(tool))) continue;
       const entry = perTool[tool];
       const own = isTable(entry) ? entry.approval_mode : undefined;
       const [value, source]: [unknown, Source] = own !== undefined ? [own, "tool"] : [serverDefault, "server default"];
       if (value === undefined) missing.push(tool);
-      else if (value === "approve") continue;
+      else if (value === "approve") approved.push(tool);
       else if (typeof value === "string" && RESTRICTING_MODES.has(value)) explicit.push({ tool, source });
       else unrecognised.push({ tool, source });
     }
-    return { scope, missing, explicit, unrecognised };
+    return { scope, missing, explicit, unrecognised, approved };
   });
 }
 
@@ -127,13 +130,21 @@ function boardPushesIdRefs(ctx: HealthContext, deps: HealthDeps): boolean {
 }
 
 /**
- * The residual line for scopes where writes ARE pre-approved under policy
- * never (R-a always; R-b only when this board pushes id refs). Whether the
- * repository has commit hooks is not checked, and the line says so.
+ * B1: the residual lines, per behaviour. A scope counts for a residual when
+ * at least one ENABLED tool it approves can trigger it (partial approval
+ * included): commit hooks for any approved tool that accepts `commit`, the
+ * id-ref push for any approved id-creating tool, and the push only on a
+ * git-refs team board. Whether the repository has hooks is not checked.
  */
-export function residualLine(scopes: readonly string[], pushesIdRefs: boolean): string {
-  const pushes = pushesIdRefs ? " Creating an item also pushes an id ref to the configured remote, which runs its pre-push hook (this board uses git-refs ids)." : "";
-  return `Pre-approved Storybloq writes in ${scopes.join(", ")} run this repository's git commit hooks when a write asks to commit (whether hooks exist is not checked).${pushes}`;
+export function residualLine(verdicts: readonly ScopeVerdict[], pushesIdRefs: boolean): string {
+  const scopesWhere = (trait: "commit" | "createsId") =>
+    verdicts.filter((v) => v.approved.some((t) => CODEX_WRITE_TOOL_TRAITS[t]?.[trait] === true)).map((v) => v.scope);
+  const commit = scopesWhere("commit");
+  const push = pushesIdRefs ? scopesWhere("createsId") : [];
+  const lines: string[] = [];
+  if (commit.length > 0) lines.push(`Pre-approved Storybloq writes in ${commit.join(", ")} run this repository's git commit hooks when a write asks to commit (whether hooks exist is not checked).`);
+  if (push.length > 0) lines.push(`Pre-approved creates in ${push.join(", ")} push an id ref to the configured remote, which runs its pre-push hook (this board uses git-refs ids).`);
+  return lines.join(" ");
 }
 
 const named = (list: readonly { tool: string; source: Source }[]): string =>
@@ -168,11 +179,15 @@ export async function checkCodexApprovals(ctx: HealthContext, deps: HealthDeps):
   const count = (pick: (v: ScopeVerdict) => number) => Math.max(0, ...verdicts.map(pick));
   const detail = { path, scopes: verdicts.length, missing: count((v) => v.missing.length), explicit: count((v) => v.explicit.length), unrecognised: count((v) => v.unrecognised.length) };
   const refusing = verdicts.filter((v) => v.missing.length + v.explicit.length > 0);
-  const approvedScopes = verdicts.filter((v) => v.missing.length + v.explicit.length + v.unrecognised.length === 0).map((v) => v.scope);
-  const residual = approvedScopes.length > 0 ? ` ${residualLine(approvedScopes, boardPushesIdRefs(ctx, deps))}` : "";
+  const residualText = residualLine(verdicts, boardPushesIdRefs(ctx, deps));
+  const residual = residualText === "" ? "" : ` ${residualText}`;
   const unknownOnly = verdicts.filter((v) => v.unrecognised.length > 0);
   if (refusing.length === 0 && unknownOnly.length === 0) {
-    const why = verdicts.length === 0 ? "it sets no approval policy of never" : "every Storybloq write tool is approved or excluded in each scope with approval policy never";
+    const why = verdicts.length === 0
+      ? "it sets no approval policy of never"
+      : verdicts.every((v) => v.approved.length === 0)
+        ? "no Storybloq write tool is enabled in any scope with approval policy never"
+        : "every enabled Storybloq write tool is approved in each scope with approval policy never";
     return okCheck(ID, `The Codex config at ${path} lets Storybloq writes through: ${why}.${residual} ${NOT_CHECKED}`, detail);
   }
   if (refusing.length === 0) {

@@ -74,8 +74,8 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **capability check** (--stamp?, --stamp-all?, --clear-pending?, --fetch?, --format?) - Check every capability against HEAD; --stamp re-records the checkpoint after re-reading an entry. Refused for a structural finding, which a new sha would hide
 - **capability defer <id>** (--note, --issue?, --format?, --commit?) - Record owed work on a capability as a pending note: it stays current, renders pending first, and a stamp is refused until --clear-pending
 - **capability restore <id>** (--from, --expect, --format?, --commit?) - Restore one capability entry to its projection at --from, refused unless it still matches its --expect projection. Rewrites only that entry, never deletes
-- **projection write** (--format?, --commit?) - Regenerate the decisions projection the Mac app reads, with a full freshness check; ruling, capability and term writes and the CLI status refresh it structurally
-- **term list** (--core?, --thin?, --digest?, --format?) - List the glossary: what a word means here, and what it is not. Advisory throughout, so nothing here renames, rewrites or refuses on a term
+- **projection write** (--format?, --commit?) - Regenerate the decisions projection the Mac app reads, with a full freshness check; ruling, capability and term writes and CLI status refresh it
+- **term list** (--core?, --thin?, --digest?, --format?) - List the glossary: what a word means here, and what it is not. Advisory: nothing here renames, rewrites or refuses on a term
 - **term get <id>** (--format?) - Show one term: its definition, the distinction that matters, and the capabilities and rulings behind it
 - **term match** (--text, --format?) - Which glossary terms appear in a piece of text. Whole-word and case-insensitive; a match SUGGESTS a term and changes nothing
 - **term check** (--format?) - Check every term's capability and ruling links, and flag the thin entries: no distinction, or no capability link
@@ -97,7 +97,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **ruling complete <id>** (--reason, --client-task-id?, --format?, --commit?) - Record an accepted ruling as spent; it stays accepted but no longer binds
 - **ruling expire <id>** (--reason, --date?, --client-task-id?, --format?, --commit?) - End an accepted ruling as expired (today or --date)
 - **duet spawn** (--name?, --pen?, --bounds?, --arrangement?, --model?, --dir?, --role?, --permission-mode?, --terminal?, --auto-load?, --pen-task-id?, --continue?, --print?, --recover?, --open-line?, --format?) - Start a duet worker: mints its id, creates arrangement and coordination (auto needs --bounds), writes role, handshake, opens /story. Mode auto (bypass under a bypass pen); --model defaults to opus (the hands tier). Auto spawns open the handover line; --continue <file> joins one; --recover lists interrupted spawns
-- **arrangement compact <id>** (--client-task-id?, --format?, --commit?) - Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow moves to an archive list. Pen only
+- **arrangement compact <id>** (--client-task-id?, --format?, --commit?) - Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow is archived. Pen only
 - **arrangement rotate <id>** (--client-task-id?, --format?, --commit?) - Close an arrangement at capacity and carry its open assignments, verified session and earmarks into a successor. Pen only
 - **arrangement rebind <id>** (--role, --to, --client?, --evidence, --client-task-id?, --format?, --commit?) - Owner-authorized succession: a successor with one party swapped keeps the checkpoint and earmarks, not the nonce, receipts or session; the original closes. An attributed claim; liveness is machine-local
 - **validate** (--integrity-only?, --format?) - Reference, schema, source-provenance, and loader-independent JSON checks

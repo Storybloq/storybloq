@@ -410,13 +410,13 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "projection write",
-    description: "Regenerate the decisions projection the Mac app reads, with a full freshness check; ruling, capability and term writes and the CLI status refresh it structurally",
+    description: "Regenerate the decisions projection the Mac app reads, with a full freshness check; ruling, capability and term writes and CLI status refresh it",
     usage: "storybloq projection write [--commit] [--format <json|md>]",
     flags: ["--format", "--commit"],
   },
   {
     name: "term list",
-    description: "List the glossary: what a word means here, and what it is not. Advisory throughout, so nothing here renames, rewrites or refuses on a term",
+    description: "List the glossary: what a word means here, and what it is not. Advisory: nothing here renames, rewrites or refuses on a term",
     usage: "storybloq term list [--core] [--thin] [--digest] [--format <json|md>]",
     flags: ["--core", "--thin", "--digest", "--format"],
   },
@@ -548,7 +548,7 @@ export const COMMANDS: readonly CommandEntry[] = [
   },
   {
     name: "arrangement compact",
-    description: "Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow moves to an archive list. Pen only",
+    description: "Compact an arrangement's coordination checkpoint: resolved assignments keep their last event, overflow is archived. Pen only",
     usage: "storybloq arrangement compact <id> [--client-task-id <id>] [--commit] [--format json|md]",
     flags: ["--client-task-id", "--format", "--commit"],
   },

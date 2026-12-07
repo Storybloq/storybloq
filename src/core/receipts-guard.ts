@@ -162,6 +162,14 @@ function assertUnionTransition(prior: Raw | null, next: Raw): void {
     if (text(next[field]) !== text(union.merged)) no(`writes exactly the union of ${field}`);
     if (text(after.slice(rest.length)) !== text(union.conflicts)) no(`appends exactly the receipt conflicts the union of ${field} raises`);
     for (const other of APPEND_ONLY_FIELDS) if (other !== field) checkField(other, prior, next, undefined);
+    // The whole record: the prior one with only this field and _conflicts replaced.
+    const expected: Record<string, unknown> = { ...(prior as Record<string, unknown>), [field]: union.merged };
+    const conflictsNext = [...rest, ...union.conflicts];
+    if (conflictsNext.length === 0) delete expected._conflicts;
+    else expected._conflicts = conflictsNext;
+    // The one stamp the ticket and issue writers add: a legacy record gains displayId equal to its id.
+    if (prior?.displayId === undefined && next.displayId !== undefined && next.displayId === prior?.id) expected.displayId = next.displayId;
+    if (text(next) !== text(expected)) no(`changes only ${field} and _conflicts; every other field stays as it was`);
     return;
   }
   no("clears exactly one field conflict on an append-only field and keeps every other conflict unchanged");

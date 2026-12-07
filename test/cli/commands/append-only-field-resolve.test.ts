@@ -192,6 +192,15 @@ describe("resolve --field <append-only field> --keep both", () => {
     };
     const dropped = await attempt((t) => { const { _conflicts: _c, ...rest } = t; return { ...rest, landings: union.slice(0, -1) }; });
     expect(dropped).toContain("a union resolution writes exactly the union of landings; nothing was written.");
+    const valid = (t: Json): Json => { const { _conflicts: _c, ...rest } = t; return { ...rest, landings: union }; };
+    for (const [what, change] of [
+      ["added", (t: Json) => ({ ...valid(t), extra: "x" })],
+      ["deleted", (t: Json) => { const { parentTicket: _p, ...rest } = valid(t); return rest; }],
+      ["modified", (t: Json) => ({ ...valid(t), title: "Changed under the union" })],
+      ["a displayId other than its id", (t: Json) => ({ ...valid(t), displayId: "T-999" })],
+    ] as const) {
+      expect(await attempt(change), what).toContain("a union resolution changes only landings and _conflicts; every other field stays as it was; nothing was written.");
+    }
     const kept = await attempt((t) => ({ ...t, landings: union }));
     expect(kept).toContain("a union resolution appends exactly the receipt conflicts the union of landings raises; nothing was written.");
   });

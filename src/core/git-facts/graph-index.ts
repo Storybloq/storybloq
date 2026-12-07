@@ -24,8 +24,10 @@ export class GraphIndex {
   private readonly released: Uint8Array;
   private readonly landed: Uint8Array;
   private readonly built: Uint8Array;
+  /** ISS-1434: each commit's committer time in epoch seconds, by number; NaN when git gave none. */
+  private readonly committed: Float64Array;
 
-  constructor(parents: ReadonlyMap<string, readonly string[]>, subjects: ReadonlyMap<string, string>, code: ReadonlySet<string>, tips: IndexTips) {
+  constructor(parents: ReadonlyMap<string, readonly string[]>, subjects: ReadonlyMap<string, string>, code: ReadonlySet<string>, tips: IndexTips, committed: ReadonlyMap<string, number> = new Map()) {
     const ids = [...parents.keys()];
     const num = new Map<string, number>();
     ids.forEach((id, i) => num.set(id, i));
@@ -38,6 +40,27 @@ export class GraphIndex {
     this.released = this.reach(tips.fromRelease);
     this.landed = this.reach(tips.fromDefault);
     this.built = this.reach(tips.fromBranch);
+    this.committed = new Float64Array(ids.length).fill(NaN);
+    ids.forEach((id, i) => { const t = committed.get(id); if (t !== undefined) this.committed[i] = t; });
+  }
+
+  /** A commit's committer time in epoch seconds (when it was made, not when it reached a remote), or undefined. */
+  committedAt(sha: string): number | undefined {
+    const i = this.num.get(sha);
+    if (i === undefined) return undefined;
+    const t = this.committed[i]!;
+    return Number.isNaN(t) ? undefined : t;
+  }
+
+  /** Every commit reachable from the default target, with its committer time when known. */
+  landedCommits(): { readonly sha: string; readonly committedAt?: number }[] {
+    const out: { sha: string; committedAt?: number }[] = [];
+    for (let i = 0; i < this.ids.length; i++) {
+      if (!this.landed[i]) continue;
+      const t = this.committed[i]!;
+      out.push(Number.isNaN(t) ? { sha: this.ids[i]! } : { sha: this.ids[i]!, committedAt: t });
+    }
+    return out;
   }
 
   /** Positions with every parent before its child (iterative DFS post-order). */
@@ -133,6 +156,7 @@ export class GraphIndex {
     for (const p of this.parentNums) n += p.byteLength + 16;
     for (const s of this.subjects.values()) n += s.length * 2 + 16;
     n += this.code.size * 48;
+    n += this.committed.byteLength;
     return n;
   }
 }

@@ -63,7 +63,7 @@ async function get(root: string, id: string): Promise<Json> {
   return (JSON.parse(r.output) as { data: Json }).data;
 }
 
-const isWalk = (args: string[]): boolean => args[0] === "log" && args.includes("-z") && args.includes("--format=%H%x00%P%x00%s");
+const isWalk = (args: string[]): boolean => args[0] === "log" && args.includes("-z") && args.includes("--format=%H%x00%P%x00%ct%x00%s");
 
 describe("ISS-1433 rows", () => {
   it("ten reads on one HEAD walk the history once", async () => {

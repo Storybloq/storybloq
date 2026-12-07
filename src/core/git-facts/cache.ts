@@ -24,8 +24,16 @@ export interface GraphKeyParts {
   readonly config: string;
 }
 
+/**
+ * ISS-1434: the graph tables gained committer times. The schema tag is part
+ * of every key, so an entry built under the older shape is never found.
+ */
+export const GRAPH_SCHEMA = "graph-v2-committer-time";
+
 export function graphKey(p: GraphKeyParts): string {
   const h = createHash("sha256");
+  h.update(GRAPH_SCHEMA);
+  h.update("\0");
   for (const part of [p.repo, p.shallow, p.head, ...p.refs, "\u0001", ...p.peeled, "\u0001", p.defaultTarget, p.config]) {
     h.update(part);
     h.update("\0");

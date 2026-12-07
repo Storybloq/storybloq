@@ -200,25 +200,28 @@ async function peelTags(root: string, surface: Surface, diagnostics: string[]): 
   return facts;
 }
 
-async function walk(root: string, tips: readonly string[], maxGraph: number): Promise<{ parents: Map<string, string[]>; subjects: Map<string, string>; code: Set<string> } | Unknown> {
+async function walk(root: string, tips: readonly string[], maxGraph: number): Promise<{ parents: Map<string, string[]>; subjects: Map<string, string>; committed: Map<string, number>; code: Set<string> } | Unknown> {
   const parents = new Map<string, string[]>();
   const subjects = new Map<string, string>();
+  const committed = new Map<string, number>();
   const code = new Set<string>();
-  if (tips.length === 0) return { parents, subjects, code };
-  // -z ends each entry with NUL and the format holds two more, so limit
-  // records carry at most 3 * limit NULs; limit + 1 records carry more, and
-  // the stream is stopped there.
-  const log = await git(root, ["log", "-z", "--format=%H%x00%P%x00%s", ...tips, "--"], { maxNuls: 3 * maxGraph });
+  if (tips.length === 0) return { parents, subjects, committed, code };
+  // -z ends each entry with NUL and the format holds three more (ISS-1434:
+  // %ct, the committer time in epoch seconds), so limit records carry at most
+  // 4 * limit NULs; limit + 1 records carry more, and the stream is stopped there.
+  const log = await git(root, ["log", "-z", "--format=%H%x00%P%x00%ct%x00%s", ...tips, "--"], { maxNuls: 4 * maxGraph });
   if (log.kind === "failed") {
     if (log.reason === "records") return { status: "unknown", reason: "graph over limit" };
     return unknownFromRun(log);
   }
   const fields = log.stdout.toString("utf8").split("\0");
-  for (let i = 0; i + 2 < fields.length; i += 3) {
+  for (let i = 0; i + 3 < fields.length; i += 4) {
     const sha = fields[i]!.replace(/^\n/, "");
     if (sha === "") continue;
     parents.set(sha, fields[i + 1]!.length > 0 ? fields[i + 1]!.split(" ") : []);
-    subjects.set(sha, fields[i + 2]!);
+    const ct = fields[i + 2]!;
+    if (/^\d{1,15}$/.test(ct)) committed.set(sha, Number(ct));
+    subjects.set(sha, fields[i + 3]!);
   }
   if (parents.size > maxGraph) return { status: "unknown", reason: "graph over limit" };
   const touched = await git(root, ["log", "-z", "--format=%H", "--full-history", "-m", ...tips, "--", ".", ":(exclude).story"]);
@@ -227,7 +230,7 @@ async function walk(root: string, tips: readonly string[], maxGraph: number): Pr
     const sha = s.trim();
     if (sha.length > 0) code.add(sha);
   }
-  return { parents, subjects, code };
+  return { parents, subjects, committed, code };
 }
 
 /** Test seam: runs after the walk, before the inputs are read again. */
@@ -322,7 +325,7 @@ export async function takeGitSnapshot(root: string, opts: SnapshotOptions = {}):
         fromDefault: [surface.defaultTip],
         fromRelease: releaseTips,
         fromBranch: branchTips,
-      });
+      }, w.committed);
       entry = { key, graph };
       if (opts.noCache !== true) graphCache.set(entry);
     }

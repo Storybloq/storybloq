@@ -223,7 +223,8 @@ describe("write families (1.20 commit 0)", () => {
     // not a renamed one. T-567 commit 6 adds storybloq_ruling_current, a new read with no former name.
     // ISS-1509 adds storybloq_issue_append, a new write with no former name.
     // ISS-1434 adds storybloq_watch, a new read with no former name.
-    const before = new Set([...BEFORE.names, "storybloq_receipt_add", "storybloq_land", "storybloq_ruling_current", "storybloq_issue_append", "storybloq_watch"]);
+    // T-573 slice 1 adds storybloq_device, a new tool with no former name.
+    const before = new Set([...BEFORE.names, "storybloq_receipt_add", "storybloq_land", "storybloq_ruling_current", "storybloq_issue_append", "storybloq_watch", "storybloq_device"]);
     for (const { path, text } of skillFiles()) {
       for (const name of new Set(text.match(/storybloq_[a-z0-9_]*[a-z0-9]/g) ?? [])) {
         if (before.has(name)) continue;

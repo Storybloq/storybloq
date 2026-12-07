@@ -2260,7 +2260,9 @@ describe("Codex setup helpers", () => {
     expect(codexCommand).toBe("/usr/local/bin/storybloq session resume-prompt --codex-hook-json");
   });
 
-  it("normalizes and appends Codex per-tool approval blocks idempotently", async () => {
+  // ISS-1489 (pen ruling Q2): a user's explicit approval_mode is never
+  // overwritten any more; before, "ask" was rewritten to "approve".
+  it("keeps an explicit per-tool approval_mode and appends missing approval blocks idempotently", async () => {
     await writeFile(configPath, [
       "[mcp_servers.storybloq] # registered by storybloq",
       'command = "storybloq"',
@@ -2286,9 +2288,7 @@ describe("Codex setup helpers", () => {
     expect(second).toBe("exists");
     expect(content.match(/\[mcp_servers\.storybloq\.tools\.storybloq_status\]/g)).toHaveLength(1);
     expect(content.match(/\[mcp_servers\.storybloq\.tools\.storybloq_phase_list\]/g)).toHaveLength(1);
-    expect(content).not.toContain('approval_mode = "ask"');
-    expect(content).toContain('[mcp_servers.storybloq.tools.storybloq_status] # keep this comment');
-    expect(content).toContain('approval_mode = "approve"');
+    expect(content).toContain('[mcp_servers.storybloq.tools.storybloq_status] # keep this comment\napproval_mode = "ask"');
     expect(content).toContain('[mcp_servers.storybloq.tools.storybloq_phase_list]\napproval_mode = "approve"');
   });
 

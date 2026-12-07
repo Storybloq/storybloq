@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { planApprovalEdit, type ApprovalEditMode } from "../../core/codex-approval-edit.js";
 import { assertNoSelfOverlap, atomicWriteFollowingSymlink, resolveSymlinkTarget } from "../../core/symlink-write.js";
 import { withSettingsWriteLock } from "../../core/settings-write-lock.js";
 import { resolveBundledBridge, type BundledBridge } from "../../core/bridge-resolve.js";
@@ -1895,9 +1896,24 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+export interface CodexApprovalReport {
+  readonly kept: readonly { tool: string; value: string }[];
+  readonly stillApprovedByDefault: readonly string[];
+  readonly refused: string | null;
+}
+
+/**
+ * ISS-1489: writes (or, with mode "revoke", removes) per-tool approvals
+ * through the parse-validate editor (core/codex-approval-edit.ts). An
+ * existing approval_mode is never overwritten; anything the editor does not
+ * handle exactly is refused with no write. `report` receives what was kept,
+ * what a server default still approves, and any refusal.
+ */
 export async function ensureCodexToolApprovals(
   configPath = codexConfigPath(),
   tools: readonly string[] = CODEX_READ_ONLY_APPROVAL_TOOLS,
+  mode: ApprovalEditMode = "approve",
+  report?: (r: CodexApprovalReport) => void,
 ): Promise<"updated" | "exists" | "skipped"> {
   let raw = "";
   if (existsSync(configPath)) {
@@ -1909,35 +1925,18 @@ export async function ensureCodexToolApprovals(
     }
   }
 
-  let next = raw;
-  let changedExisting = false;
-  const additions: string[] = [];
-  for (const tool of tools) {
-    const header = `[mcp_servers.storybloq.tools.${tool}]`;
-    const block = findTomlTableBlock(next, header);
-    if (block) {
-      const existing = next.slice(block.start, block.end);
-      const updated = ensureTomlApprovalMode(existing);
-      if (updated !== existing) {
-        next = next.slice(0, block.start) + updated + next.slice(block.end);
-        changedExisting = true;
-      }
-      continue;
-    }
-    additions.push(`${header}\napproval_mode = "approve"\n`);
+  const plan = planApprovalEdit(raw, tools, mode);
+  if (!plan.ok) {
+    process.stderr.write(`Codex MCP approval config not changed: ${plan.message}\n`);
+    report?.({ kept: [], stillApprovedByDefault: [], refused: plan.message });
+    return "skipped";
   }
-
-  if (additions.length === 0 && !changedExisting) return "exists";
-
-  if (additions.length > 0) {
-    if (next.length > 0 && !next.endsWith("\n")) next += "\n";
-    if (next.length > 0 && !next.endsWith("\n\n")) next += "\n";
-    next += additions.join("\n");
-  }
+  report?.({ kept: plan.kept, stillApprovedByDefault: plan.stillApprovedByDefault, refused: null });
+  if (!plan.changed) return "exists";
 
   // Atomic write that follows a symlinked config.toml (issue #12)
   try {
-    await atomicWriteFollowingSymlink(configPath, next);
+    await atomicWriteFollowingSymlink(configPath, plan.next);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`Failed to write Codex config.toml: ${message}\n`);
@@ -1967,20 +1966,6 @@ function findTomlTableBlock(raw: string, header: string): { start: number; end: 
   return start === null ? null : { start, end: raw.length };
 }
 
-function ensureTomlApprovalMode(block: string): string {
-  if (/^\s*approval_mode\s*=\s*"approve"\s*(?:#.*)?$/m.test(block)) return block;
-
-  const approvalLine = /^(\s*)approval_mode\s*=.*?(\s*(?:#.*)?)$/m;
-  const match = block.match(approvalLine);
-  if (match) {
-    const indent = match[1] ?? "";
-    const comment = match[2] ?? "";
-    return block.replace(approvalLine, `${indent}approval_mode = "approve"${comment}`);
-  }
-
-  const separator = block.endsWith("\n") ? "" : "\n";
-  return `${block}${separator}approval_mode = "approve"\n`;
-}
 
 function ensureTomlStringValue(block: string, key: string, value: string): string {
   const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');

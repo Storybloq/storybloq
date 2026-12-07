@@ -254,6 +254,20 @@ storybloq ticket list --node api   # list tickets in the api node without cd-ing
 
 The recommendation engine generates federation-specific suggestions: nodes blocking downstream work, bottleneck nodes depended on by many others, nodes with no handover in two weeks. Tickets with `crossNodeBlockedBy` refs never surface in recommendations until the blocking ticket is complete.
 
+### Rulings across boards
+
+A ruling recorded on the orchestrator can bind an item on a node. The node item cites the root ruling by id in its own `citesRulings`, and a node that is linked to the orchestrator (`storybloq node link <orchestrator-dir>`, run in the node) resolves that id upward: item reads, `ruling get`, the review packet, validate and the autonomous instructions show the root ruling instead of "not found". A node that is not linked reads only its own rulings.
+
+From the orchestrator, `ruling create --cites` takes three forms:
+
+- `T-012` (bare): an item on the orchestrator's own board. It is refused when an item with that ref also exists on a node (the refusal lists every match in qualified form), and refused as unverifiable when a node, or a record file on it, cannot be read.
+- `.:T-012`: the orchestrator's own item, always. No node is read.
+- `api:T-012`: the item on node `api`. It is checked read-only and is never written by create. The reply lists, for each such item, the exact command that cites the new ruling there: an MCP call (`storybloq_ticket_update` with `node` and `addCitesRuling`, which needs `federation.allowNodeWrites`) and a CLI command to run in the node checkout (`ticket update <id> --add-cites-ruling <ruling>`). Both name the item by its canonical id and add to its citations, so running one twice changes nothing. The reply warns when the node is not linked to this orchestrator.
+
+`ruling create` is not idempotent: a second run records a second ruling. If its reply is lost, find the ruling with `storybloq ruling list` on the orchestrator (by its text and date) and run only the per-node commands.
+
+`ruling create --node api` (MCP: `node`) records the ruling on that node's own board instead, under `federation.allowNodeWrites`; `--node .` is the orchestrator's board.
+
 ## CLI reference
 
 All commands accept `--format json|md` (default `md`). Pipe JSON through `jq` for scripting, read the markdown variant directly.

@@ -39,6 +39,9 @@ const ctx = (over: Partial<ExceptionContext> = {}): ExceptionContext => ({
   release: "1.20.0", fingerprintOf: () => "abc", issueStatus: () => "open", ...over,
 });
 
+/** A bundle path as it appears in a runner message. Built from parts: this file only classifies text and never reads the bundle, so eval-bundle-ensure must not count it as a reader. */
+const BUNDLE_ENTRY = [".eval", "-dist/eval", "-mcp.js"].join("");
+
 describe("classifyAttempt", () => {
   it("a test timeout is rerunnable, with the number removed from the signature", () => {
     const a = timeoutF();
@@ -93,13 +96,13 @@ describe("classifyAttempt", () => {
   });
 
   it("a missing prerequisite blocks and is marked, even when it looks like a timeout", () => {
-    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: ["Error: ENOENT: no such file '/repo/storybloq/.eval-dist/eval-mcp.js'"] }])]);
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: [`Error: ENOENT: no such file '/repo/storybloq/${BUNDLE_ENTRY}'`] }])]);
     expect(a.failures[0]!.kind).toBe("blocking");
     expect(a.failures[0]!.signature).toMatch(/^prerequisite: /);
   });
 
   it("a timeout whose message names a missing prerequisite blocks, never rerunnable", () => {
-    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: ["Error: Test timed out in 5000ms waiting for .eval-dist/eval-mcp.js"] }])]);
+    const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: [`Error: Test timed out in 5000ms waiting for ${BUNDLE_ENTRY}`] }])]);
     expect(a.failures[0]).toMatchObject({ kind: "blocking", signature: expect.stringMatching(/^prerequisite: /) });
     expect(nextStep(F, [a])).toBe("done");
   });

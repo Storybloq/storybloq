@@ -3,7 +3,7 @@
  * sink fed only by them. The scan is the fail-closed net for the next lock site: a
  * sink argument it cannot prove safe is a violation.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -159,10 +159,31 @@ function isWrite(id: ts.Identifier): boolean {
 
 interface Parsed { readonly name: string; readonly sf: ts.SourceFile }
 
+/**
+ * Suite reliability: parsed files cached by name, language version and FULL text, so the A4 mutation rows (each one
+ * file edited, the rest of the tree unchanged) parse each distinct text once instead of the whole tree per mutation.
+ * An edited file has a different text, so it can never be served another text's parse.
+ */
+const parsedFiles = new Map<string, ts.SourceFile>();
+let parseRequests = 0;
+let parses = 0;
+function parsedFile(fileName: string, text: string, lv: ts.ScriptTarget | ts.CreateSourceFileOptions): ts.SourceFile {
+  parseRequests++;
+  const key = `${fileName}\u0000${JSON.stringify(lv)}\u0000${text}`;
+  let sf = parsedFiles.get(key);
+  if (sf === undefined) { parses++; sf = ts.createSourceFile(fileName, text, lv, true); parsedFiles.set(key, sf); }
+  return sf;
+}
+afterAll(() => {
+  // Each distinct (name, version, text) is parsed exactly once; the requests show what the cache saved.
+  expect(parses, `${parses} parses for ${parseRequests} requests`).toBe(parsedFiles.size);
+  expect(parseRequests).toBeGreaterThan(parses);
+});
+
 export function scanLockSinks(files: ReadonlyArray<{ name: string; text: string }>): string[] {
   const texts = new Map(files.map((f) => [`/bus/${f.name}`, f.text]));
   const host: ts.CompilerHost = {
-    getSourceFile: (fileName, lv) => (texts.has(fileName) ? ts.createSourceFile(fileName, texts.get(fileName)!, lv, true) : undefined),
+    getSourceFile: (fileName, lv) => (texts.has(fileName) ? parsedFile(fileName, texts.get(fileName)!, lv) : undefined),
     getDefaultLibFileName: () => "/lib.d.ts",
     writeFile: () => undefined,
     getCurrentDirectory: () => "/bus",
@@ -463,8 +484,11 @@ export function scanLockSinks(files: ReadonlyArray<{ name: string; text: string 
   return violations;
 }
 
+/** The src/bus tree, read once per file; each caller gets its own array (an edit never touches the cached one). */
+let busTree: ReadonlyArray<{ readonly name: string; readonly text: string }> | null = null;
 function busSources(): Array<{ name: string; text: string }> {
-  return readdirSync(BUS_SRC).filter((f) => f.endsWith(".ts")).map((name) => ({ name, text: readFileSync(join(BUS_SRC, name), "utf-8") }));
+  busTree ??= readdirSync(BUS_SRC).filter((f) => f.endsWith(".ts")).map((name) => ({ name, text: readFileSync(join(BUS_SRC, name), "utf-8") }));
+  return busTree.map((s) => ({ ...s }));
 }
 
 const PRELUDE = [

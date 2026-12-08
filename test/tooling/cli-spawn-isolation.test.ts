@@ -305,6 +305,8 @@ describe("the suite's setup (ISS-1270)", () => {
   });
   it("sets NO_UPDATE_NOTIFIER=1, so no in-process status call or spawned CLI fetches the npm registry (T-577 B)", () =>
     expect(process.env.NO_UPDATE_NOTIFIER).toBe("1"));
+  it("sets npm_config_update_notifier=false, so no npm child spawned in process starts npm's own update check (T-577 B)", () =>
+    expect(process.env.npm_config_update_notifier).toBe("false"));
 });
 
 describe("fixtureGitEnv's baseEnv (T-577 A)", () => {

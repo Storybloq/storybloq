@@ -91,6 +91,10 @@ delete process.env.XDG_CONFIG_HOME;
 // No in-process status call or spawned CLI fetches the npm registry: the update refresh is off unless a test
 // re-enables it (update-check.test deletes it per row; a fixture child takes NO_UPDATE_NOTIFIER: "").
 process.env.NO_UPDATE_NOTIFIER = "1";
+// npm's own update notifier is separate: any npm child spawned in process with the inherited environment (a product
+// `npm root -g` probe, an `npm test` baseline) would start an npm@latest check whenever the HOME's npm cache has no
+// fresh stamp. Off for the suite; a test that needs it sets it for its own child.
+process.env.npm_config_update_notifier = "false";
 /**
  * Suite reliability: one real macrotask between tests. Vitest's runner moves from one synchronous test to the
  * next on microtasks only, so the worker never reads its RPC replies during a chain of synchronous tests; a chain

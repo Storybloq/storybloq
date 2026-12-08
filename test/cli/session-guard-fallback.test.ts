@@ -10,6 +10,7 @@ import { DIAGNOSTIC_KIND_CATEGORY } from "../../src/core/session-scan.js";
 import { formatStatus } from "../../src/core/output-formatter.js";
 import { describeAddressableAgedAnomaly } from "../../src/core/session-age.js";
 import { makeState } from "../core/test-factories.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 /**
  * T-446: the generated legacy-path file and the SKILL.md contract around it.
@@ -30,6 +31,27 @@ const skillPath = join(pkgRoot, "src", "skill", "SKILL.md");
 // full detail reads this file, not SKILL.md.
 const sessionGuardPath = join(pkgRoot, "src", "skill", "session-guard.md");
 const generatorPath = join(pkgRoot, "scripts", "gen-guard-matrix.ts");
+
+/**
+ * Runs npm or npx in the package under a fresh fixture: its HOME and config dirs, npm's cache, user and global config
+ * inside it, offline, no update notifier, so nothing is written to the developer's ~/.npm (T-577 B).
+ */
+async function sealedNpm(command: "npm" | "npx", args: string[]): Promise<string> {
+  const e2e = await E2ECliFixture.create();
+  try {
+    const env = e2e.minimalEnv({
+      PATH: process.env.PATH ?? "",
+      npm_config_cache: join(e2e.root, "npm-cache"),
+      npm_config_userconfig: join(e2e.root, "npmrc"),
+      npm_config_globalconfig: join(e2e.root, "npmrc-global"),
+      npm_config_offline: "true",
+      npm_config_update_notifier: "false",
+    });
+    return execFileSync(command, args, { cwd: pkgRoot, encoding: "utf-8", env });
+  } finally {
+    await e2e.cleanup();
+  }
+}
 const fixturePath = join(pkgRoot, "test", "fixtures", "session-guard-matrix.json");
 
 const fixture = JSON.parse(readFileSync(fixturePath, "utf-8")) as {
@@ -733,11 +755,8 @@ describe("rendered scan-completeness contract (ISS-897)", () => {
 });
 
 describe("session-guard-fallback.md is generated, not hand-maintained", () => {
-  it("is byte-identical to a fresh run of the generator", () => {
-    const fresh = execFileSync("npx", ["tsx", generatorPath, "--stdout"], {
-      cwd: pkgRoot,
-      encoding: "utf-8",
-    });
+  it("is byte-identical to a fresh run of the generator", async () => {
+    const fresh = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"]);
     expect(fresh).toBe(fallback());
   });
 
@@ -2459,8 +2478,8 @@ describe("the fallback file ships", () => {
    * so a pattern-only check stays green while setup-skill points at a path that
    * is absent from the published tarball.
    */
-  it("is included in the published package", () => {
-    const out = execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: pkgRoot, encoding: "utf-8" });
+  it("is included in the published package", async () => {
+    const out = await sealedNpm("npm", ["pack", "--dry-run", "--json"]);
     const packed = JSON.parse(out) as { files: { path: string }[] }[];
     const paths = packed[0]?.files.map((f) => f.path) ?? [];
     expect(paths.length, "npm pack reported no files").toBeGreaterThan(0);

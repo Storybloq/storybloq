@@ -10,7 +10,7 @@
  */
 
 const CLI_LITERAL = /dist\/cli\.js|["']dist["']\s*,\s*["']cli\.js["']/;
-const ENV_CALL = /\benv\s*:\s*(\w+)\.env\(/g;
+const ENV_CALL = /\benv\s*:\s*(\w+)\.(?:env|minimalEnv)\(/g;
 
 /**
  * Y5: names that hold an E2ECliFixture in this source: assigned from
@@ -28,7 +28,7 @@ export function fixtureNames(src: string): Set<string> {
   return names;
 }
 
-/** True when the text passes `env: <fixture>.env(` for a name bound to an E2ECliFixture. */
+/** True when the text passes `env: <fixture>.env(` or `env: <fixture>.minimalEnv(` for a name bound to an E2ECliFixture. */
 function isolatedEnv(text: string, fixtures: Set<string>): boolean {
   for (const m of text.matchAll(ENV_CALL)) if (fixtures.has(m[1]!)) return true;
   return false;

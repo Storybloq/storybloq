@@ -28,6 +28,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUnisolatedCliSpawner } from "../helpers/cli-spawn-scan.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -103,6 +104,25 @@ describe("CLI spawn isolation (T-577 B)", () => {
   });
 });
 
+describe("E2ECliFixture.minimalEnv (E1)", () => {
+  it("carries exactly the fixture's directories and the caller's extras, nothing from the parent, and refuses a protected key", async () => {
+    const f = await E2ECliFixture.create();
+    const keys = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS"] as const;
+    const saved = keys.map((k) => process.env[k]);
+    Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'" });
+    try {
+      expect(f.minimalEnv({ PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1" })).toEqual({
+        PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1",
+        HOME: f.home, USERPROFILE: f.home, CODEX_HOME: f.codexHome, STORYBLOQ_GLOBAL_DIR: f.globalDir, XDG_CONFIG_HOME: f.xdgConfigHome,
+      });
+      expect(() => f.minimalEnv({ HOME: "/elsewhere" })).toThrow(/HOME is not permitted/);
+    } finally {
+      keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+      await f.cleanup();
+    }
+  });
+});
+
 describe("the verdict judges each spawn (Y3)", () => {
   const bare = 'const CLI = join(PKG, "dist", "cli.js");\nconst r = spawnSync(process.execPath, [CLI, "status"]);\n';
   const isolated = 'const f = await E2ECliFixture.create();\nconst ok = spawnSync(process.execPath, [CLI, "status"], { env: f.env() });\n';
@@ -116,6 +136,10 @@ describe("the verdict judges each spawn (Y3)", () => {
   it("an isolated call beside a bare one does not cover it", () => expect(isUnisolatedCliSpawner(header + isolated + 'const r = spawnSync(process.execPath, [CLI, "x"]);\n')).toBe(true));
   it("an unrelated object's .env() returning process.env isolates nothing (Y5)", () =>
     expect(isUnisolatedCliSpawner('const host = { env: () => process.env };\nspawnSync(process.execPath, ["dist/cli.js"], { env: host.env() });\n')).toBe(true));
+  it("a fixture's minimalEnv() isolates (E1)", () =>
+    expect(isUnisolatedCliSpawner(header + 'const f = await E2ECliFixture.create();\nconst ok = spawnSync(process.execPath, [CLI, "status"], { env: f.minimalEnv({ PATH: "/usr/bin" }) });\n')).toBe(false));
+  it("an unrelated object's .minimalEnv() isolates nothing (E1)", () =>
+    expect(isUnisolatedCliSpawner('const host = { minimalEnv: () => process.env };\nspawnSync(process.execPath, ["dist/cli.js"], { env: host.minimalEnv() });\n')).toBe(true));
   it("a parameter typed E2ECliFixture isolates", () =>
     expect(isUnisolatedCliSpawner(header + 'function go(fx: E2ECliFixture) { return spawnSync(process.execPath, [CLI, "x"], { env: fx.env() }); }\n')).toBe(false));
   it("only isolated calls pass", () => expect(isUnisolatedCliSpawner(header + isolated)).toBe(false));

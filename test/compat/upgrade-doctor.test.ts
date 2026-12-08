@@ -19,7 +19,8 @@ const { dists, skip } = requireOldDists([PRE_CAPABILITY]);
 
 const dirs: string[] = [];
 // T-577 B: each image's CLI children (the old client and this build) and its git run under the image's own
-// E2ECliFixture: its HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed.
+// E2ECliFixture's minimal environment: its HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config, a reduced PATH and
+// the two git isolation settings, nothing inherited from the parent (no ambient GIT_CONFIG_* injection).
 const fixtures: E2ECliFixture[] = [];
 afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -42,7 +43,7 @@ async function image(): Promise<Image> {
   const home = fx.home;
   const root = join(base, "repo");
   mkdirSync(root);
-  const run = (cwd: string, ...args: string[]) => spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf-8", timeout: 60_000, env: fx.env({ PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }) });
+  const run = (cwd: string, ...args: string[]) => spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf-8", timeout: 60_000, env: fx.minimalEnv({ PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }) });
   const old = (cwd: string, ...args: string[]) => run(cwd, dists[0]!.bin, ...args);
   const cur = (cwd: string, ...args: string[]) => run(cwd, process.execPath, CLI_PATH, ...args);
   const g = (cwd: string, ...args: string[]) => run(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@t.t", "-c", "commit.gpgsign=false", ...args);
@@ -119,5 +120,24 @@ describe.skipIf(skip !== null)(`team doctor --ci on a board ${PRE_CAPABILITY} se
     const { status, findings } = doctor(img, img.root);
     expect(status).toBe(1);
     expect(kindRows(findings)).toEqual([["error", "resolution_kind_unfenced"], ["warning", "resolution_kind_clone_setup"]]);
+  });
+
+  it("ambient injected git configuration (GIT_CONFIG_COUNT with a key and value) does not reach the image's commands (E1)", async () => {
+    // A failing pre-commit hook behind an injected core.hooksPath: if the injection reached the image's git, the
+    // image's commit would fail; and the old client's team setup and doctor would see the injected key.
+    const hooks = mkdtempSync(join(tmpdir(), "t486-hooks-"));
+    dirs.push(hooks);
+    writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const keys = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"] as const;
+    const saved = keys.map((k) => process.env[k]);
+    Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: hooks });
+    try {
+      const img = await image();
+      const seen = img.run(img.root, "config", "--get", "core.hooksPath");
+      expect(seen.status, String(seen.stdout)).toBe(1);
+      expect(String(seen.stdout)).toBe("");
+    } finally {
+      keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+    }
   });
 });

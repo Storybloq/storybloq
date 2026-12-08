@@ -99,6 +99,29 @@ export class E2ECliFixture {
     return env;
   }
 
+  /**
+   * A MINIMAL environment: exactly the fixture's HOME, USERPROFILE, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and
+   * XDG_CONFIG_HOME plus the caller's `extra`; nothing is inherited from the parent process. For call sites that
+   * must stay hermetic (no ambient GIT_CONFIG_COUNT/KEY_N/VALUE_N or GIT_CONFIG_PARAMETERS, no client identity
+   * variables), so the caller names every variable the child sees, PATH included. `extra` cannot widen the
+   * isolation boundary: the protected keys are refused, as in env().
+   */
+  minimalEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    for (const key of PROTECTED_ENV_VARS) {
+      if (Object.prototype.hasOwnProperty.call(extra, key)) {
+        throw new Error(`E2ECliFixture.minimalEnv(): overriding ${key} is not permitted -- it is isolation-critical.`);
+      }
+    }
+    return {
+      ...extra,
+      HOME: this.home,
+      USERPROFILE: this.home,
+      CODEX_HOME: this.codexHome,
+      STORYBLOQ_GLOBAL_DIR: this.globalDir,
+      XDG_CONFIG_HOME: this.xdgConfigHome,
+    };
+  }
+
   /** Registers a captured child result with the F6 notice-pattern registry. */
   recordResult(result: E2ECapturedResult): void {
     this.results.push(result);

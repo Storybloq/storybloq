@@ -178,7 +178,8 @@ describe("journeys through git", () => {
     r.put(ours);
     r.g("commit", "-q", "-am", "ours");
     return gitAllowFailure(r.repo, ["-c", "user.name=t", "-c", "user.email=t@t.t", "merge", "--no-edit", "theirs"], {
-      env: { GIT_MERGE_AUTOEDIT: "no", PATH: `${shim}:${process.env.PATH ?? ""}`, HOME: fixture.home },
+      // T-577 A: the driver git runs inherits the fixture's isolated environment, not only its HOME.
+      baseEnv: fixture.env(), env: { GIT_MERGE_AUTOEDIT: "no", PATH: `${shim}:${process.env.PATH ?? ""}` },
     });
   }
   const conflicted = (r: R) => r.g("ls-files", "-u").includes(`journeys/${J(1)}.json`);

@@ -108,7 +108,8 @@ describe("a checkpoint-enabled team ledger merges through the registered command
       g("add", "-A");
       g("commit", "-q", "-m", "ours");
       return gitAllowFailure(repo, ["merge", "--no-edit", "theirs"], {
-        env: { GIT_MERGE_AUTOEDIT: "no", PATH: `${shim}:${process.env.PATH ?? ""}`, HOME: fixture.home, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.t" },
+        // T-577 A: the driver git runs inherits the fixture's isolated environment, not only its HOME.
+        baseEnv: fixture.env(), env: { GIT_MERGE_AUTOEDIT: "no", PATH: `${shim}:${process.env.PATH ?? ""}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.t" },
       });
     }
     return { repo, g, merge };

@@ -82,16 +82,20 @@ clearAmbientProjectRoot();
 // purpose keeps it for its own duration.
 delete process.env.CLAUDE_CONFIG_DIR;
 /**
- * Suite reliability: one real macrotask after every test. Vitest's runner moves from one synchronous test to the
+ * Suite reliability: one real macrotask between tests. Vitest's runner moves from one synchronous test to the
  * next on microtasks only, so the worker never reads its RPC replies during a chain of synchronous tests; a chain
  * longer than vitest's 60 s RPC timeout ends in `[vitest-worker]: Timeout calling "onTaskUpdate"` (measured: one
  * 160 s block across 67 tests in t538-s5a-variants, alone). With this yield only a single test over 60 s can.
  * setImmediate is captured here, at load, before any test file runs: a test that leaves fake timers on (whose
- * default set fakes setImmediate) must not turn the yield into a hook timeout. Registered first in this file, so
- * under vitest's default "stack" hook order it runs after every other afterEach of the run.
+ * default set fakes setImmediate) must not turn the yield into a hook timeout. The afterEach yield is registered
+ * first in this file, so under vitest's default "stack" hook order it runs after every other afterEach of the run;
+ * the runner stops running afterEach hooks once one throws, so the same yield also runs as the FIRST beforeEach of
+ * every test, the fallback when an earlier cleanup failed.
  */
 const realSetImmediate = globalThis.setImmediate;
-afterEach(() => new Promise<void>((done) => { realSetImmediate(done); }));
+const yieldOnce = (): Promise<void> => new Promise<void>((done) => { realSetImmediate(done); });
+afterEach(yieldOnce);
+beforeEach(yieldOnce);
 
 beforeEach(clearAmbientClientIdentity);
 afterEach(clearAmbientClientIdentity);

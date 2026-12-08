@@ -67,8 +67,9 @@ function setupProject(dir: string): void {
     type: "npm",
     language: "typescript",
     features: { tickets: true, issues: true, handovers: true, roadmap: true, reviews: true },
-    // A clean start runs no test baseline here.
-    recipeOverrides: { stages: { WRITE_TESTS: { enabled: false } } },
+    // A clean start runs no test baseline here: both stages that share it are off (with TEST on, the start
+    // would run the recipe's default `npm test` in this fixture, under the developer's HOME).
+    recipeOverrides: { stages: { WRITE_TESTS: { enabled: false }, TEST: { enabled: false } } },
   }));
   writeFileSync(join(story, "roadmap.json"), JSON.stringify({
     title: "t534",

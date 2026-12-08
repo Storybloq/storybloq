@@ -98,7 +98,15 @@ afterEach(() => {
 function project(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "iss958-s4-")));
   mkdirSync(join(root, ".story", "sessions"), { recursive: true });
-  writeFileSync(join(root, ".story", "config.json"), JSON.stringify({ name: "test" }));
+  // A loadable project (a valid config and a roadmap), so a start reads its overrides; an unloadable one falls back
+  // to the default recipe. No test baseline at start, which would otherwise run the recipe's default `npm test` in
+  // this fixture under the developer's HOME.
+  writeFileSync(join(root, ".story", "roadmap.json"), JSON.stringify({ title: "test", date: "2026-09-26", phases: [], blockers: [] }));
+  writeFileSync(join(root, ".story", "config.json"), JSON.stringify({
+    version: 1, project: "test", type: "npm", language: "typescript",
+    features: { tickets: true, issues: true, handovers: true, roadmap: true, reviews: true },
+    recipeOverrides: { stages: { WRITE_TESTS: { enabled: false }, TEST: { enabled: false } } },
+  }));
   roots.push(root);
   return root;
 }

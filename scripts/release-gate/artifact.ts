@@ -17,7 +17,10 @@
  * (measured: an offline install from ~/.npm added index-v5 entries), so the
  * real cache is only ever the clone's SOURCE. A dependency the cache lacks
  * fails the install, which is INCOMPLETE ("missing prerequisite"), never a
- * fetch. Dependency install scripts are not run (`--ignore-scripts`):
+ * fetch. A COLD cache therefore makes R11 INCOMPLETE: warm it once with
+ * `npm ci` in the candidate checkout (which fills ~/.npm with every
+ * dependency at the locked versions), then rerun the gate. The clone needs
+ * the cache and the temp directory on one APFS volume; otherwise INCOMPLETE. Dependency install scripts are not run (`--ignore-scripts`):
  * running third-party code is not the gate's job; the per-bin smoke shows the
  * install works without them. DISCLOSED.
  *
@@ -35,7 +38,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import type { GateReport, RowResult } from "./contract.js";
+import { rowsFor, type GateReport, type RowResult } from "./contract.js";
 import { fileHashes, runInScenario, type Scenario } from "./isolate.js";
 import { exitProblem, liveMcpProbe, rowMcp, type Deps, type ExecResult } from "./rows.js";
 
@@ -349,11 +352,15 @@ export interface RegistryFetcher {
 export const REGISTRY = "https://registry.npmjs.org/";
 
 /** The live fetcher. Refuses to exist without `allowNetwork: "registry"`: only the registry phase, on the owner's word, passes it. */
-export function liveRegistryFetcher(opts: { allowNetwork?: "registry" } = {}): RegistryFetcher {
+export function liveRegistryFetcher(opts: { allowNetwork?: "registry"; fetchImpl?: typeof fetch } = {}): RegistryFetcher {
   if (opts.allowNetwork !== "registry") throw new Error("release-gate: the registry fetcher needs allowNetwork \"registry\" (the registry phase, on the owner's word)");
+  const doFetch = opts.fetchImpl ?? fetch;
   const get = async (url: string) => {
     if (!url.startsWith(REGISTRY)) throw new Error(`release-gate: refusing a non-registry URL ${url}`);
-    const res = await fetch(url, { headers: { accept: "application/json" } });
+    // L2: a redirect is an error, never followed: an allowed URL may not hand the read to another origin.
+    const res = await doFetch(url, { headers: { accept: "application/json" }, redirect: "error" });
+    // Belt and braces for a fetch that followed anyway: the response must come from the registry.
+    if (res.redirected || (res.url && !res.url.startsWith(REGISTRY))) throw new Error(`release-gate: ${url} was redirected to ${res.url}`);
     if (!res.ok) throw new Error(`GET ${url}: HTTP ${res.status}`);
     return res;
   };
@@ -369,6 +376,14 @@ export function candidateEvidence(report: GateReport | null, digest: string): st
   if (report.phase !== "candidate") return `the report is for phase ${report.phase}`;
   if (report.exitCode !== 0) return `the candidate report is not a complete PASS (exit ${report.exitCode})`;
   if (report.digest !== digest) return `the candidate report names digest ${String(report.digest).slice(0, 27)}..., not this one`;
+  // L1: the exit code is a summary, not evidence. Every required candidate row of the
+  // canonical contract must appear exactly once, and PASS.
+  const rows = Array.isArray(report.rows) ? report.rows : [];
+  for (const spec of rowsFor("candidate").filter((r) => r.required)) {
+    const found = rows.filter((r) => r?.id === spec.id);
+    if (found.length !== 1) return `the candidate report has ${found.length} ${spec.id} rows, not exactly one`;
+    if (found[0]!.status !== "PASS") return `the candidate report's ${spec.id} is ${String(found[0]!.status)}, not PASS`;
+  }
   return null;
 }
 

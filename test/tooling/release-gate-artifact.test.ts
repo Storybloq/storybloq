@@ -15,7 +15,14 @@ import {
   REQUIRED_PACK_PATHS, rowPacked, rowRegistry, runBoardPackage, runNpm, sha512Integrity, smokeBins, type Packument, type RegistryFetcher,
 } from "../../scripts/release-gate/artifact.js";
 import { liveDeps } from "../../scripts/release-gate/rows.js";
-import type { GateReport } from "../../scripts/release-gate/contract.js";
+import { ROWS, rowsFor, type GateReport } from "../../scripts/release-gate/contract.js";
+
+/** A complete-PASS candidate report: every required candidate row once, PASS. */
+const fullReport = (digest: string, over: Partial<GateReport> = {}): GateReport => ({
+  phase: "candidate", commit: "c", digest, longTimeout: [], exitCode: 0, summary: "",
+  rows: rowsFor("candidate").filter((x) => x.required).map((x) => ({ ...x, status: "PASS" as const, detail: [] })),
+  ...over,
+});
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 const scenarios: Scenario[] = [];
@@ -177,6 +184,18 @@ describe("the installed-package probes", () => {
     ]);
   });
 
+  it("L3 canary: the REAL test-local-board.mjs's descendants resolve the home directory inside the scenario", () => {
+    const s = scenario();
+    const fake = tmp("canary-install");
+    // A stand-in install whose cli records the home directory its process resolves, then exits.
+    write(fake, "dist/cli.js", 'require("fs").appendFileSync(require("path").join(__dirname, "..", "homes.log"), require("os").homedir() + "\\n");\n');
+    for (const f of ["dist/board/server.js", "dist/board/board.html", "dist/presence.js"]) write(fake, f, "");
+    runBoardPackage(s, PKG, fake);
+    const homes = readFileSync(join(fake, "homes.log"), "utf-8").trim().split("\n");
+    expect(homes.length).toBeGreaterThan(0);
+    expect(homes.filter((h) => h !== s.home)).toEqual([]);
+  }, 300_000);
+
   it("test:board-package: its own pass and fail counts decide, and it sees the install through STORYBLOQ_TEST_PACKAGE_ROOT", () => {
     const s = scenario();
     const pkg = tmp("bp");
@@ -203,7 +222,7 @@ describe("R11 and R14 on this checkout's build", () => {
     expect(sha512Integrity(tarball)).toBe(r11.digest);
 
     const s2 = scenario();
-    const report = { phase: "candidate", exitCode: 0, digest: r11.digest } as GateReport;
+    const report = fullReport(r11.digest!);
     const fetcher: RegistryFetcher = {
       packument: async () => ({ "dist-tags": { latest: "1.16.0" }, versions: { [version]: { dist: { integrity: r11.digest!, tarball: "https://registry.npmjs.org/x.tgz" } } } }),
       tarball: async () => tarball,
@@ -216,7 +235,7 @@ describe("R11 and R14 on this checkout's build", () => {
 
 describe("R14 decisions (injected fetcher; the registry is never contacted)", () => {
   const D = sha512Integrity(Buffer.from("candidate"));
-  const okReport = { phase: "candidate", exitCode: 0, digest: D } as GateReport;
+  const okReport = fullReport(D);
   const pack = (over: { integrity?: string; latest?: string; version?: string } = {}): Packument => ({
     "dist-tags": { latest: over.latest ?? "1.16.0" },
     versions: { [over.version ?? "1.20.0"]: { dist: { integrity: over.integrity ?? D, tarball: "https://registry.npmjs.org/t.tgz" } } },
@@ -241,9 +260,18 @@ describe("R14 decisions (injected fetcher; the registry is never contacted)", ()
     expect(candidateEvidence({ ...okReport, exitCode: 2 }, D)).toMatch(/not a complete PASS/);
     expect(candidateEvidence({ ...okReport, phase: "pre-bump" }, D)).toMatch(/phase pre-bump/);
     expect(candidateEvidence({ ...okReport, digest: "sha512-other" }, D)).toMatch(/names digest/);
+    expect(candidateEvidence(okReport, D)).toBeNull();
+    // L1: exit 0 and the right digest are a summary, not evidence.
+    expect(candidateEvidence({ ...okReport, rows: [] }, D)).toBe("the candidate report has 0 R1 rows, not exactly one");
+    expect(candidateEvidence({ ...okReport, rows: okReport.rows.filter((x) => x.id !== "R11") }, D)).toBe("the candidate report has 0 R11 rows, not exactly one");
+    expect(candidateEvidence({ ...okReport, rows: okReport.rows.map((x) => (x.id === "R15" ? { ...x, status: "OWED" as const } : x)) }, D)).toBe("the candidate report's R15 is OWED, not PASS");
+    expect(candidateEvidence({ ...okReport, rows: [...okReport.rows, okReport.rows[0]!] }, D)).toBe("the candidate report has 2 R1 rows, not exactly one");
+    expect(rowsFor("candidate").filter((x) => x.required).map((x) => x.id)).toEqual(ROWS.filter((x) => x.phases.includes("candidate") && x.required).map((x) => x.id));
     let read = false;
     const r = await run({ packument: async () => ((read = true), pack()), tarball: async () => Buffer.from("") }, null);
     expect(r.status).toBe("OWED");
+    const hollow = await run({ packument: async () => ((read = true), pack()), tarball: async () => Buffer.from("") }, { ...okReport, rows: [] });
+    expect(hollow.status).toBe("OWED");
     expect(read).toBe(false);
   });
 
@@ -267,5 +295,19 @@ describe("R14 decisions (injected fetcher; the registry is never contacted)", ()
   it("the live fetcher does not exist without explicit permission, and never reads outside the registry", async () => {
     expect(() => liveRegistryFetcher()).toThrow(/allowNetwork "registry"/);
     await expect(liveRegistryFetcher({ allowNetwork: "registry" }).tarball("https://example.invalid/x.tgz")).rejects.toThrow(/non-registry URL/);
+  });
+
+  it("L2: every request refuses redirects, and a response that came from elsewhere is refused (injected fetch; no network)", async () => {
+    const seen: (RequestInit | undefined)[] = [];
+    const redirecting = (async (_url: string, init?: RequestInit) => {
+      seen.push(init);
+      return { ok: true, status: 200, redirected: true, url: "https://elsewhere.example.invalid/x.tgz", arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) };
+    }) as unknown as typeof fetch;
+    const f = liveRegistryFetcher({ allowNetwork: "registry", fetchImpl: redirecting });
+    await expect(f.tarball("https://registry.npmjs.org/@storybloq/storybloq/-/storybloq-1.20.0.tgz")).rejects.toThrow(/was redirected to https:\/\/elsewhere/);
+    await expect(f.packument("@storybloq/storybloq")).rejects.toThrow(/was redirected/);
+    expect(seen.map((i) => i?.redirect)).toEqual(["error", "error"]);
+    const fine = (async () => ({ ok: true, status: 200, redirected: false, url: "https://registry.npmjs.org/@storybloq%2Fstorybloq", json: async () => ({ versions: {} }) })) as unknown as typeof fetch;
+    await expect(liveRegistryFetcher({ allowNetwork: "registry", fetchImpl: fine }).packument("@storybloq/storybloq")).resolves.toEqual({ versions: {} });
   });
 });

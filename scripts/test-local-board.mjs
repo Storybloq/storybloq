@@ -24,6 +24,32 @@ const packageRoot =
   fileURLToPath(new URL("../", import.meta.url));
 const exec = promisify(execFile);
 
+// Each child gets a minimal environment, but KEEPS the isolation its caller
+// set: a release-gate scenario (or any harness) points HOME, the client and
+// storybloq directories, XDG and git configuration at a scratch tree, and a
+// child without them would resolve os.homedir() to the user's real home.
+// For a plain `npm run test:board-package` these carry the caller's own
+// values, so a child sees what an unmodified environment would have given it
+// (the one difference: a HOME that differs from the account's passwd home is
+// now honoured instead of bypassed).
+const ISOLATION_KEYS = [
+  "HOME",
+  "CODEX_HOME",
+  "STORYBLOQ_GLOBAL_DIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_NOSYSTEM",
+  "NO_UPDATE_NOTIFIER",
+];
+const isolation = Object.fromEntries(
+  ISOLATION_KEYS.filter((k) => process.env[k] !== undefined).map((k) => [
+    k,
+    process.env[k],
+  ]),
+);
+
 test("installed local plugin paths exist and setup uses its task-bound canonical profile", async () => {
   const manifest = JSON.parse(
     await readFile(join(packageRoot, ".codex-plugin/plugin.json"), "utf8"),
@@ -52,6 +78,7 @@ test("installed local plugin paths exist and setup uses its task-bound canonical
         cwd,
         timeout: 15000,
         env: {
+          ...isolation,
           PATH: process.env.PATH ?? "",
           STORYBLOQ_PROJECT_ROOT: a,
           CLAUDESTORY_PROJECT_ROOT: a,
@@ -96,6 +123,7 @@ test("installed CLI exposes a local board without source files or startup keys",
     args: [join(packageRoot, "dist/cli.js"), "--board-mcp"],
     cwd,
     env: {
+      ...isolation,
       PATH: process.env.PATH ?? "",
       STORYBLOQ_PROJECT_ROOT: "/missing-demo",
     },
@@ -139,7 +167,7 @@ test("installed CLI exposes a local board without source files or startup keys",
           command: process.execPath,
           args: [join(packageRoot, "dist/board/server.js"), "--local"],
           cwd,
-          env: { PATH: process.env.PATH ?? "" },
+          env: { ...isolation, PATH: process.env.PATH ?? "" },
           stderr: "pipe",
         }),
       );
@@ -220,6 +248,7 @@ test("installed board saves through canonical handlers into its own project", as
           args: [join(packageRoot, "dist/cli.js"), "--board-mcp"],
           cwd: root,
           env: {
+            ...isolation,
             PATH: process.env.PATH ?? "",
             STORYBLOQ_PROJECT_ROOT: roots[0],
           },
@@ -268,7 +297,7 @@ test("installed board saves through canonical handlers into its own project", as
         command: process.execPath,
         args: [join(packageRoot, "dist/cli.js"), "--mcp"],
         cwd: roots[1],
-        env: { PATH: process.env.PATH ?? "" },
+        env: { ...isolation, PATH: process.env.PATH ?? "" },
         stderr: "pipe",
       }),
     );
@@ -299,6 +328,7 @@ test("installed board isolates Git worktrees, rejects stale edits and survives r
     tree = join(dir, "worktree");
   const clients = [];
   const env = {
+    ...isolation,
     PATH: process.env.PATH ?? "",
     STORYBLOQ_PROJECT_ROOT: main,
     CLAUDESTORY_PROJECT_ROOT: main,
@@ -307,7 +337,7 @@ test("installed board isolates Git worktrees, rejects stale edits and survives r
   const git = (args, cwd = main) =>
     execFileSync("git", args, {
       cwd,
-      env: { PATH: process.env.PATH ?? "" },
+      env: { ...isolation, PATH: process.env.PATH ?? "" },
       stdio: "pipe",
     });
   const file = (root) => join(root, ".story/tickets/T-001.json");
@@ -449,14 +479,14 @@ test("installed browser closes with its task and reuses one endpoint", async () 
         "--name",
         "Viewer",
       ],
-      { cwd: dir, env: { PATH: "/usr/bin:/bin" } },
+      { cwd: dir, env: { ...isolation, PATH: "/usr/bin:/bin" } },
     );
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
         args: [join(packageRoot, "dist/cli.js"), "--board-mcp"],
         cwd: dir,
-        env: { PATH: "/usr/bin:/bin" },
+        env: { ...isolation, PATH: "/usr/bin:/bin" },
         stderr: "pipe",
       }),
     );
@@ -528,7 +558,7 @@ test("missing optional viewer asset preserves bootstrap and native board resourc
         command: process.execPath,
         args: [join(runtime, "server.js"), "--local"],
         cwd: project,
-        env: { PATH: "/usr/bin:/bin" },
+        env: { ...isolation, PATH: "/usr/bin:/bin" },
         stderr: "pipe",
       }),
     );
@@ -546,7 +576,7 @@ test("missing optional viewer asset preserves bootstrap and native board resourc
         "--name",
         "Optional browser",
       ],
-      { cwd: project, env: { PATH: "/usr/bin:/bin" } },
+      { cwd: project, env: { ...isolation, PATH: "/usr/bin:/bin" } },
     );
     assert.equal(
       (await client.callTool({ name: "storybloq_board", arguments: {} }))

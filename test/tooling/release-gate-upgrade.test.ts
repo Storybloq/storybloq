@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createScenario, disposeScenario, runInScenarioEnv, scenarioEnv, writeShim, type Scenario } from "../../scripts/release-gate/isolate.js";
 import {
-  checkExpectation, cliRefusal, inventoryDiff, mcpRefusal, parseGitMergeConfig, rowUpgradeSteps, sb1160Identity, takeInventory, type Inventory, type Step,
+  checkExpectation, cliRefusal, expectedFence, inventoryDiff, mcpRefusal, MERGE_DRIVER_VERSION, parseGitMergeConfig, rowUpgradeSteps, sb1160Identity, takeInventory, teamConfigProblem, type Inventory, type Step,
 } from "../../scripts/release-gate/upgrade.js";
 
 const dirs: string[] = [];
@@ -203,6 +203,102 @@ describe("the scenario environment (U4)", () => {
     expect(existsSync("/usr/bin/codex")).toBe(false);
     const missing = runInScenarioEnv(s, env, "/bin/sh", ["-c", "codex --version"], { cwd: s.root, node: false });
     expect(missing.status).toBe(127);
+  });
+});
+
+describe("change A review (A1, A3, A7, A8, A2)", () => {
+  const scenario = () => {
+    const sc = createScenario("upgrade-a");
+    scenarios.push(sc);
+    return sc;
+  };
+
+  it("A7: an expected field absent before AND after is still checked (a no-op write missing the new field fails)", () => {
+    const b = board();
+    const before = takeInventory(b, noGit);
+    const exp = { changes: [{ file: ".story/config.json", fields: { journeyMinCliVersion: "1.20.0" } }] };
+    expect(checkExpectation(before, takeInventory(b, noGit), exp, () => null)).toEqual(['.story/config.json: journeyMinCliVersion is undefined, expected "1.20.0"']);
+  });
+
+  it("A7: an expected change file missing from both inventories is a problem", () => {
+    const b = board();
+    const before = takeInventory(b, noGit);
+    const exp = { changes: [{ file: ".story/journeys/j-0000000000000001.json", fields: { notes: "x" } }] };
+    expect(checkExpectation(before, takeInventory(b, noGit), exp, () => null)).toEqual([".story/journeys/j-0000000000000001.json is expected to change but is not a JSON object before and after"]);
+  });
+
+  it("A8: a symlink is recorded by its target and its target is NEVER read; type and target are compared; a symlinked .story root throws", () => {
+    const b = board();
+    const outside = tmp();
+    writeFileSync(join(outside, "secret.json"), '{"secret": true}');
+    symlinkSync(join(outside, "secret.json"), join(b, ".story", "notes", "link.json"));
+    const before = takeInventory(b, noGit);
+    expect(before.files[".story/notes/link.json"]).toEqual({ type: "symlink", sha256: `link:${join(outside, "secret.json")}` });
+    rmSync(join(outside, "secret.json"));
+    expect(takeInventory(b, noGit).files[".story/notes/link.json"]).toEqual(before.files[".story/notes/link.json"]);
+    // a regular file replaced by a symlink to identical bytes is a type change
+    writeFileSync(join(outside, "same.json"), readFileSync(join(b, ".story", "notes", "N-001.json")));
+    rmSync(join(b, ".story", "notes", "N-001.json"));
+    symlinkSync(join(outside, "same.json"), join(b, ".story", "notes", "N-001.json"));
+    expect(inventoryDiff(before, takeInventory(b, noGit))).toContain(".story/notes/N-001.json changed from a file to a symlink");
+    // a new link is never an acceptable create
+    symlinkSync(join(outside, "same.json"), join(b, ".story", "notes", "n-new.json"));
+    expect(checkExpectation(before, takeInventory(b, noGit), { creates: [{ dir: ".story/notes", count: 1, check: () => null }] }, () => null)).toContain(".story/notes/n-new.json is a new symlink");
+    const r2 = tmp();
+    symlinkSync(join(b, ".story"), join(r2, ".story"));
+    expect(() => takeInventory(r2, noGit)).toThrow(/the \.story root is a symlink/);
+  });
+
+  it("A2: only the enumerated paths are left out; ignore rules are inventoried", () => {
+    const b = board();
+    put(b, ".story/cache/decisions-projection.json", { v: 1 });
+    put(b, ".story/cache/other.json", { v: 1 });
+    put(b, ".gitignore", ".story/cache/\n");
+    const inv = takeInventory(b, noGit, new Set([".story/cache/decisions-projection.json"]));
+    expect(Object.keys(inv.files)).toContain(".story/cache/other.json");
+    expect(Object.keys(inv.files)).not.toContain(".story/cache/decisions-projection.json");
+    expect(Object.keys(inv.files)).toContain(".gitignore");
+    put(b, ".gitignore", ".story/\n");
+    expect(inventoryDiff(inv, takeInventory(b, noGit, new Set([".story/cache/decisions-projection.json"])))).toEqual([".gitignore changed, and no change to it is expected"]);
+  });
+
+  it("A3: team setup's exact values: the driver version, and the fence the loop leaves (kept, raised, lowered or malformed)", () => {
+    expect(MERGE_DRIVER_VERSION).toBe(1);
+    expect(expectedFence("1.16.0", "1.20.0")).toBe("1.16.0");
+    expect(expectedFence("1.18.0", "1.20.0")).toBe("1.18.0");
+    expect(expectedFence(undefined, "1.20.0")).toBe("1.20.0");
+    expect(expectedFence("1.8.0", "1.20.0")).toBe("1.16.0");
+    expect(expectedFence("not-a-version", "1.20.0")).toBe("1.16.0");
+    expect(expectedFence(undefined, "1.15.0")).toBeUndefined();
+    const before = { enabled: true, minCliVersion: "1.16.0", claimStalenessHours: 5 };
+    expect(teamConfigProblem(before, { ...before, mergeDriverVersion: 1 }, "1.20.0")).toBeNull();
+    expect(teamConfigProblem(before, { ...before, mergeDriverVersion: 1, minCliVersion: "1.8.0" }, "1.20.0")).toMatch(/minCliVersion is "1\.8\.0", expected "1\.16\.0"/);
+    expect(teamConfigProblem(before, { ...before, mergeDriverVersion: 1, minCliVersion: "1.16" }, "1.20.0")).toMatch(/minCliVersion is "1\.16"/);
+    expect(teamConfigProblem(before, { ...before, mergeDriverVersion: 2 }, "1.20.0")).toMatch(/mergeDriverVersion is 2, expected 1/);
+    expect(teamConfigProblem(before, { ...before, mergeDriverVersion: 1, claimStalenessHours: 6 }, "1.20.0")).toMatch(/other than/);
+  });
+
+  it("A1: writeShim refuses an outside directory, a sibling prefix, a traversal name and a symlink destination, creating nothing", () => {
+    const sc = scenario();
+    const log = join(sc.root, "log.jsonl");
+    const t = join(sc.root, "t.mjs");
+    const outside = tmp();
+    expect(() => writeShim(sc, join(outside, "made"), "x", t, log)).toThrow(/not inside the scenario/);
+    expect(existsSync(join(outside, "made"))).toBe(false);
+    const sibling = `${sc.root}-sibling`;
+    dirs.push(sibling);
+    expect(() => writeShim(sc, join(sibling, "d"), "x", t, log)).toThrow(/not inside the scenario/);
+    expect(existsSync(sibling)).toBe(false);
+    expect(() => writeShim(sc, join(sc.root, "shim"), "x", t, `${sc.root}-sibling/log`)).toThrow(/not inside the scenario/);
+    for (const name of ["../escape", "a/b", "..", "", "."]) expect(() => writeShim(sc, join(sc.root, "shim"), name, t, log)).toThrow(/not a single filename/);
+    mkdirSync(join(sc.root, "shim2"));
+    symlinkSync(join(outside, "target"), join(sc.root, "shim2", "x"));
+    expect(() => writeShim(sc, join(sc.root, "shim2"), "x", t, log)).toThrow(/existing symlink/);
+    symlinkSync(join(outside, "log"), join(sc.root, "linklog"));
+    expect(() => writeShim(sc, join(sc.root, "shim3"), "x", t, join(sc.root, "linklog"))).toThrow(/not inside the scenario|existing symlink/);
+    symlinkSync(outside, join(sc.root, "escape"));
+    expect(() => writeShim(sc, join(sc.root, "escape", "d"), "x", t, log)).toThrow(/not inside the scenario/);
+    expect(existsSync(join(outside, "d"))).toBe(false);
   });
 });
 

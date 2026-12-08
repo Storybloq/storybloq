@@ -259,15 +259,47 @@ export function runInScenarioEnv(s: Scenario, env: Readonly<Record<string, strin
   });
 }
 
+/** `p` resolved through the real path of its longest existing prefix (nothing is created). */
+function realPrefix(p: string): string {
+  let head = p;
+  const rest: string[] = [];
+  while (!existsSync(head)) {
+    const parent = join(head, "..");
+    if (parent === head) break;
+    rest.unshift(head.slice(parent.length + 1));
+    head = parent;
+  }
+  return join(existsSync(head) ? realpathSync(head) : head, ...rest);
+}
+
+/** Separator-aware: `p` (by real prefix) strictly inside the scenario root's real path. */
+function containedInScenario(s: Scenario, p: string): boolean {
+  const rel = relative(realpathSync(s.root), realPrefix(p));
+  return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
+}
+
+const isLink = (p: string) => {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Writes an executable shim `<dir>/<name>` that runs `target` under this
  * node's ABSOLUTE path and appends one JSON line per call (name, argv, cwd,
- * target) to `log`. Both `dir` and `log` must be inside the scenario.
+ * target) to `log`. A1: `name` is one plain filename; `dir`, the shim and the
+ * log are checked by separator-aware real-path containment BEFORE anything is
+ * created; an existing symlink at the shim or log path is refused.
  */
 export function writeShim(s: Scenario, dir: string, name: string, target: string, log: string): string {
-  mkdirSync(dir, { recursive: true });
-  if (!insideScenario(s, dir) || !log.startsWith(realpathSync(s.root)) && !log.startsWith(s.root)) throw new Error("isolation: shims and their log live inside the scenario");
+  if (name === "" || name === "." || name === ".." || name.includes("/") || name.includes("\\") || name.includes("\0")) throw new Error(`isolation: the shim name ${JSON.stringify(name)} is not a single filename`);
   const path = join(dir, name);
+  for (const p of [dir, path, log]) if (!containedInScenario(s, p)) throw new Error(`isolation: ${p} is not inside the scenario`);
+  for (const p of [path, log]) if (isLink(p)) throw new Error(`isolation: ${p} is an existing symlink`);
+  mkdirSync(dir, { recursive: true });
+  if (!containedInScenario(s, path)) throw new Error(`isolation: ${path} is not inside the scenario`);
   writeFileSync(path, `#!${process.execPath}
 const { appendFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");

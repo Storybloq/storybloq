@@ -13,7 +13,7 @@
  * injected seams so the unit tests drive every verdict.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { RowResult } from "./contract.js";
 import { didNotExit, type ExecResult } from "./rows.js";
@@ -22,6 +22,9 @@ import { didNotExit, type ExecResult } from "./rows.js";
 // Inventory
 
 export interface FileEntry {
+  /** A regular file, or a symlink (recorded by its target, never followed or read; A8). */
+  readonly type: "file" | "symlink";
+  /** sha256 of the bytes for a file; `link:<target>` for a symlink. */
   readonly sha256: string;
   /** Parsed JSON for .json files (undefined when not JSON or unparseable). */
   readonly json?: unknown;
@@ -37,36 +40,47 @@ const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 
 /**
  * Walks `<board>/.story` and reads the merge config through `gitConfig`.
- * `ignored` lists the board-relative paths git ignores (derived caches such
- * as `.story/cache/`): they are not ledger state, so they are left out; a
- * tracked or unignored file is always in.
+ * A8: entries are lstat'ed; a symlink is recorded by its target and NEVER
+ * read; any other non-regular entry, or a symlinked `.story` root, throws.
+ * A2: every path is inventoried except the EXACT relative paths in
+ * `exclude` (enumerated derived caches, each cited by the caller); the ignore
+ * rules (`.gitignore` at the board root and `.git/info/exclude`) are
+ * inventoried too, so a write cannot move the ignore boundary unseen.
  */
-export function takeInventory(board: string, gitConfig: () => Record<string, string>, ignored: () => ReadonlySet<string> = () => new Set()): Inventory {
-  const skip = ignored();
+export function takeInventory(board: string, gitConfig: () => Record<string, string>, exclude: ReadonlySet<string> = new Set()): Inventory {
   const files: Record<string, FileEntry> = {};
+  const story = join(board, ".story");
+  if (existsSync(story) && lstatSync(story).isSymbolicLink()) throw new Error("the .story root is a symlink");
+  const entry = (p: string): FileEntry => {
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) return { type: "symlink", sha256: `link:${readlinkSync(p)}` };
+    if (!st.isFile()) throw new Error(`${relative(board, p)} is neither a regular file nor a symlink`);
+    const bytes = readFileSync(p);
+    let json: unknown;
+    if (p.endsWith(".json")) {
+      try {
+        json = JSON.parse(bytes.toString("utf-8"));
+      } catch {
+        json = undefined;
+      }
+    }
+    return json === undefined ? { type: "file", sha256: sha(bytes) } : { type: "file", sha256: sha(bytes), json };
+  };
   const walk = (dir: string) => {
-    if (!existsSync(dir)) return;
     for (const name of readdirSync(dir).sort()) {
       const p = join(dir, name);
       const rel = relative(board, p);
-      if (skip.has(rel)) continue;
+      if (exclude.has(rel)) continue;
       const st = lstatSync(p);
       if (st.isDirectory()) walk(p);
-      else {
-        const bytes = readFileSync(p);
-        let json: unknown;
-        if (name.endsWith(".json")) {
-          try {
-            json = JSON.parse(bytes.toString("utf-8"));
-          } catch {
-            json = undefined;
-          }
-        }
-        files[rel] = json === undefined ? { sha256: sha(bytes) } : { sha256: sha(bytes), json };
-      }
+      else files[rel] = entry(p);
     }
   };
-  walk(join(board, ".story"));
+  if (existsSync(story)) walk(story);
+  for (const rel of [".gitignore", join(".git", "info", "exclude")]) {
+    const p = join(board, rel);
+    if (existsSync(p) || (() => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } })()) files[rel] = entry(p);
+  }
   return { files, gitConfig: gitConfig() };
 }
 
@@ -123,10 +137,22 @@ export function checkExpectation(before: Inventory, after: Inventory, exp: Expec
   const problems: string[] = [];
   const allowedChanged = new Set([...(exp.changes ?? []).map((c) => c.file), ...Object.keys(exp.text ?? {})]);
   // Existing files: unchanged unless listed; listed JSON changes exactly as specified.
+  // A7: every expected change file must exist as a JSON object before AND after.
+  for (const c of exp.changes ?? []) {
+    if (!isObj(before.files[c.file]?.json) || !isObj(after.files[c.file]?.json)) problems.push(`${c.file} is expected to change but is not a JSON object before and after`);
+  }
   for (const [file, b] of Object.entries(before.files)) {
     const a = after.files[file];
     if (a === undefined) {
       problems.push(`${file} was removed`);
+      continue;
+    }
+    if (a.type !== b.type) {
+      problems.push(`${file} changed from a ${b.type} to a ${a.type}`);
+      continue;
+    }
+    if (a.type === "symlink") {
+      if (a.sha256 !== b.sha256) problems.push(`${file} is a symlink whose target changed`);
       continue;
     }
     if (!allowedChanged.has(file)) {
@@ -139,7 +165,7 @@ export function checkExpectation(before: Inventory, after: Inventory, exp: Expec
         problems.push(`${file} is not a JSON object before and after`);
         continue;
       }
-      const keys = new Set([...Object.keys(b.json), ...Object.keys(a.json)]);
+      const keys = new Set([...Object.keys(b.json), ...Object.keys(a.json), ...Object.keys(change.fields)]);
       for (const k of keys) {
         if (k in change.fields) {
           const want = change.fields[k];
@@ -178,7 +204,10 @@ export function checkExpectation(before: Inventory, after: Inventory, exp: Expec
       if (why !== null) problems.push(why);
     }
   }
-  for (const f of added) if (!claimed.has(f)) problems.push(`${f} was created, and no create there is expected`);
+  for (const f of added) {
+    if (after.files[f]!.type === "symlink") problems.push(`${f} is a new symlink`);
+    else if (!claimed.has(f)) problems.push(`${f} was created, and no create there is expected`);
+  }
   // Git merge config: unchanged except the listed keys.
   const keys = new Set([...Object.keys(before.gitConfig), ...Object.keys(after.gitConfig)]);
   for (const k of keys) {
@@ -275,3 +304,48 @@ export async function rowUpgradeSteps(prereq: string | null, steps: readonly Ste
 /** A step outcome from a problem list. */
 export const outcomeOf = (problems: readonly string[], okDetail: string): StepOutcome =>
   problems.length === 0 ? { ok: true, detail: okDetail } : { ok: false, status: "FAIL", detail: problems.join("; ") };
+
+// ---------------------------------------------------------------------------
+// A3: the exact team config the candidate's team setup writes
+
+/** team.mergeDriverVersion after setup (src/core/team-setup.ts:19, :398). */
+export const MERGE_DRIVER_VERSION = 1;
+/** The capability minimums the fence loop walks (src/core/team-capabilities.ts:46, :55, :58). */
+export const TEAM_FENCE_MINIMUMS: readonly string[] = ["1.16.0", "1.16.0"];
+
+const SEMVER3 = /^(\d+)\.(\d+)\.(\d+)$/;
+/** "at least" on plain x.y.z; anything malformed meets nothing. */
+export function meetsAtLeast(value: string, minimum: string): boolean {
+  const a = SEMVER3.exec(value.trim());
+  const b = SEMVER3.exec(minimum);
+  if (!a || !b) return false;
+  for (let i = 1; i <= 3; i++) if (Number(a[i]) !== Number(b[i])) return Number(a[i]) > Number(b[i]);
+  return true;
+}
+
+/**
+ * The fence team setup leaves (team-setup.ts:400-416): for each distinct
+ * minimum, a fence that meets it stays; otherwise, when the running CLI meets
+ * it, an absent fence becomes the running version and a present one becomes
+ * the minimum; otherwise the rest are deferred. Undefined: no fence written.
+ */
+export function expectedFence(baseline: unknown, current: string, minimums: readonly string[] = TEAM_FENCE_MINIMUMS): string | undefined {
+  let fence = typeof baseline === "string" ? baseline : null;
+  let blocked = false;
+  for (const minimum of new Set(minimums)) {
+    if (fence !== null && meetsAtLeast(fence, minimum)) continue;
+    if (!blocked && meetsAtLeast(current, minimum)) fence = fence === null ? current : minimum;
+    else blocked = true;
+  }
+  return fence ?? undefined;
+}
+
+/** Null when `after` is exactly what team setup makes of `before` for a CLI at `current`; otherwise why not. */
+export function teamConfigProblem(before: Record<string, unknown>, after: Record<string, unknown>, current: string): string | null {
+  const rest = (t: Record<string, unknown>) => JSON.stringify(canon(Object.fromEntries(Object.entries(t).filter(([k]) => k !== "mergeDriverVersion" && k !== "minCliVersion"))));
+  if (rest(after) !== rest(before)) return "team setup changed a team key other than mergeDriverVersion and minCliVersion";
+  if (after.mergeDriverVersion !== MERGE_DRIVER_VERSION) return `team.mergeDriverVersion is ${JSON.stringify(after.mergeDriverVersion)}, expected ${MERGE_DRIVER_VERSION}`;
+  const want = expectedFence(before.minCliVersion, current);
+  if (after.minCliVersion !== want) return `team.minCliVersion is ${JSON.stringify(after.minCliVersion)}, expected ${JSON.stringify(want)}`;
+  return null;
+}

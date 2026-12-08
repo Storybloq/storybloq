@@ -28,7 +28,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  checkExpectation, cliRefusal, inventoryDiff, mcpRefusal, outcomeOf, parseGitMergeConfig, sb1160Identity, takeInventory,
+  checkExpectation, cliRefusal, teamConfigProblem, inventoryDiff, mcpRefusal, outcomeOf, parseGitMergeConfig, sb1160Identity, takeInventory,
   type Expectation, type Inventory, type McpOutcome, type Step, type StepOutcome,
 } from "./upgrade.js";
 import { runInScenarioEnv, scenarioEnv, writeShim, type Scenario } from "./isolate.js";
@@ -41,6 +41,14 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 const GIT = "/usr/bin/git";
+/**
+ * A2: the ONLY paths left out of the inventory, each a derived cache a READ
+ * may rewrite: the decisions projection the Mac app reads, written whole by
+ * `projection write` and refreshed on reads (src/cli/commands/projection.ts:28,
+ * src/cli/register.ts:348). Every other path under .story is inventoried,
+ * whatever git ignores, and the ignore rules themselves are inventoried.
+ */
+export const DERIVED_CACHES: ReadonlySet<string> = new Set([join(".story", "cache", "decisions-projection.json")]);
 /**
  * A legacy item (display-id filename) gains `displayId` equal to its id when it
  * is rewritten: the loader stamps it (src/core/project-loader.ts:2555-2556) and
@@ -82,11 +90,7 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
     const m = parseGitMergeConfig(git(board, ["config", "--local", "--get-regexp", "^merge\\."]));
     if (m === null) throw new Error("git merge config unreadable");
     return m;
-  }, () => {
-    const r = git(board, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ".story"]);
-    if (r.status !== 0 || r.error) throw new Error("git ls-files (ignored) unreadable");
-    return new Set(r.stdout.split("\0").filter((x) => x !== ""));
-  });
+  }, DERIVED_CACHES);
   const text = (board: string) => (rel: string) => (existsSync(join(board, rel)) ? readFileSync(join(board, rel), "utf-8") : null);
   const must = (what: string, r: ExecResult): void => {
     const p = exitProblem(what, r);
@@ -145,6 +149,9 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
   };
 
   const boards = join(s.root, "boards");
+  let candidateVersion = "";
+  const setupWhy: string[] = [];
+  const fixtureIds: Record<string, { acceptedRuling?: string; arrangement?: string }> = {};
   const remoteOf = (k: string) => join(boards, `${k}-remote.git`);
   const A = (k: string) => join(boards, `${k}-a`);
   const B = (k: string) => join(boards, `${k}-b`);
@@ -172,6 +179,17 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
       must("lesson 2", old(a, "lesson", "create", "--title", "L two", "--context", "c", "--source", "manual", "--content", "y"));
       must("handover", old(a, "handover", "create", "--content", "# fixture\n", "--slug", "fixture"));
       must("ruling create", old(a, "ruling", "create", "--text", "Fixture ruling", "--attribution", "owner-direct", "--date", "2026-12-01", "--client-task-id", "release-gate-fixture"));
+      const prop = old(a, "ruling", "propose", "--text", "Proposed fixture ruling for the release gate", "--attribution", "owner-direct", "--date", "2026-12-01", "--client-task-id", "release-gate-fixture");
+      must("ruling propose", prop);
+      const pm = /Proposed ruling (r-[0-9a-z]{16}) \(revision ([0-9a-f]{64})\)/.exec(prop.stdout);
+      if (!pm) throw new Error("ruling propose printed no id and revision");
+      must("ruling accept", old(a, "ruling", "accept", pm[1]!, "--revision", pm[2]!, "--attribution", "owner-direct", "--date", "2026-12-02", "--client-task-id", "release-gate-fixture"));
+      fixtureIds[k] = { ...(fixtureIds[k] ?? {}), acceptedRuling: pm[1]! };
+      const arr = old(a, "arrangement", "create", "--unreachability-irreversible", "hold", "--bounds", "T-001", "--party", "role=pen,client=claude,identityAnchor=gate-pen", "--party", "role=worker,client=claude,identityAnchor=gate-worker");
+      must("arrangement create", arr);
+      const am = /Created arrangement (a-[0-9a-z]{16})/.exec(arr.stdout);
+      if (!am) throw new Error("arrangement create printed no id");
+      fixtureIds[k] = { ...(fixtureIds[k] ?? {}), arrangement: am[1]! };
       commitAll(a, "fixture base"); // a capability stamps HEAD, so the board needs a commit first
       must("capability", old(a, "capability", "add", "--id", "cap-gate", "--name", "Gate cap", "--summary", "s", "--contract", "c", "--entry", ".story/config.json"));
       must("term", old(a, "term", "add", "--id", "term-gate", "--term", "gate term", "--definition", "d"));
@@ -214,31 +232,84 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         const p = exitProblem(`candidate ${args.join(" ")}`, r);
         if (p !== null) return { ok: false, status: p.status, detail: `${p.reason}: ${(r.stderr || r.stdout).trim().split("\n").slice(-1)[0] ?? ""}` };
       }
-      const get = cand(a, "ticket", "get", "T-002");
-      if (!get.stdout.includes("Second")) return { ok: false, status: "FAIL", detail: "candidate ticket get T-002 does not show its title" };
-      const rr = mcp(a, "storybloq_status", {});
-      if (rr.kind === "transport") return { ok: false, status: "INCOMPLETE", detail: `MCP status: ${rr.reason}` };
-      if (rr.isError) return { ok: false, status: "FAIL", detail: `MCP status errored: ${rr.text}` };
+      const ids = fixtureIds[k] ?? {};
+      if (!ids.acceptedRuling || !ids.arrangement) return { ok: false, status: "INCOMPLETE", detail: "the fixture ids are missing" };
+      for (const [args, want] of [
+        [["ticket", "get", "T-002"], "Second"],
+        [["ruling", "get", ids.acceptedRuling], "Proposed fixture ruling for the release gate"],
+        [["arrangement", "get", ids.arrangement], "Parties: pen (claude), worker (claude)"],
+      ] as const) {
+        const g = cand(a, ...args);
+        const p = exitProblem(`candidate ${args.join(" ")}`, g);
+        if (p !== null) return { ok: false, status: p.status, detail: `${p.reason}: ${(g.stderr || g.stdout).trim().split("\n")[0] ?? ""}` };
+        if (!g.stdout.includes(want)) return { ok: false, status: "FAIL", detail: `candidate ${args.join(" ")} does not show ${JSON.stringify(want)}` };
+      }
+      for (const [tool, args, want] of [["storybloq_status", {}, ""], ["storybloq_ticket_get", { id: "T-002" }, "Second"]] as const) {
+        const rr = mcp(a, tool, args);
+        if (rr.kind === "transport") return { ok: false, status: "INCOMPLETE", detail: `MCP ${tool}: ${rr.reason}` };
+        if (rr.isError) return { ok: false, status: "FAIL", detail: `MCP ${tool} errored: ${rr.text.split("\n")[0]}` };
+        if (!rr.text.includes(want)) return { ok: false, status: "FAIL", detail: `MCP ${tool} does not show ${JSON.stringify(want)}` };
+      }
       const readDiff = inventoryDiff(i0, inv(a));
       if (readDiff.length > 0) return { ok: false, status: "FAIL", detail: `reads changed the board: ${readDiff.join("; ")}` };
       const t2 = fileOf(i0, "T-002");
       for (const o of [
         await write(a, "ticket update T-002 --status inprogress", () => cand(a, "ticket", "update", "T-002", "--status", "inprogress"), { changes: [{ file: t2, fields: { status: "inprogress", updatedDate: today(), displayId: legacyDisplayId("T-002") } }] }),
         await write(a, "ruling create", () => cand(a, "ruling", "create", "--text", "Candidate ruling: the release gate records this ruling to prove ordinary writes still land on an upgraded board", "--context", "Does the candidate still write rulings on a 1.16.0 board?", "--attribution", "owner-direct", "--date", "2026-12-08", "--client-task-id", "release-gate-fixture"), {
-          creates: [{ dir: ".story/rulings", count: 1, check: (j) => (JSON.stringify(j).includes("Candidate ruling") ? null : "does not carry the text") }],
+          creates: [{ dir: ".story/rulings", count: 1, check: rulingCheck("Candidate ruling: the release gate records this ruling to prove ordinary writes still land on an upgraded board", "2026-12-08", true) }],
         }),
-        await write(a, "note create (CLI)", () => cand(a, "note", "create", "--content", "candidate note", "--tags", "gate"), { creates: [{ dir: ".story/notes", count: 1, check: noteCheck("candidate note") }] }),
-        await write(a, "note create (MCP)", () => mcp(a, "storybloq_note_create", { content: "mcp note" }), { creates: [{ dir: ".story/notes", count: 1, check: noteCheck("mcp note") }] }),
+        await write(a, "note create (CLI)", () => cand(a, "note", "create", "--content", "candidate note", "--tags", "gate"), { creates: [{ dir: ".story/notes", count: 1, check: noteCheck("candidate note", ["gate"], nextNoteId(inv(a)), k === "team") }] }),
+        await write(a, "note create (MCP)", () => mcp(a, "storybloq_note_create", { content: "mcp note" }), { creates: [{ dir: ".story/notes", count: 1, check: noteCheck("mcp note", [], nextNoteId(inv(a)), k === "team") }] }),
       ]) if (!o.ok) return o;
       commitAll(a, "candidate writes");
       return { ok: true, detail: "reads byte-neutral; ticket update, ruling create, note create (CLI and MCP) exactly as expected" };
     }),
   });
-  const noteCheck = (content: string) => (j: unknown) => {
-    const n = j as Record<string, unknown>;
+  /**
+   * A4: a created note (src/cli/commands/note.ts:148-176). Off team mode: id =
+   * the next N-number (nextNoteID), fields {id, title, content, tags, status,
+   * createdDate, updatedDate}. On a team board: a canonical n- id
+   * (allocateTeamNoteId), displayId = the next N-number, plus createdAt (ISO).
+   * Filename = id; title null without --title; the requested content and tags.
+   */
+  const noteCheck = (content: string, tags: readonly string[], display: string, team: boolean) => (j: unknown, file: string) => {
+    const n = (j ?? {}) as Record<string, unknown>;
+    const keys = Object.keys(n).sort().join(",");
+    const want = team ? "content,createdAt,createdDate,displayId,id,status,tags,title,updatedDate" : "content,createdDate,id,status,tags,title,updatedDate";
+    if (keys !== want) return `fields ${keys}, expected ${want}`;
+    if (file !== join(".story", "notes", `${String(n.id)}.json`)) return `id ${String(n.id)} does not match ${file}`;
+    if (team) {
+      if (!/^n-[0-9a-z]{16}$/.test(String(n.id))) return `id ${String(n.id)} is not canonical`;
+      if (n.displayId !== display) return `displayId ${String(n.displayId)}, expected ${display}`;
+      const at = Date.parse(String(n.createdAt));
+      if (!Number.isFinite(at) || Math.abs(Date.now() - at) > 3_600_000) return `createdAt ${String(n.createdAt)} is not now`;
+    } else if (n.id !== display) return `id ${String(n.id)}, expected ${display}`;
     if (n.content !== content) return `content ${JSON.stringify(n.content)}`;
+    if (JSON.stringify(n.tags) !== JSON.stringify(tags)) return `tags ${JSON.stringify(n.tags)}, expected ${JSON.stringify(tags)}`;
+    if (n.title !== null) return `title ${JSON.stringify(n.title)}, expected null`;
     if (n.status !== "active") return `status ${JSON.stringify(n.status)}`;
     if (n.createdDate !== today() || n.updatedDate !== today()) return "createdDate/updatedDate are not today";
+    return null;
+  };
+  /** The note allocator's next id: highest N-number + 1 (ID allocation, CLAUDE.md), zero-padded to 3. */
+  const nextNoteId = (i: Inventory) => {
+    const nums = Object.values(i.files).flatMap((e) => [(e.json as { id?: string } | undefined)?.id, (e.json as { displayId?: string } | undefined)?.displayId]).filter((x): x is string => typeof x === "string" && /^N-\d+$/.test(x)).map((x) => Number(x.slice(2)));
+    return `N-${String(Math.max(0, ...nums) + 1).padStart(3, "0")}`;
+  };
+  /**
+   * A4: a created ruling has exactly the record fields both releases write
+   * (acceptance, attribution, date, id, proposesToSupersede, recordedBy,
+   * scopeTags, status, supersedes, text, plus narrative when context is given),
+   * a canonical r- id equal to its filename, status accepted, and the requested
+   * text, attribution and date.
+   */
+  const rulingCheck = (text: string, date: string, narrative: boolean) => (j: unknown, file: string) => {
+    const o = (j ?? {}) as Record<string, unknown>;
+    const want = ["acceptance", "attribution", "date", "id", ...(narrative ? ["narrative"] : []), "proposesToSupersede", "recordedBy", "scopeTags", "status", "supersedes", "text"].join(",");
+    const keys = Object.keys(o).sort().join(",");
+    if (keys !== want) return `fields ${keys}, expected ${want}`;
+    if (!/^r-[0-9a-z]{16}$/.test(String(o.id)) || file !== join(".story", "rulings", `${String(o.id)}.json`)) return `id ${String(o.id)} does not match ${file}`;
+    if (o.text !== text || o.attribution !== "owner-direct" || o.date !== date || o.status !== "accepted") return `text, attribution, date or status differ (${String(o.status)})`;
     return null;
   };
   const journeyCreate = (cwd: string, title: string) => () => cand(cwd, "journey", "create", "--title", title, "--scope", "release");
@@ -365,11 +436,12 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
   function teamSetupExpect(before: Inventory): Expectation {
     const cfg = ".story/config.json";
     const team = (before.files[cfg]!.json as { team?: Record<string, unknown> }).team ?? {};
-    const others = (t: Record<string, unknown>) => JSON.stringify(Object.fromEntries(Object.entries(t).filter(([key]) => key !== "mergeDriverVersion" && key !== "minCliVersion").sort()));
     return {
       changes: [{ file: cfg, fields: { team: (v: unknown) => {
         const t2 = (v ?? {}) as Record<string, unknown>;
-        return others(t2) === others(team) && typeof t2.mergeDriverVersion === "number" && (t2.minCliVersion === team.minCliVersion || typeof t2.minCliVersion === "string");
+        const why = teamConfigProblem(team, t2, candidateVersion);
+        if (why !== null) setupWhy.push(why);
+        return why === null;
       } } }],
       text: { ".story/.gitattributes": (b, after) => {
         for (const l of (b ?? "").split("\n").filter((x) => x.trim() !== "")) if (!after.includes(l)) return `.gitattributes lost the line ${JSON.stringify(l)}`;
@@ -400,11 +472,14 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         const before = inv(a);
         const s1 = old(a, "status");
         if (exitProblem("1.16.0 status", s1) !== null) return { ok: false, status: "FAIL", detail: `1.16.0 status on the upgraded board: ${(s1.stderr || s1.stdout).trim().split("\n")[0]}` };
+        // A5: the read must leave every byte as it was.
+        const afterRead = inventoryDiff(before, inv(a));
+        if (afterRead.length > 0) return { ok: false, status: "FAIL", detail: `1.16.0 status changed the board: ${afterRead.join("; ")}` };
         const t4 = fileOf(before, "T-004");
         const u = await write(a, "1.16.0 ticket update T-004 --status inprogress", () => old(a, "ticket", "update", "T-004", "--status", "inprogress"), { changes: [{ file: t4, fields: { status: "inprogress", updatedDate: today(), displayId: legacyDisplayId("T-004") } }] });
         if (!u.ok) return u;
         const r = await write(a, "1.16.0 ruling create", () => old(a, "ruling", "create", "--text", "Old client ruling", "--attribution", "owner-direct", "--date", "2026-12-08", "--client-task-id", "release-gate-fixture"), {
-          creates: [{ dir: ".story/rulings", count: 1, check: (j) => (JSON.stringify(j).includes("Old client ruling") ? null : "does not carry the text") }],
+          creates: [{ dir: ".story/rulings", count: 1, check: rulingCheck("Old client ruling", "2026-12-08", false) }],
         });
         if (!r.ok) return r;
         select(c.candidate);
@@ -439,6 +514,7 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
       // Journeys need a candidate at or above the journey minimum (journey-write.ts:35): R16 runs on the BUMPED candidate.
       const v = cand(s.root, "--version");
       const cv = v.stdout.trim().split("\n").at(-1) ?? "";
+      candidateVersion = cv;
       if (exitProblem("candidate --version", v) !== null || !/^\d+\.\d+\.\d+/.test(cv)) return "the candidate's --version did not complete";
       const [ma, mi] = cv.split(".").map(Number);
       if (ma! < 1 || (ma === 1 && mi! < 20)) return `the candidate reports ${cv}, below the journey minimum 1.20.0 (R16 runs on the bumped candidate)`;

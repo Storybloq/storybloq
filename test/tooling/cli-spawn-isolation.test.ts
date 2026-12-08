@@ -22,9 +22,10 @@
  * deliberate edits that a reviewer sees. Additions are detected by review, not
  * prevented.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUnisolatedCliSpawner } from "../helpers/cli-spawn-scan.js";
@@ -177,6 +178,49 @@ describe("E2ECliFixture.env drops the redirecting variables from the inherited e
     withAmbient((f) => {
       const env = f.env();
       expect(kept.map((k) => env[k])).toEqual(["inherited author", "inherited-session", "warn"]);
+    }));
+});
+
+describe("E2ECliFixture.minimalEnv accepts a git escape variable only inside the fixture's own root (A)", () => {
+  async function withFixture(body: (f: E2ECliFixture, outside: string) => void): Promise<void> {
+    const f = await E2ECliFixture.create();
+    const outside = mkdtempSync(join(tmpdir(), "a-outside-"));
+    try {
+      body(f, outside);
+    } finally {
+      vi.restoreAllMocks();
+      rmSync(outside, { recursive: true, force: true });
+      await f.cleanup();
+    }
+  }
+  const env = (f: E2ECliFixture, value: string) => f.minimalEnv({ PATH: "/usr/bin", GIT_DIR: value, GIT_OBJECT_DIRECTORY: join(f.root, "decoy", ".git", "objects") });
+
+  it("a decoy repository inside the root (existing or not yet created) is accepted unchanged", () =>
+    withFixture((f) => {
+      expect(env(f, join(f.root, "decoy", ".git")).GIT_DIR).toBe(join(f.root, "decoy", ".git"));
+      mkdirSync(join(f.root, "made", ".git"), { recursive: true });
+      expect(env(f, join(f.root, "made", ".git")).GIT_DIR).toBe(join(f.root, "made", ".git"));
+    }));
+  it("a path outside the root throws", () =>
+    withFixture((f, outside) => expect(() => env(f, join(outside, ".git"))).toThrow(/GIT_DIR is not permitted -- it would point git outside/)));
+  it('a ".." escape throws, even one that a symlink makes look inside lexically', () =>
+    withFixture((f, outside) => {
+      expect(() => env(f, `${f.root}/../elsewhere/.git`)).toThrow(/GIT_DIR is not permitted -- a "\.\." segment/);
+      symlinkSync(join(outside, "deep"), join(f.root, "hop"));
+      mkdirSync(join(outside, "deep"));
+      expect(() => env(f, `${f.root}/hop/../inside/.git`)).toThrow(/GIT_DIR is not permitted/);
+    }));
+  it("a symlink inside the root that points outside throws", () =>
+    withFixture((f, outside) => {
+      symlinkSync(outside, join(f.root, "link"));
+      expect(() => env(f, join(f.root, "link", ".git"))).toThrow(/GIT_DIR is not permitted -- it would point git outside/);
+    }));
+  it("a sibling path sharing the root's prefix throws", () =>
+    withFixture((f) => expect(() => env(f, `${f.root}-sibling/.git`)).toThrow(/GIT_DIR is not permitted -- it would point git outside/)));
+  it("a relative value throws, even when the parent's cwd is the fixture root", () =>
+    withFixture((f) => {
+      vi.spyOn(process, "cwd").mockReturnValue(f.root);
+      expect(() => env(f, "decoy/.git")).toThrow(/GIT_DIR is not permitted -- a relative path/);
     }));
 });
 

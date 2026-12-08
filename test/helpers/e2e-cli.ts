@@ -16,7 +16,8 @@
  */
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { assertFixtureCwd, GIT_ESCAPE_VARS } from "./git-fixture.js";
@@ -136,6 +137,7 @@ export class E2ECliFixture {
     // friend) would point that git at whatever repository the *parent* vitest
     // process belongs to -- the real checkout. Scrubbed here so every call
     // site using `fixture.env()` directly is covered, not just `runE2ECli`.
+    // env() removes the escape variables ENTIRELY, inherited or explicit; only minimalEnv() accepts the contained form.
     for (const key of GIT_ESCAPE_VARS) delete env[key];
     return env;
   }
@@ -145,7 +147,8 @@ export class E2ECliFixture {
    * XDG_CONFIG_HOME plus the caller's `extra`; nothing is inherited from the parent process. For call sites that
    * must stay hermetic (no ambient GIT_CONFIG_COUNT/KEY_N/VALUE_N or GIT_CONFIG_PARAMETERS, no client identity
    * variables), so the caller names every variable the child sees, PATH included. `extra` cannot widen the
-   * isolation boundary: the protected keys and the git escape variables (GIT_DIR, GIT_WORK_TREE, ...) are refused.
+   * isolation boundary: the protected keys are refused, and a git escape variable (GIT_DIR, GIT_WORK_TREE, ...) is
+   * accepted only as a path contained in this fixture's root (assertContainedGitPath); env() removes them entirely.
    */
   minimalEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     for (const key of PROTECTED_ENV_VARS) {
@@ -156,9 +159,7 @@ export class E2ECliFixture {
     // E2: env() removes the git escape variables; here they would come only from `extra`, so they are refused, or a
     // GIT_DIR or GIT_WORK_TREE could point the child's git at a real checkout behind a form the scanner trusts.
     for (const key of GIT_ESCAPE_VARS) {
-      if (Object.prototype.hasOwnProperty.call(extra, key)) {
-        throw new Error(`E2ECliFixture.minimalEnv(): ${key} is not permitted -- it would point git outside the fixture.`);
-      }
+      if (Object.prototype.hasOwnProperty.call(extra, key)) this.assertContainedGitPath(key, extra[key]!);
     }
     return {
       ...extra,
@@ -168,6 +169,22 @@ export class E2ECliFixture {
       STORYBLOQ_GLOBAL_DIR: this.globalDir,
       XDG_CONFIG_HOME: this.xdgConfigHome,
     };
+  }
+
+  /**
+   * A git escape variable passed to minimalEnv() must name a path inside THIS fixture's own root (a decoy repository
+   * a test builds there), never a real checkout: an absolute value with no ".." segment whose real path, resolved
+   * through its longest existing prefix (symlinks followed, nothing created), is strictly inside the root's real path
+   * by separator-aware containment. A relative value is refused because git would resolve it against the child's cwd.
+   */
+  private assertContainedGitPath(key: string, value: string): void {
+    const refuse = (why: string): never => {
+      throw new Error(`E2ECliFixture.minimalEnv(): ${key} is not permitted -- ${why}; only a path inside this fixture's root is accepted.`);
+    };
+    if (!isAbsolute(value)) refuse("a relative path would be resolved against the child's cwd");
+    if (value.split(/[\\/]/).includes("..")) refuse('a ".." segment');
+    const rel = relative(realpathSync(this.root), realPrefix(value));
+    if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) refuse("it would point git outside the fixture");
   }
 
   /** Registers a captured child result with the F6 notice-pattern registry. */
@@ -200,6 +217,19 @@ export class E2ECliFixture {
   async cleanup(): Promise<void> {
     await rm(this.root, { recursive: true, force: true });
   }
+}
+
+/** `p` resolved through the real path of its longest existing prefix (symlinks followed; nothing is created). */
+function realPrefix(p: string): string {
+  let head = p;
+  const rest: string[] = [];
+  while (!existsSync(head)) {
+    const parent = join(head, "..");
+    if (parent === head) break;
+    rest.unshift(head.slice(parent.length + 1));
+    head = parent;
+  }
+  return join(existsSync(head) ? realpathSync(head) : head, ...rest);
 }
 
 export interface RunE2ECliResult {

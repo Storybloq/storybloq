@@ -5,7 +5,7 @@
  * contacted: R14 runs on injected fetchers only.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -271,7 +271,7 @@ describe("part C: the Codex installer row (stand-in installers; the real codex i
    * H1: the stub driven directly through its three calls against a crafted (hostile) plugin root. An external
    * sentinel directory, under the test's own temp area, must stay untouched and receive nothing.
    */
-  const hostile = (shape: "source-traversal" | "version-traversal" | "source-symlink" | "source-symlink-inside" | "destination-symlink" | "inner-symlink") => {
+  const hostile = (shape: "source-traversal" | "version-traversal" | "source-symlink" | "source-symlink-inside" | "destination-symlink" | "inner-symlink" | "root-symlink" | "home-symlink" | "root-symlink-inside") => {
     const s = scenario();
     const sentinel = mkdtempSync(join(tmpdir(), "release-gate-sentinel-"));
     dirs.push(sentinel);
@@ -300,22 +300,49 @@ describe("part C: the Codex installer row (stand-in installers; the real codex i
     writeFileSync(join(root, ".agents", "plugins", "marketplace.json"), JSON.stringify({ name: "storybloq-local", plugins: [{ name: "storybloq", source: { source: "local", path: source } }] }));
     const stub = join(s.root, "codex-stub.mjs");
     const log = join(s.root, "stub.jsonl");
-    writeFileSync(stub, codexStubSource(log, root, realpathSync(codexHome)));
+    writeFileSync(stub, codexStubSource(log, root, realpathSync(codexHome), realpathSync(s.root)));
+    // H2: after calls 1 and 2 the candidate swaps a root the stub trusts for a link to the outside copy.
+    let afterSwap: Record<string, string> | null = null;
+    const swap = () => {
+      if (shape === "root-symlink") {
+        cpSync(root, join(sentinel, "market"), { recursive: true });
+        rmSync(root, { recursive: true });
+        symlinkSync(join(sentinel, "market"), root);
+        afterSwap = fileHashes(sentinel);
+      }
+      // A link that stays inside the scenario is still refused: a root must be canonical, never a link.
+      if (shape === "root-symlink-inside") {
+        cpSync(root, join(s.root, "market-moved"), { recursive: true });
+        rmSync(root, { recursive: true });
+        symlinkSync(join(s.root, "market-moved"), root);
+      }
+      if (shape === "home-symlink") {
+        rmSync(codexHome, { recursive: true });
+        symlinkSync(sentinel, codexHome);
+      }
+    };
     mkdirSync(join(s.root, "empty-shim"));
     const env = scenarioEnv(s, { shimDir: join(s.root, "empty-shim"), clientHome: codexHome });
     const results = [["plugin", "marketplace", "list", "--json"], ["plugin", "marketplace", "add", root, "--json"], ["plugin", "add", "storybloq@storybloq-local", "--json"]]
-      .map((args) => runInScenarioEnv(s, env, stub, args, { cwd: s.root }));
-    return { s, sentinel, before, results, log, codexHome };
+      .map((args, i) => {
+        if (i === 2) swap();
+        return runInScenarioEnv(s, env, stub, args, { cwd: s.root });
+      });
+    return { s, sentinel, before: afterSwap ?? before, results, log, codexHome };
   };
 
-  for (const shape of ["source-traversal", "version-traversal", "source-symlink", "source-symlink-inside", "destination-symlink", "inner-symlink"] as const) {
+  for (const shape of ["source-traversal", "version-traversal", "source-symlink", "source-symlink-inside", "destination-symlink", "inner-symlink", "root-symlink", "home-symlink", "root-symlink-inside"] as const) {
     it(`H1 ${shape}: the stub refuses before any read or copy outside the scenario; the external sentinel is untouched`, () => {
       const h = hostile(shape);
       expect(h.results.slice(0, 2).map((r) => r.status)).toEqual([0, 0]);
       expect(h.results[2]!.status, h.results[2]!.stderr).toBe(64);
       expect(fileHashes(h.sentinel)).toEqual(h.before);
       expect(readFileSync(h.log, "utf-8")).toContain('"refused"');
-      if (shape !== "destination-symlink") expect(existsSync(join(h.codexHome, "plugins"))).toBe(false);
+      // H2: a swapped root is refused by the anchor check itself, before the marketplace file is opened.
+      if (shape === "root-symlink" || shape === "root-symlink-inside") expect(h.results[2]!.stderr).toContain("the plugin root is not a canonical directory inside the scenario");
+      if (shape === "home-symlink") expect(h.results[2]!.stderr).toContain("CODEX_HOME is not a canonical directory inside the scenario");
+      if (shape !== "destination-symlink" && shape !== "home-symlink") expect(existsSync(join(h.codexHome, "plugins"))).toBe(false);
+      if (shape === "home-symlink") expect(existsSync(join(h.sentinel, "plugins"))).toBe(false);
       expect(verifyDecoys(h.s).failures).toEqual([]);
     });
   }

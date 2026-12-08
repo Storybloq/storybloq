@@ -37,12 +37,14 @@ export const INSTALLER_SUCCESS = "Storybloq is installed in Codex.";
 export const INSTALLER_NO_CODEX = "Codex plugin installation could not finish.";
 
 /** The stub's source: logs each call (argv, CODEX_HOME, HOME) as JSONL, then answers by its position in the sequence. */
-export function codexStubSource(log: string, marketplaceRoot: string, codexHome: string): string {
+export function codexStubSource(log: string, marketplaceRoot: string, codexHome: string, scenarioRoot: string): string {
   return `import { appendFileSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 const LOG = ${JSON.stringify(log)};
 const ROOT = ${JSON.stringify(marketplaceRoot)};
 const HOME = ${JSON.stringify(codexHome)};
+// H2: the ONE fixed boundary, the scenario root's real path as the GATE computed it when writing this stub.
+const SCEN = ${JSON.stringify(scenarioRoot)};
 const args = process.argv.slice(2);
 const step = existsSync(LOG) ? readFileSync(LOG, "utf-8").split("\\n").filter((l) => l !== "").length : 0;
 const entry = { args, codexHome: process.env.CODEX_HOME ?? null, home: process.env.HOME ?? null };
@@ -68,6 +70,8 @@ const realPrefix = (p) => {
   }
   return join(existsSync(head) ? realpathSync(head) : head, ...rest);
 };
+/** H2: x is canonical (its real path is itself, so no component is a link) and strictly inside SCEN. */
+const anchored = (x) => existsSync(x) && realpathSync(x) === x && within(SCEN, x);
 const noLinks = (dir) => {
   for (const n of readdirSync(dir)) {
     const q = join(dir, n);
@@ -88,6 +92,10 @@ if (step === 0) {
   process.stdout.write(JSON.stringify({ marketplaceName: "${NAMESPACE}" }) + "\\n");
 } else if (step === 2) {
   if (!same(["plugin", "add", "storybloq@${NAMESPACE}", "--json"])) refuse("call 3 must be plugin add storybloq@${NAMESPACE} --json");
+  // H2: ROOT and HOME are checked against SCEN before anything under them is touched; every later base is one of them.
+  if (realpathSync(SCEN) !== SCEN) refuse("the scenario root is not canonical");
+  if (!anchored(ROOT)) refuse("the plugin root is not a canonical directory inside the scenario");
+  if (!anchored(HOME)) refuse("CODEX_HOME is not a canonical directory inside the scenario");
   const marketFile = join(ROOT, ".agents", "plugins", "marketplace.json");
   if (lstatSync(marketFile).isSymbolicLink() || !within(ROOT, realpathSync(marketFile))) refuse("the marketplace file is not a regular file inside the plugin root");
   const market = JSON.parse(readFileSync(marketFile, "utf-8"));
@@ -142,7 +150,7 @@ export function installerStep(s: Scenario, installRoot: string, version: string,
   const log = join(s.root, `${tag}-stub.jsonl`);
   if (stub) {
     const target = join(s.root, "codex-stub.mjs");
-    writeFileSync(target, codexStubSource(log, root, realpathSync(codexHome)));
+    writeFileSync(target, codexStubSource(log, root, realpathSync(codexHome), realpathSync(s.root)));
     writeShim(s, shimDir, "codex", target, join(s.root, "codex-shim.jsonl"));
   }
   const entry = join(installRoot, "dist", "codex-plugin.js");

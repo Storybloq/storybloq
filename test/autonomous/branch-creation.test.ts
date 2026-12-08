@@ -51,7 +51,7 @@ describe("buildTicketBranchName", () => {
 describe("createTicketBranch", () => {
   function createTempRepo(): string {
     const dir = mkdtempSync(join(tmpdir(), "branch-test-"));
-    execSync("git init", { cwd: dir, stdio: "ignore" });
+    execSync("git init -b main", { cwd: dir, stdio: "ignore" });
     execSync("git config user.email test@test.com", { cwd: dir, stdio: "ignore" });
     execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
     writeFileSync(join(dir, "file.txt"), "hello");
@@ -137,7 +137,7 @@ describe("createTicketBranch", () => {
 describe("refreshGitWorkingState", () => {
   function createTempRepo(): string {
     const dir = mkdtempSync(join(tmpdir(), "refresh-test-"));
-    execSync("git init", { cwd: dir, stdio: "ignore" });
+    execSync("git init -b main", { cwd: dir, stdio: "ignore" });
     execSync("git config user.email test@test.com", { cwd: dir, stdio: "ignore" });
     execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
     writeFileSync(join(dir, "file.txt"), "hello");
@@ -178,7 +178,7 @@ describe("refreshGitWorkingState", () => {
 describe("gitBranchExists", () => {
   function createTempRepo(): string {
     const dir = mkdtempSync(join(tmpdir(), "exists-test-"));
-    execSync("git init", { cwd: dir, stdio: "ignore" });
+    execSync("git init -b main", { cwd: dir, stdio: "ignore" });
     execSync("git config user.email test@test.com", { cwd: dir, stdio: "ignore" });
     execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
     writeFileSync(join(dir, "file.txt"), "hello");

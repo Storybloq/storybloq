@@ -3,7 +3,8 @@
  * stand-in test/fixtures/continuity-claude-sentinel.cjs (a real child process speaking the control protocol) or an
  * in-process fake for the rows that need exact timing. Nothing here starts a model or reads a credential.
  */
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it as vitestIt } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { connect as netConnect } from "node:net";
@@ -31,13 +32,57 @@ import { removeKeptWorkdirs } from "../helpers/kept-workdirs.js";
 const PKG = resolve(__dirname, "../..");
 const FIXTURE = resolve(__dirname, "../fixtures/continuity");
 const SENTINEL = join(PKG, "test", "fixtures", "continuity-claude-sentinel.cjs");
-const tmp = (p: string): string => { const d = realpathSync(mkdtempSync(join(tmpdir(), p))); made.push(d); return d; };
-// ISS-1497: every directory this file makes is tracked and removed when the file ends, pass or fail.
-const made: string[] = [];
+// ISS-1497: every directory this file makes is tracked and removed, pass or fail.
+// Suite reliability: a directory belongs to the row whose invocation made it, by async context (the continuity-run
+// pattern). A row's directories go at its own end if it passed, or are parked for afterAll if it did not; a row that
+// has ended and still allocates has the directory parked. Directories made outside any row stay until afterAll, so
+// no single hook removes the whole file's work (measured: 355 directories, 6,911 entries, about 0.95 s alone).
+const rowScope = new AsyncLocalStorage<number>();
+const byRow = new Map<number, string[]>();
+const ended = new Set<number>();
+const fileLevelDirs: string[] = [];
+const parked: string[] = [];
+let currentRow = 0;
+let rowsNotPassed = 0;
+const tmp = (p: string): string => {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), p)));
+  const owner = rowScope.getStore();
+  if (owner === undefined) fileLevelDirs.push(d);
+  else if (ended.has(owner)) parked.push(d);
+  else { const l = byRow.get(owner); if (l) l.push(d); else byRow.set(owner, [d]); }
+  return d;
+};
+type Body = (...args: never[]) => unknown;
+const inRow = <F extends Body>(fn: F): F => ((...args: never[]) => rowScope.run(currentRow, () => fn(...args))) as F;
+/** vitest's it, with every body run in its row's scope (and it.each the same). */
+const it = Object.assign(
+  (name: string, fn: Body, timeout?: number) => (vitestIt as unknown as (n: string, f: Body, t?: number) => void)(name, inRow(fn), timeout),
+  { each: ((cases: readonly unknown[]) => (name: string, fn: Body, timeout?: number) =>
+    (vitestIt.each(cases as unknown[]) as unknown as (n: string, f: Body, t?: number) => void)(name, inRow(fn), timeout)) as unknown as typeof vitestIt.each },
+) as unknown as typeof vitestIt;
+/** Removes `roots` and the work folders kept under them (a kept work folder goes first, then its root). */
+function removeRoots(roots: string[]): void {
+  removeKeptWorkdirs(roots);
+  for (const d of roots) rmSync(d, { recursive: true, force: true });
+}
+/** Ends a row: its own directories are removed if it passed, parked if not; anything it makes later is parked. */
+function endRow(id: number, state: string | undefined): void {
+  ended.add(id);
+  const mine = byRow.get(id) ?? [];
+  byRow.delete(id);
+  if (state === "pass") {
+    removeRoots(mine);
+    expect(mine.filter((d) => existsSync(d)), "a passed row's directories are gone at its end").toEqual([]);
+  } else { rowsNotPassed++; parked.push(...mine); }
+}
+beforeEach(() => { currentRow++; });
+afterEach((ctx) => { endRow(currentRow, ctx.task.result?.state); });
 afterAll(() => {
-  // A work folder a row kept is named under one of these roots; it goes first, then the roots.
-  removeKeptWorkdirs(made);
-  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+  if (rowsNotPassed === 0) expect(parked, "directories parked although every row passed").toEqual([]);
+  expect([...byRow.keys()], "a row's directories outlived its afterEach").toEqual([]);
+  expect(templateBuilds, "the preflight config template is provisioned once per file").toBeLessThanOrEqual(1);
+  removeRoots(parked.splice(0));
+  removeRoots(fileLevelDirs.splice(0));
 });
 
 const TOOLS = continuityTools();
@@ -64,9 +109,46 @@ const FAKE_DIST: Record<string, string> = { "dist/mcp.js": "1".repeat(64), "dist
 const FAKE_INPUTS: Record<string, string> = Object.fromEntries(INPUT_PATHS.map((p, i) => [p, String(i % 10).repeat(64)]));
 const EXP = "e".repeat(64);
 
+/** The provisioned fresh config's hash, built once per file: every preflight hashed an identical fresh template. */
+let templateBuilds = 0;
+let freshConfig: ReturnType<typeof effectiveConfigHash> | null = null;
+function freshConfigHash(): ReturnType<typeof effectiveConfigHash> {
+  if (freshConfig === null) {
+    templateBuilds++;
+    const template = realpathSync(mkdtempSync(join(tmpdir(), "c1486-template-")));
+    fileLevelDirs.push(template);
+    provisionFreshConfig(template);
+    freshConfig = effectiveConfigHash(template);
+  }
+  return freshConfig;
+}
+
+describe("suite reliability: directories and the shared config template", () => {
+  it("a fresh provision hashes exactly as the shared template does (the share hides nothing)", () => {
+    const shared = freshConfigHash();
+    const fresh = tmp("c1486-template-check-");
+    provisionFreshConfig(fresh);
+    expect(effectiveConfigHash(fresh)).toEqual(shared);
+  });
+  it("a chain that allocates after its owner ended is parked, not the current row's (self-contained)", async () => {
+    const ghost = -currentRow; // an owner id no real row uses
+    let open!: () => void;
+    const opened = new Promise<void>((ok) => { open = ok; });
+    const late = rowScope.run(ghost, () => (async () => { await opened; return tmp("c1486-late-"); })());
+    endRow(ghost, "pass"); // the owner ends, as afterEach ends a row
+    open();
+    const dir = await late;
+    expect(byRow.get(currentRow) ?? []).not.toContain(dir);
+    expect(parked).toContain(dir);
+    parked.splice(parked.indexOf(dir), 1); // removed here, so afterAll's "nothing parked" pin stays honest
+    rmSync(dir, { recursive: true, force: true });
+    const own = tmp("c1486-own-");
+    expect(byRow.get(currentRow)).toEqual([own]);
+  });
+});
+
 function preflight(over: Partial<Preflight> = {}): Preflight {
-  const template = tmp("c1486-template-"); provisionFreshConfig(template);
-  const cfg = effectiveConfigHash(template);
+  const cfg = freshConfigHash();
   // J2: the manifest records the fingerprint of the codex this preflight names, as the real preflight does.
   const codex = codexFingerprint(over.codexBin ?? CODEX);
   return {

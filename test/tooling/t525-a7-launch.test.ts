@@ -164,7 +164,7 @@ describe("A1 prepareLaunch's signed-in branch (E1, E2, E4)", () => {
     ["plugins", { plugins: [""] }],
     ["outputStyle", { outputStyle: undefined }],
     ["unexpected", { extra: [] }],
-  ] as const)("a malformed provenance (%s) is refused, naming the field", (field, over) => {
+  ] as const)("a malformed provenance (%s: %j) is refused, naming the field", (field, over) => {
     expect(() => signedIn({ provenance: { ...PROV, ...over } })).toThrow(new RegExp(`provenance is malformed: .*${field}`));
   });
 });

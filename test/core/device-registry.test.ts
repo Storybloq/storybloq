@@ -437,7 +437,7 @@ describe("D13 and V6: stored text", () => {
     ["label", { ...first, label: "a@b.co" }, /label must be|looks like an email/],
     ["id", { ...first, id: "p35123456789012345" }, /id looks like a serial/],
     ["id", { ...first, id: "Flip5" }, /id must be/],
-  ])("hold refuses a bad %s", async (_f, input, re) => {
+  ])("hold refuses a bad %s: %j", async (_f, input, re) => {
     await expect(holdDevice(A, input, store)).rejects.toThrow(re);
     expect(fs.existsSync(recordPath(input.id))).toBe(false);
   });

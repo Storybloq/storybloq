@@ -34,7 +34,8 @@ describe("task-bound local CLI profile", () => {
     ["reference", "--board-mcp"], ["recap", "--node=other"],
     ["handover", "create"], ["init", "--name", "x", "unexpected"],
     ["constructor"], ["init", "--constructor"],
-  ])("refuses unsupported routing or side effects: %j", async (...args) => {
+    // Each row is passed whole, so %j formats every word of it and no two titles collide.
+  ].map((row) => [row]))("refuses unsupported routing or side effects: %j", async (args) => {
     const root = await fixture();
     let dispatched = false;
     await expect(runLocalProjectCommand(args, root, async () => { dispatched = true; })).rejects.toThrow();

@@ -1,9 +1,10 @@
-import { describe, it, expect } from "vitest";
-import { execFileSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { CALLS, EVENTS, CLIENT_API_VERSION } from "../../plugins/storybloq/hooks/client-api.js";
 import { MOD_VERSION } from "../../plugins/storybloq/hooks/sidebar.js";
+import { CLAUDE_PATH_ENV, claudeValidate, locateClaude, resolveClaude } from "../helpers/claude-validate.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 /**
  * T-508: what the ledger sidebar Mod hooks and calls, read from the client
@@ -50,15 +51,6 @@ const EXPECTED_CALLS = [...CALLS.sidebar].sort();
 
 const FORBIDDEN_CALLS = ["$.fs.write", "$.process.run", "$.mcp.call"];
 
-function clientAvailable(): boolean {
-  try {
-    execFileSync("claude", ["--version"], { stdio: "pipe" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Validates the plugin as the client will load it, at its real path.
  *
@@ -67,12 +59,19 @@ function clientAvailable(): boolean {
  * the fallback is gone: a copy that validates proves nothing about the plugin
  * the client actually loads, and the day the real wiring broke the copy would
  * still have passed.
+ *
+ * T-577 B: the client is the named one (ISS-1408: STORYBLOQ_TEST_CLAUDE, else
+ * the claude beside node), started only inside the describe's beforeAll, with
+ * the fixture's HOME and an empty CLAUDE_CONFIG_DIR the fixture owns; never the
+ * developer's ~/.claude or ~/.claude.json. Validation needs no login.
  */
-function validateOutput(): string {
-  return execFileSync("claude", ["plugin", "validate", PLUGIN_DIR], {
-    encoding: "utf8",
-    env: { ...process.env, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" },
-  });
+function clientEnv(fx: E2ECliFixture): NodeJS.ProcessEnv {
+  const configDir = join(fx.root, "claude-config");
+  mkdirSync(configDir, { recursive: true });
+  const named: Record<string, string> = { PATH: process.env.PATH ?? "", CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" };
+  const chosen = process.env[CLAUDE_PATH_ENV];
+  if (chosen !== undefined) named[CLAUDE_PATH_ENV] = chosen;
+  return fx.minimalEnv(named);
 }
 
 /**
@@ -181,7 +180,9 @@ export function pinVerdict(installedText: string, pinText: string, strict: boole
   return "fail";
 }
 
-const available = clientAvailable();
+// Located without starting it: collecting this file launches nothing (T-577 B).
+const located = locateClaude(process.env);
+const available = located.found;
 
 describe("sidebar Mod contract, as the client scans it (T-508)", () => {
   if (!available) {
@@ -193,7 +194,20 @@ describe("sidebar Mod contract, as the client scans it (T-508)", () => {
     return;
   }
 
-  const output = validateOutput();
+  let e2e: E2ECliFixture | undefined;
+  let output = "";
+  let version = "";
+  beforeAll(async () => {
+    e2e = await E2ECliFixture.create();
+    const env = clientEnv(e2e);
+    const claude = resolveClaude(env);
+    if (!claude.found) throw new Error(claude.reason);
+    version = claude.version;
+    output = claudeValidate(PLUGIN_DIR, env);
+  });
+  afterAll(async () => {
+    await e2e?.cleanup();
+  });
 
   it("passes the client's own validation", () => {
     expect(output).toContain("Validation passed");
@@ -217,7 +231,6 @@ describe("sidebar Mod contract, as the client scans it (T-508)", () => {
   });
 
   it("was read from the client version the pin names", (ctx) => {
-    const version = execFileSync("claude", ["--version"], { encoding: "utf8" }).trim();
     const strict = process.env.STORYBLOQ_CLIENT_API_PIN_STRICT === "1";
     const verdict = pinVerdict(version, CLIENT_API_VERSION, strict);
     if (verdict === "skip") {

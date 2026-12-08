@@ -46,11 +46,11 @@ function executable(path: string): boolean {
 }
 
 /**
- * Names the client to run. Not found only when the variable is unset and no
- * claude sits beside node; every other problem throws, so a misconfigured or
- * outdated client fails loudly instead of being skipped or replaced.
+ * Names the client WITHOUT starting it (T-577 B): STORYBLOQ_TEST_CLAUDE when set, else the claude beside node; an
+ * existence and execute-bit check only, so a probe at collection launches nothing. Every problem but "nothing found"
+ * throws, as resolveClaude does.
  */
-export function resolveClaude(env: NodeJS.ProcessEnv, nodePath: string = process.execPath): ClaudeResolution {
+export function locateClaude(env: NodeJS.ProcessEnv, nodePath: string = process.execPath): { readonly found: true; readonly path: string } | { readonly found: false; readonly reason: string } {
   const configured = env[CLAUDE_PATH_ENV];
   const besideNode = join(dirname(nodePath), "claude");
   let path: string;
@@ -64,6 +64,18 @@ export function resolveClaude(env: NodeJS.ProcessEnv, nodePath: string = process
   } else {
     return { found: false, reason: `no claude: ${CLAUDE_PATH_ENV} is unset and ${besideNode} does not exist (PATH is not searched)` };
   }
+  return { found: true, path };
+}
+
+/**
+ * Names the client to run. Not found only when the variable is unset and no
+ * claude sits beside node; every other problem throws, so a misconfigured or
+ * outdated client fails loudly instead of being skipped or replaced.
+ */
+export function resolveClaude(env: NodeJS.ProcessEnv, nodePath: string = process.execPath): ClaudeResolution {
+  const located = locateClaude(env, nodePath);
+  if (!located.found) return located;
+  const path = located.path;
   const run = spawnSync(path, ["--version"], { encoding: "utf8", env });
   const line = firstLine(run.stdout ?? "");
   const match = /^(\d+\.\d+\.\d+) \(Claude Code\)$/.exec(line);

@@ -282,6 +282,8 @@ describe("S3: the signed-in launchers and provisioning, through real invocations
     const r = spawnSync(launchers.provision.path, ["--version"], { cwd: join(work, "cli-provision"), encoding: "utf-8", env: { ...envFor("client", inputs), NO_UPDATE_NOTIFIER: "" }, timeout: 60_000 });
     expect(r.status, r.stderr).toBe(0);
     for (const home of [fakeReal, inputs.home]) expect(existsSync(join(home, ".claude", "storybloq", "update-check.json"))).toBe(false);
+    // The launcher sets STORYBLOQ_GLOBAL_DIR, so a cache would land there (updateCacheDir, ISS-1492), not under a home.
+    expect(existsSync(join(inputs.globalDir, "update-check.json"))).toBe(false);
   }, 120_000);
 
   it("provisioning under the launcher's environment writes the scratch home only, the skill marker included", () => {

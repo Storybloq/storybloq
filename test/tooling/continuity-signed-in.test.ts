@@ -143,6 +143,8 @@ describe("E4 the pinned storybloq launcher", () => {
     expect(storybloqLauncherText({ bin: "/b", node: "/n", cli: "/c", scratchHome: "/s", codexHome: "/x", tmp: "/t", work: "/w", path: "/p" })).toContain("NO_UPDATE_NOTIFIER='1'");
     run(["status"]);
     for (const home of [fakeReal, scratch]) expect(existsSync(join(home, ".claude", "storybloq", "update-check.json"))).toBe(false);
+    // The launcher sets STORYBLOQ_GLOBAL_DIR to <tmp>/storybloq-global, so a cache would land there (ISS-1492).
+    expect(existsSync(join(root, "tmp", "storybloq-global", "update-check.json"))).toBe(false);
   }, 60_000);
 });
 

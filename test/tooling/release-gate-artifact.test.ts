@@ -5,17 +5,17 @@
  * contacted: R14 runs on injected fetchers only.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createScenario, disposeScenario, verifyDecoys, type Scenario } from "../../scripts/release-gate/isolate.js";
+import { createScenario, disposeScenario, fileHashes, runInScenarioEnv, scenarioEnv, verifyDecoys, type Scenario } from "../../scripts/release-gate/isolate.js";
 import {
   candidateEvidence, checkBins, checkPack, compareSkillPayload, forbiddenReason, installTarball, liveRegistryFetcher, npmEnv, packCandidate,
   REQUIRED_PACK_PATHS, rowPacked, rowRegistry, runBoardPackage, runNpm, sha512Integrity, smokeBins, type Packument, type RegistryFetcher,
 } from "../../scripts/release-gate/artifact.js";
 import { liveDeps } from "../../scripts/release-gate/rows.js";
-import { installerStep, systemCodex } from "../../scripts/release-gate/installer.js";
+import { codexStubSource, installerStep, systemCodex } from "../../scripts/release-gate/installer.js";
 import { startGateChild, type ChildHandle } from "../helpers/release-gate-r11-child.js";
 import { ROWS, rowsFor, type GateReport } from "../../scripts/release-gate/contract.js";
 
@@ -266,6 +266,59 @@ describe("part C: the Codex installer row (stand-in installers; the real codex i
     writeFileSync(join(root, "dist", "calls.json"), JSON.stringify({ calls, success }));
     return root;
   };
+
+  /**
+   * H1: the stub driven directly through its three calls against a crafted (hostile) plugin root. An external
+   * sentinel directory, under the test's own temp area, must stay untouched and receive nothing.
+   */
+  const hostile = (shape: "source-traversal" | "version-traversal" | "source-symlink" | "source-symlink-inside" | "destination-symlink" | "inner-symlink") => {
+    const s = scenario();
+    const sentinel = mkdtempSync(join(tmpdir(), "release-gate-sentinel-"));
+    dirs.push(sentinel);
+    writeFileSync(join(sentinel, "keep.txt"), "untouched");
+    mkdirSync(join(sentinel, ".codex-plugin"));
+    writeFileSync(join(sentinel, ".codex-plugin", "plugin.json"), JSON.stringify({ name: "storybloq", version: "9.9.9" }));
+    const before = fileHashes(sentinel);
+    const home = realpathSync(s.home);
+    const root = join(home, ".storybloq", "codex-plugin");
+    const codexHome = join(s.root, "codex-home");
+    mkdirSync(join(root, ".agents", "plugins"), { recursive: true });
+    mkdirSync(codexHome);
+    const plugin = join(root, "plugins", "storybloq");
+    mkdirSync(join(plugin, ".codex-plugin"), { recursive: true });
+    writeFileSync(join(plugin, ".codex-plugin", "plugin.json"), JSON.stringify({ name: "storybloq", version: shape === "version-traversal" ? "../../../../escape" : "1.20.0" }));
+    let source = "./plugins/storybloq";
+    if (shape === "source-traversal") source = relative(root, sentinel);
+    if (shape === "source-symlink" || shape === "source-symlink-inside") {
+      symlinkSync(shape === "source-symlink" ? sentinel : plugin, join(root, "plugins", "linked"));
+      source = "./plugins/linked";
+    }
+    // An existing ancestor of the destination that leads outside CODEX_HOME.
+    if (shape === "destination-symlink") symlinkSync(sentinel, join(codexHome, "plugins"));
+    // A link inside the plugin directory that leads outside: a copy would carry it, and a later read would follow it.
+    if (shape === "inner-symlink") symlinkSync(sentinel, join(plugin, "escape"));
+    writeFileSync(join(root, ".agents", "plugins", "marketplace.json"), JSON.stringify({ name: "storybloq-local", plugins: [{ name: "storybloq", source: { source: "local", path: source } }] }));
+    const stub = join(s.root, "codex-stub.mjs");
+    const log = join(s.root, "stub.jsonl");
+    writeFileSync(stub, codexStubSource(log, root, realpathSync(codexHome)));
+    mkdirSync(join(s.root, "empty-shim"));
+    const env = scenarioEnv(s, { shimDir: join(s.root, "empty-shim"), clientHome: codexHome });
+    const results = [["plugin", "marketplace", "list", "--json"], ["plugin", "marketplace", "add", root, "--json"], ["plugin", "add", "storybloq@storybloq-local", "--json"]]
+      .map((args) => runInScenarioEnv(s, env, stub, args, { cwd: s.root }));
+    return { s, sentinel, before, results, log, codexHome };
+  };
+
+  for (const shape of ["source-traversal", "version-traversal", "source-symlink", "source-symlink-inside", "destination-symlink", "inner-symlink"] as const) {
+    it(`H1 ${shape}: the stub refuses before any read or copy outside the scenario; the external sentinel is untouched`, () => {
+      const h = hostile(shape);
+      expect(h.results.slice(0, 2).map((r) => r.status)).toEqual([0, 0]);
+      expect(h.results[2]!.status, h.results[2]!.stderr).toBe(64);
+      expect(fileHashes(h.sentinel)).toEqual(h.before);
+      expect(readFileSync(h.log, "utf-8")).toContain('"refused"');
+      if (shape !== "destination-symlink") expect(existsSync(join(h.codexHome, "plugins"))).toBe(false);
+      expect(verifyDecoys(h.s).failures).toEqual([]);
+    });
+  }
 
   it("/usr/bin and /bin carry no codex (a missing stub cannot fall through)", () => {
     expect(systemCodex()).toEqual([]);

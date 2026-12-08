@@ -22,7 +22,7 @@
  * Anything else exits 64. The real codex binary is never run, and no real
  * client directory is read or written.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { runInScenarioEnv, scenarioEnv, writeShim, type Scenario } from "./isolate.js";
 
@@ -38,8 +38,8 @@ export const INSTALLER_NO_CODEX = "Codex plugin installation could not finish.";
 
 /** The stub's source: logs each call (argv, CODEX_HOME, HOME) as JSONL, then answers by its position in the sequence. */
 export function codexStubSource(log: string, marketplaceRoot: string, codexHome: string): string {
-  return `import { appendFileSync, cpSync, existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+  return `import { appendFileSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 const LOG = ${JSON.stringify(log)};
 const ROOT = ${JSON.stringify(marketplaceRoot)};
 const HOME = ${JSON.stringify(codexHome)};
@@ -50,6 +50,32 @@ const refuse = (why) => {
   appendFileSync(LOG, JSON.stringify({ ...entry, refused: why }) + "\\n");
   process.stderr.write("codex stub: " + why + "\\n");
   process.exit(64);
+};
+// H1: every path built from the candidate's files is untrusted. Separator-aware real-path containment.
+const within = (base, p) => {
+  const rel = relative(realpathSync(base), p);
+  return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
+};
+/** The real path of p's longest existing prefix, with the rest appended (nothing is created). */
+const realPrefix = (p) => {
+  let head = p;
+  const rest = [];
+  while (!existsSync(head)) {
+    const parent = join(head, "..");
+    if (parent === head) break;
+    rest.unshift(head.slice(parent.length + 1));
+    head = parent;
+  }
+  return join(existsSync(head) ? realpathSync(head) : head, ...rest);
+};
+const noLinks = (dir) => {
+  for (const n of readdirSync(dir)) {
+    const q = join(dir, n);
+    const st = lstatSync(q);
+    if (st.isSymbolicLink()) return false;
+    if (st.isDirectory() && !noLinks(q)) return false;
+  }
+  return true;
 };
 const same = (want) => args.length === want.length && want.every((w, i) => args[i] === w);
 if (step === 0) {
@@ -62,10 +88,19 @@ if (step === 0) {
   process.stdout.write(JSON.stringify({ marketplaceName: "${NAMESPACE}" }) + "\\n");
 } else if (step === 2) {
   if (!same(["plugin", "add", "storybloq@${NAMESPACE}", "--json"])) refuse("call 3 must be plugin add storybloq@${NAMESPACE} --json");
-  const market = JSON.parse(readFileSync(join(ROOT, ".agents", "plugins", "marketplace.json"), "utf-8"));
-  const src = join(ROOT, market.plugins[0].source.path);
+  const marketFile = join(ROOT, ".agents", "plugins", "marketplace.json");
+  if (lstatSync(marketFile).isSymbolicLink() || !within(ROOT, realpathSync(marketFile))) refuse("the marketplace file is not a regular file inside the plugin root");
+  const market = JSON.parse(readFileSync(marketFile, "utf-8"));
+  const sourcePath = market?.plugins?.[0]?.source?.path;
+  if (typeof sourcePath !== "string") refuse("the marketplace names no plugin source path");
+  const srcJoined = join(ROOT, sourcePath);
+  if (!existsSync(srcJoined) || lstatSync(srcJoined).isSymbolicLink() || !within(ROOT, realpathSync(srcJoined)) || !lstatSync(srcJoined).isDirectory()) refuse("the plugin source is not a directory inside the plugin root");
+  const src = realpathSync(srcJoined);
+  if (!noLinks(src)) refuse("the plugin source contains a symlink");
   const version = JSON.parse(readFileSync(join(src, ".codex-plugin", "plugin.json"), "utf-8")).version;
-  const dest = join(HOME, "plugins", "cache", "${NAMESPACE}", "storybloq", String(version));
+  if (typeof version !== "string" || !/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version) || version.includes("..")) refuse("the plugin version is not a plain version string");
+  const dest = join(HOME, "plugins", "cache", "${NAMESPACE}", "storybloq", version);
+  if (!within(HOME, realPrefix(dest)) || existsSync(dest)) refuse("the plugin destination is not a new path inside CODEX_HOME");
   cpSync(src, dest, { recursive: true });
   appendFileSync(LOG, JSON.stringify({ ...entry, installedPath: dest }) + "\\n");
   process.stdout.write(JSON.stringify({ pluginId: "storybloq@${NAMESPACE}", installedPath: dest }) + "\\n");
@@ -131,11 +166,21 @@ export function installerStep(s: Scenario, installRoot: string, version: string,
   }
   if (calls.some((c) => c.codexHome !== realpathSync(codexHome) || c.home !== env.HOME)) failures.push("installer: a codex call ran without the scenario's CODEX_HOME and HOME");
   const installed = calls[2]!.installedPath!;
-  if (!inside(s, installed) || !inside(s, root)) failures.push("installer: the installed path or the marketplace root is outside the scenario");
-  const manifest = JSON.parse(readFileSync(join(installed, ".codex-plugin", "plugin.json"), "utf-8")) as { version?: unknown };
+  // H1: nothing is read from a rejected path.
+  if (typeof installed !== "string" || !inside(s, installed) || !inside(s, root)) {
+    failures.push("installer: the installed path or the marketplace root is outside the scenario");
+    return { failures, incomplete, detail };
+  }
+  const regularInside = (p: string) => existsSync(p) && lstatSync(p).isFile() && inside(s, p);
+  const manifestPath = join(installed, ".codex-plugin", "plugin.json");
+  if (!regularInside(manifestPath)) {
+    failures.push("installer: the installed plugin manifest is not a regular file inside the scenario");
+    return { failures, incomplete, detail };
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as { version?: unknown };
   if (manifest.version !== version) failures.push(`installer: the installed plugin manifest is version ${String(manifest.version)}, the candidate ${version}`);
   const skill = join("skills", "storybloq", "SKILL.md");
-  if (!existsSync(join(installed, skill)) || !readFileSync(join(installed, skill)).equals(readFileSync(join(installRoot, skill)))) failures.push(`installer: the installed ${skill} differs from the installed package's`);
+  if (!regularInside(join(installed, skill)) || !readFileSync(join(installed, skill)).equals(readFileSync(join(installRoot, skill)))) failures.push(`installer: the installed ${skill} differs from the installed package's`);
   if (failures.length === 0) detail.push(`installer: storybloq-codex install through the scenario's codex stub, exactly 3 calls, plugin ${version} installed inside the scenario, ${skill} byte-identical to the package's`);
   return { failures, incomplete, detail };
 }

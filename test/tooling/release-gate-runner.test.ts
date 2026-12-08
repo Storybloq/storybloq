@@ -632,3 +632,36 @@ describe("R12 version checks", () => {
     expect(fails(deps({ files: manifests("1.20.0"), execMap: exec("1.20.0", 2) }))).toEqual([expect.stringMatching(/^FAIL V6 validate: 2 error/)]);
   });
 });
+
+describe("T-570 slice 3: the gate's vitest worker pin", () => {
+  it("the whole package, a rerun and a single file each carry --maxWorkers=4, and an extra argument cannot drop it", async () => {
+    const { VITEST_WORKERS, vitestRunArgs } = await import("../../scripts/release-gate/live.js");
+    expect(VITEST_WORKERS).toBe(4);
+    for (const [files, extra] of [[null, []], [["test/a.test.ts"], ["--testTimeout=120000", "--hookTimeout=120000"]], [["test/b.test.ts"], []]] as const) {
+      const args = vitestRunArgs(files, "/r/report.json", "/r/reporter.ts", extra);
+      expect(args.filter((a) => a.startsWith("--maxWorkers"))).toEqual(["--maxWorkers=4"]);
+      expect(args[0]).toBe("run");
+      expect(args).toEqual(expect.arrayContaining(["--reporter=json", "--outputFile.json=/r/report.json", "--reporter=/r/reporter.ts", ...extra]));
+    }
+  });
+
+  it("liveWholePackage's runVitest spawns with the pin, on the whole package and on a rerun (a stand-in vitest records its argv)", async () => {
+    const { liveWholePackage } = await import("../../scripts/release-gate/live.js");
+    const s = createScenario("worker-pin");
+    try {
+      const pkg = join(s.root, "pkg");
+      const log = join(s.root, "argv.jsonl");
+      mkdirSync(join(pkg, "node_modules", "vitest"), { recursive: true });
+      writeFileSync(join(pkg, "node_modules", "vitest", "vitest.mjs"), `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");\n`);
+      const w = liveWholePackage(s, pkg, { sb1160Cli: "/nonexistent" });
+      w.runVitest(null, []);
+      w.runVitest(["test/x.test.ts"], ["--testTimeout=120000"]);
+      const calls = readFileSync(log, "utf-8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+      expect(calls).toHaveLength(2);
+      for (const c of calls) expect(c.filter((a) => a.startsWith("--maxWorkers"))).toEqual(["--maxWorkers=4"]);
+      expect(calls[1]).toEqual(expect.arrayContaining(["test/x.test.ts", "--testTimeout=120000"]));
+    } finally {
+      disposeScenario(s);
+    }
+  });
+});

@@ -19,6 +19,19 @@ import { didNotExit, exitProblem, type ExecResult, type VitestRun, type WholePac
 export const LOCAL_VITEST = "node_modules/vitest/vitest.mjs";
 export const RUNNER_ERRORS_REPORTER = "scripts/release-gate/runner-errors-reporter.ts";
 
+/**
+ * T-570 slice 3: every vitest run the gate makes (the whole package, each rerun,
+ * R13's file) uses four workers. Measured (W1, 2026-12-07): the 22 files that
+ * timed out or failed on timing in the first pre-bump run failed 4 times at the
+ * default worker count (load 9.1) and 0 times at four (load 13.9).
+ */
+export const VITEST_WORKERS = 4;
+
+/** The argument list of one gate vitest run; the worker pin is always present. */
+export function vitestRunArgs(files: readonly string[] | null, report: string, reporter: string, extraArgs: readonly string[]): string[] {
+  return ["run", ...(files ?? []), `--maxWorkers=${VITEST_WORKERS}`, "--reporter=json", `--outputFile.json=${report}`, `--reporter=${reporter}`, ...extraArgs];
+}
+
 const asExec = (r: ReturnType<typeof runInScenario>): ExecResult => ({
   status: r.status,
   stdout: String(r.stdout ?? ""),
@@ -49,7 +62,7 @@ export function liveWholePackage(s: Scenario, pkgDir: string, compat: { sb1160Cl
       const dir = mkdtempSync(join(s.root, "run-"));
       const report = join(dir, "report.json");
       const errors = join(dir, "runner-errors.json");
-      const r = asExec(runInScenario(s, vitest, ["run", ...(files ?? []), "--reporter=json", `--outputFile.json=${report}`, `--reporter=${join(pkgDir, RUNNER_ERRORS_REPORTER)}`, ...extraArgs], {
+      const r = asExec(runInScenario(s, vitest, vitestRunArgs(files, report, join(pkgDir, RUNNER_ERRORS_REPORTER), extraArgs), {
         cwd: pkgDir, timeoutMs, extraEnv: { ...extraEnv, [RUNNER_ERRORS_ENV]: errors },
       }));
       // A run that did not exit gives no evidence at all: no report, no runner-error list (both block).

@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 import { PRE_CAPABILITY, requireOldDists } from "./old-dists.js";
 // Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
 import { evalEntryPath } from "../../scripts/build-eval.mjs";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 300_000 });
 
@@ -142,7 +143,9 @@ let scratch: string;
 let base: string;
 let root: string;
 let store: string;
-let homes: { build: string; new: string; old: string };
+// T-577 B: each client runs under its own E2ECliFixture through minimalEnv(): its HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, plus the run's named variables; nothing else is inherited.
+let homes: { build: E2ECliFixture; new: E2ECliFixture; old: E2ECliFixture };
 
 const REAL_HOMES = [homedir(), userInfo().homedir].filter(Boolean).map((h) => { try { return realpathSync(h); } catch { return resolve(h); } });
 
@@ -185,7 +188,9 @@ beforeEach(() => { setRunBudget(TEST_BUDGET_MS); });
 const RUN_DEADLINE_MS = 120_000;
 
 /** Async, so the real-HOME refusal is a rejection like any other failure. */
-async function run(command: string, args: string[], cwd: string, env: Record<string, string>, stdin = "", deadlineMs = RUN_DEADLINE_MS): Promise<Ran> {
+/** `o.env` is the child's whole environment; a CLI run passes a fixture's minimalEnv() there. */
+async function run(command: string, args: string[], cwd: string, o: { env: Record<string, string> }, stdin = "", deadlineMs = RUN_DEADLINE_MS): Promise<Ran> {
+  const env = o.env;
   scratchHome(env.HOME!);
   const limit = Math.min(deadlineMs, budgetEnd - Date.now());
   if (limit <= 0) throw new Error(`${command} ${args.join(" ")} was not started: its test spent its deadline budget`);
@@ -218,10 +223,10 @@ async function run(command: string, args: string[], cwd: string, env: Record<str
 }
 
 const quiet = { NO_UPDATE_NOTIFIER: "1", CI: "1" };
-const newClient = (args: string[], cwd = root, home = homes.new) =>
-  run(process.execPath, [NEW_CLI, ...args], cwd, { HOME: home, PATH: BARE_PATH, STORYBLOQ_SETUP_REVIEW_DIR: store, ...quiet });
-const oldClient = (args: string[], cwd = root) =>
-  run(join(OLD_BIN, "storybloq"), args, cwd, { HOME: homes.old, PATH: `${OLD_BIN}:${BARE_PATH}`, ...quiet });
+const newClient = (args: string[], cwd = root, fx: E2ECliFixture = homes.new) =>
+  run(process.execPath, [NEW_CLI, ...args], cwd, { env: fx.minimalEnv({ PATH: BARE_PATH, STORYBLOQ_SETUP_REVIEW_DIR: store, ...quiet }) as Record<string, string> });
+const oldClient = (args: string[], cwd = root, fx: E2ECliFixture = homes.old) =>
+  run(join(OLD_BIN, "storybloq"), args, cwd, { env: fx.minimalEnv({ PATH: `${OLD_BIN}:${BARE_PATH}`, ...quiet }) as Record<string, string> });
 
 /** A setup-apply child of the eval bundle at the fixed root, from an empty root and store. */
 async function build(o: { fault?: string; pointer?: boolean; agents?: boolean; checkpoints?: boolean }): Promise<{ ran: Ran; events: string }> {
@@ -229,9 +234,10 @@ async function build(o: { fault?: string; pointer?: boolean; agents?: boolean; c
   rmSync(store, { recursive: true, force: true });
   if (o.agents) writeFileSync(join(root, "AGENTS.md"), "# agents\n");
   const events = join(scratch, `events-${Math.random().toString(36).slice(2)}.jsonl`);
-  const env: Record<string, string> = { HOME: homes.build, PATH: process.env.PATH ?? BARE_PATH, STORYBLOQ_SETUP_REVIEW_DIR: store, STORYBLOQ_EVAL_EVENTS: events, ...quiet };
-  if (o.fault) env.STORYBLOQ_EVAL_FAULT = o.fault;
-  const ran = await run(process.execPath, [EVAL_CLI, "--entry", "cli", "setup-apply"], root, env, JSON.stringify(payload(o.pointer === true, o.checkpoints === true)));
+  const named: Record<string, string> = { PATH: process.env.PATH ?? BARE_PATH, STORYBLOQ_SETUP_REVIEW_DIR: store, STORYBLOQ_EVAL_EVENTS: events, ...quiet };
+  if (o.fault) named.STORYBLOQ_EVAL_FAULT = o.fault;
+  const fx: E2ECliFixture = homes.build;
+  const ran = await run(process.execPath, [EVAL_CLI, "--entry", "cli", "setup-apply"], root, { env: fx.minimalEnv(named) as Record<string, string> }, JSON.stringify(payload(o.pointer === true, o.checkpoints === true)));
   return { ran, events };
 }
 
@@ -250,11 +256,11 @@ function ticketCommitEntry(events: string): number {
   throw new Error("no ticket commit entry inside item:K2");
 }
 
-/** Everything outside the root a run could reach: the root's parent (minus the root), the store, and that client's HOME. */
-const outside = (home: string) => ({
+/** Everything outside the root a run could reach: the root's parent (minus the root), the store, and that client's fixture (HOME and config dirs). */
+const outside = (fx: E2ECliFixture) => ({
   parent: mapOf(base, (rel) => rel === "root" || rel.startsWith("root/")),
   store: mapOf(store),
-  home: mapOf(home),
+  home: mapOf(fx.root),
 });
 
 function expectOutsideUnchanged(before: ReturnType<typeof outside>, after: ReturnType<typeof outside>): void {
@@ -266,7 +272,7 @@ function expectOutsideUnchanged(before: ReturnType<typeof outside>, after: Retur
 interface Oracle { snap: ByteMap; afterNew: ByteMap; afterOld: ByteMap; old: Ran[] }
 
 /** Snapshot, the new client's status, an exact restore, then 1.15.9's commands; nothing written outside the root by either. */
-async function oracle(oldCommands: string[][], newHome = homes.new): Promise<Oracle> {
+async function oracle(oldCommands: string[][], newHome: E2ECliFixture = homes.new): Promise<Oracle> {
   const snap = mapOf(root);
   const beforeNew = outside(newHome);
   const n = await newClient(["status"], root, newHome);
@@ -297,8 +303,8 @@ describe.skipIf(skip !== null)(`a setup interrupted at a seam, met by ${PRE_CAPA
     base = join(scratch, "base");
     root = join(base, "root");
     store = join(scratch, "store");
-    homes = { build: join(scratch, "home-build"), new: join(scratch, "home-new"), old: join(scratch, "home-old") };
-    for (const d of [base, root, homes.build, homes.new, homes.old]) mkdirSync(d);
+    homes = { build: await E2ECliFixture.create(), new: await E2ECliFixture.create(), old: await E2ECliFixture.create() };
+    for (const d of [base, root]) mkdirSync(d);
     // One throwaway command each, outside the root: the idempotent housekeeping (session hooks) lands here, not in an oracle run.
     const warm = join(scratch, "warm");
     mkdirSync(warm);
@@ -307,7 +313,11 @@ describe.skipIf(skip !== null)(`a setup interrupted at a seam, met by ${PRE_CAPA
   });
   afterAll(async () => {
     await killActive();
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    try {
+      if (scratch) rmSync(scratch, { recursive: true, force: true });
+    } finally {
+      for (const fx of homes ? [homes.build, homes.new, homes.old] : []) await fx.cleanup();
+    }
   });
 
   const oldCommands = [["status"], ["ticket", "update", "T-001", "--status", "inprogress"]];
@@ -316,7 +326,7 @@ describe.skipIf(skip !== null)(`a setup interrupted at a seam, met by ${PRE_CAPA
     const v = await oldClient(["--version"]);
     expect(v.out.trim()).toBe(PRE_CAPABILITY);
     expect(() => scratchHome(homedir())).toThrow(/refusing to run with the real HOME/);
-    await expect(run(process.execPath, [NEW_CLI, "--version"], scratch, { HOME: userInfo().homedir, PATH: BARE_PATH })).rejects.toThrow(/real HOME/);
+    await expect(run(process.execPath, [NEW_CLI, "--version"], scratch, { env: { HOME: userInfo().homedir, PATH: BARE_PATH } })).rejects.toThrow(/real HOME/);
   });
 
   it("(1) inside a ledger transaction at item:K2 (post-rename): both clients recover to the same bytes; 1.15.9 then refuses", async () => {
@@ -425,9 +435,12 @@ describe.skipIf(skip !== null)(`a setup interrupted at a seam, met by ${PRE_CAPA
   it("the outside-root check is live: an unwarmed HOME, where housekeeping installs hooks, fails the oracle", async () => {
     const { ran } = await build({});
     expect(ran.status, ran.out).toBe(0);
-    const cold = join(scratch, `home-cold-${Math.random().toString(36).slice(2)}`);
-    mkdirSync(cold);
-    await expect(oracle(oldCommands, cold)).rejects.toThrow(/settings\.json/);
+    const cold = await E2ECliFixture.create();
+    try {
+      await expect(oracle(oldCommands, cold)).rejects.toThrow(/settings\.json/);
+    } finally {
+      await cold.cleanup();
+    }
   });
 });
 
@@ -437,7 +450,7 @@ describe("a hung child never outlives its test", () => {
     try {
       // Both bounded at 20 s, so a run helper with no deadline leaks nothing for long.
       const hung = "const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},20000)'], { stdio: 'inherit' }); console.log('pid ' + c.pid); setTimeout(()=>{},20000);";
-      const failure = await run(process.execPath, ["-e", hung], home, { HOME: home, PATH: process.env.PATH ?? "" }, "", 1500).then(() => null, (e: Error) => e);
+      const failure = await run(process.execPath, ["-e", hung], home, { env: { HOME: home, PATH: process.env.PATH ?? "" } }, "", 1500).then(() => null, (e: Error) => e);
       expect(failure?.message).toMatch(/passed its 1500 ms deadline/);
       const pid = Number(/pid (\d+)/.exec(failure!.message)?.[1]);
       expect(pid).toBeGreaterThan(0);
@@ -468,8 +481,8 @@ describe("the process groups a test started", () => {
   it("one budget covers the commands in turn: delay in the first eats into the second", async () => {
     setRunBudget(5000);
     const started = Date.now();
-    await run(process.execPath, ["-e", "setTimeout(()=>{},3000)"], home, env());
-    const failure = await run(process.execPath, ["-e", hung], home, env()).then(() => null, (e: Error) => e);
+    await run(process.execPath, ["-e", "setTimeout(()=>{},3000)"], home, { env: env() });
+    const failure = await run(process.execPath, ["-e", hung], home, { env: env() }).then(() => null, (e: Error) => e);
     expect(failure?.message).toMatch(/deadline/);
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 30_000);
@@ -477,7 +490,7 @@ describe("the process groups a test started", () => {
   it("a spent budget starts nothing", async () => {
     setRunBudget(0);
     const marker = join(home, "ran");
-    const failure = await run(process.execPath, ["-e", `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`], home, env()).then(() => null, (e: Error) => e);
+    const failure = await run(process.execPath, ["-e", `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`], home, { env: env() }).then(() => null, (e: Error) => e);
     expect(failure?.message).toMatch(/was not started/);
     expect(existsSync(marker)).toBe(false);
   }, 30_000);
@@ -486,14 +499,14 @@ describe("the process groups a test started", () => {
     setRunBudget(800);
     let closedFirst = false;
     const before = activeCount();
-    const failure = await run(process.execPath, ["-e", hung], home, env()).then(() => null, (e: Error) => { closedFirst = activeCount() === before; return e; });
+    const failure = await run(process.execPath, ["-e", hung], home, { env: env() }).then(() => null, (e: Error) => { closedFirst = activeCount() === before; return e; });
     expect(failure?.message).toMatch(/deadline/);
     expect(closedFirst).toBe(true);
   }, 30_000);
 
   it("a child a test leaves running...", async () => {
     setRunBudget(60_000);
-    void run(process.execPath, ["-e", hung], home, env()).catch(() => {});
+    void run(process.execPath, ["-e", hung], home, { env: env() }).catch(() => {});
     await new Promise((r) => setTimeout(r, 200));
     expect(activeCount()).toBe(1);
   }, 30_000);
@@ -504,7 +517,7 @@ describe("the process groups a test started", () => {
 
   it("teardown kills what is still running and waits for it", async () => {
     setRunBudget(60_000);
-    const pending = run(process.execPath, ["-e", hung], home, env()).then((r) => r, (e: Error) => e);
+    const pending = run(process.execPath, ["-e", hung], home, { env: env() }).then((r) => r, (e: Error) => e);
     await new Promise((r) => setTimeout(r, 2500));
     expect(activeCount()).toBe(1);
     await killActive();

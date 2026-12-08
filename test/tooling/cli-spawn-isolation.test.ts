@@ -39,7 +39,6 @@ const FROZEN_UNISOLATED: readonly string[] = [
   // the CLI inside `codex sandbox`, whose workspace contains the row's own scratch HOME and CODEX_HOME (a literal env,
   // nothing inherited); moving HOME to a fixture outside that root would change what the sandbox lets the CLI write.
   "test/cli/setup-review-real-codex.test.ts",
-  "test/compat/t538-setup-old-client.test.ts",
   // A REASONED, permanent entry (ruling a): its end-to-end rows test the very variables the fixture imposes (where
   // the update cache lands with CLAUDE_CONFIG_DIR, with STORYBLOQ_GLOBAL_DIR, and with both unset under the row's own
   // HOME), so a fixture would make them vacuous. Its child env is a literal with nothing inherited and a fetch stub.
@@ -61,8 +60,8 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/tooling/iss1486-continuity-launch.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 7;
-const FROZEN_DIGEST = "a629ee9e0a9a0f53161005498f15873dcd44d54ce9246d9a2fd7ffd6d05f19f3";
+const FROZEN_COUNT = 6;
+const FROZEN_DIGEST = "602a556497b3492dfa436002690c48dfb882be47456aa262fb9725d581e7b29a";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];

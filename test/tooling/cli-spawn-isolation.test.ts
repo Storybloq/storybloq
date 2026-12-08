@@ -35,6 +35,9 @@ import { fixtureGitEnv, GIT_ESCAPE_VARS } from "../helpers/git-fixture.js";
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
 const FROZEN_UNISOLATED: readonly string[] = [
+  // A REASONED, permanent entry (ruling a): it runs only with a real codex binary (STORYBLOQ_REAL_CODEX=1) and runs
+  // the CLI inside `codex sandbox`, whose workspace contains the row's own scratch HOME and CODEX_HOME (a literal env,
+  // nothing inherited); moving HOME to a fixture outside that root would change what the sandbox lets the CLI write.
   "test/cli/setup-review-real-codex.test.ts",
   "test/compat/t538-setup-old-client.test.ts",
   // A REASONED, permanent entry (ruling a): its end-to-end rows test the very variables the fixture imposes (where
@@ -56,11 +59,10 @@ const FROZEN_UNISOLATED: readonly string[] = [
   // inside the launcher's own env -i allowlist with a scratch HOME (scripts/continuity-run.ts); a fixture cannot stand
   // in for the product's own sealed launcher environment.
   "test/tooling/iss1486-continuity-launch.test.ts",
-  "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 8;
-const FROZEN_DIGEST = "7cae3daad05ccb5f064a402825a38db36d94f74ae50e3d13e99f52099dacf629";
+const FROZEN_COUNT = 7;
+const FROZEN_DIGEST = "a629ee9e0a9a0f53161005498f15873dcd44d54ce9246d9a2fd7ffd6d05f19f3";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];

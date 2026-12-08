@@ -30,6 +30,7 @@ import { processOutcome, sandboxSettings } from "../../scripts/onboarding-eval-h
 import { TOOL_SETS_FILE } from "../../scripts/onboarding-eval-run.js";
 // Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
 import { evalEntryPath } from "../../scripts/build-eval.mjs";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 300_000 });
 
@@ -44,7 +45,11 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 let scratch: string;
 let home: string;
 let reviewDir: string;
+// T-577 B: every CLI and MCP child runs under one file-level E2ECliFixture through minimalEnv(): its HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config plus childEnv()'s named variables; `home` keeps only the empty git config.
+let e2e: E2ECliFixture;
 beforeAll(async () => {
+  e2e = await E2ECliFixture.create();
   if (!existsSync(join(DIST, "cli.js")) || !existsSync(join(DIST, "mcp.js"))) throw new Error("dist/ is not built: run npm run build first");
   const { buildEval } = (await import("../../scripts/build-eval.mjs")) as { buildEval: (root: string, o?: { force?: boolean }) => Promise<{ built: boolean }> };
   await buildEval(PKG);
@@ -53,8 +58,12 @@ beforeAll(async () => {
   reviewDir = join(scratch, "review-store");
   mkdirSync(home);
 });
-afterAll(() => {
-  rmSync(scratch, { recursive: true, force: true });
+afterAll(async () => {
+  try {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  } finally {
+    await e2e?.cleanup();
+  }
 });
 
 const restore = { afterTemp: transactionSeams.afterTemp, afterCommitEntry: transactionSeams.afterCommitEntry };
@@ -107,8 +116,23 @@ const PLAN = [
   "config", "governance:CLAUDE.md", "gitignore", "freeze", "setup-note", "handover", "validate", "snapshot", "archive",
 ];
 
+/**
+ * The environment for this file's `npm pack` children: the fixture's HOME and config dirs, npm's cache, user and
+ * global config inside the fixture, offline, no update notifier, so npm writes nothing outside it.
+ */
+function npmEnv(): Record<string, string> {
+  return e2e.minimalEnv({
+    PATH: process.env.PATH ?? "",
+    npm_config_cache: join(e2e.root, "npm-cache"),
+    npm_config_userconfig: join(e2e.root, "npmrc"),
+    npm_config_globalconfig: join(e2e.root, "npmrc-global"),
+    npm_config_offline: "true",
+    npm_config_update_notifier: "false",
+  }) as Record<string, string>;
+}
+
 function childEnv(extra: Record<string, string> = {}): Record<string, string> {
-  const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", STORYBLOQ_SETUP_REVIEW_DIR: reviewDir };
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", STORYBLOQ_SETUP_REVIEW_DIR: reviewDir };
   return { ...env, ...extra };
 }
 
@@ -119,7 +143,7 @@ function run(bin: string, cwd: string, args: string[], opts: { events?: string; 
   const extra: Record<string, string> = {};
   if (opts.events !== undefined) extra.STORYBLOQ_EVAL_EVENTS = opts.events;
   if (opts.fault !== undefined) extra.STORYBLOQ_EVAL_FAULT = opts.fault;
-  const child = spawn(process.execPath, [bin, ...(opts.entry === false ? [] : ["--entry", "cli"]), ...args], { cwd, env: childEnv(extra), stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [bin, ...(opts.entry === false ? [] : ["--entry", "cli"]), ...args], { cwd, env: e2e.minimalEnv(childEnv(extra)), stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (d) => { stdout += String(d); });
@@ -180,7 +204,7 @@ async function mcpClient(bin: string, cwd: string, extra: Record<string, string>
   // Entry mcp requires its probe folder and the pinned inventory (Q4 ruling); with no wrapper, a folder this
   // process cannot write reads as held. A row's own values win.
   const required: Record<string, string> = entry ? { STORYBLOQ_EVAL_OUTSIDE: lockedOutside(), STORYBLOQ_EVAL_TOOLS: TOOL_SETS_FILE } : {};
-  const transport = new StdioClientTransport({ command: process.execPath, args: [bin, ...(entry ? ["--entry", "mcp"] : [])], cwd, env: childEnv({ ...required, ...extra }), stderr: "pipe" });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [bin, ...(entry ? ["--entry", "mcp"] : [])], cwd, env: e2e.minimalEnv(childEnv({ ...required, ...extra })) as Record<string, string>, stderr: "pipe" });
   await client.connect(transport);
   return { client, close: async () => { await client.close(); await transport.close(); } };
 }
@@ -205,13 +229,13 @@ describe("G1 to G3: dist never reads the eval variables", () => {
   });
 
   it("G2: the packed file list has no scripts/ entry, and the tarball's text has none of them", () => {
-    const dry = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: PKG, encoding: "utf-8" });
+    const dry = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: PKG, encoding: "utf-8", env: npmEnv() });
     expect(dry.status).toBe(0);
     const files = (JSON.parse(dry.stdout) as Array<{ files: Array<{ path: string }> }>)[0]!.files.map((f) => f.path);
     expect(files.filter((f) => f.startsWith("scripts/") || f.startsWith(".eval-dist/"))).toEqual([]);
     const out = join(scratch, "pack");
     mkdirSync(out);
-    const packed = spawnSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", out], { cwd: PKG, encoding: "utf-8" });
+    const packed = spawnSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", out], { cwd: PKG, encoding: "utf-8", env: npmEnv() });
     expect(packed.status).toBe(0);
     const tgz = join(out, (JSON.parse(packed.stdout) as Array<{ filename: string }>)[0]!.filename);
     const unpacked = join(out, "x");
@@ -307,7 +331,7 @@ describe("G4 wrapped: a fault kill inside the sandbox wrapper", () => {
     const events = join(scratch, `g4-wrapped-${n}.jsonl`);
     const settings = sandboxSettings([root, scratch]).flatMap((x) => ["-c", x]);
     const child = spawn(REAL_CODEX!, ["sandbox", ...settings, "--", process.execPath, EVAL_CLI, "--entry", "cli", "setup-apply"], {
-      cwd: root, env: childEnv({ STORYBLOQ_EVAL_EVENTS: events, STORYBLOQ_EVAL_FAULT: "step:item:K2" }), stdio: ["pipe", "pipe", "pipe"],
+      cwd: root, env: e2e.minimalEnv(childEnv({ STORYBLOQ_EVAL_EVENTS: events, STORYBLOQ_EVAL_FAULT: "step:item:K2" })), stdio: ["pipe", "pipe", "pipe"],
     });
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(payload()));
@@ -426,7 +450,7 @@ describe("G9: a competing writer", () => {
         // holder's `ps` signature differently and steals a live lock (ISS-1421, its own item). This row tests the
         // snapshot under the lock, not that.
         const localeEnv = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => (e[0] === "LANG" || e[0] === "TZ" || e[0].startsWith("LC_")) && e[1] !== undefined));
-        const child = spawn(process.execPath, [join(DIST, "cli.js"), "ticket", "update", "T-001", "--title", "Competing"], { cwd: root, env: childEnv(localeEnv), stdio: ["ignore", "pipe", "pipe"] });
+        const child = spawn(process.execPath, [join(DIST, "cli.js"), "ticket", "update", "T-001", "--title", "Competing"], { cwd: root, env: e2e.minimalEnv(childEnv(localeEnv)), stdio: ["ignore", "pipe", "pipe"] });
         child.stdout.on("data", (d) => { writerOutput += String(d); });
         child.stderr.on("data", (d) => { writerOutput += String(d); });
         writer = new Promise((done) => child.on("exit", (code) => done(code)));

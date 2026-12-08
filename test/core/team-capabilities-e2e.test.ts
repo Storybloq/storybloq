@@ -220,7 +220,10 @@ describe("ISS-736: update banner stays out of non-interactive stderr", () => {
     const r = spawnSync("node", [cliPath, ...args], {
       cwd,
       encoding: "utf-8",
-      env: bannerFx.env(),
+      // The fixture quiets the update path by default (NO_UPDATE_NOTIFIER=1), and NO_UPDATE_NOTIFIER or CI alone
+      // suppresses the banner: re-enabled here, or these rows would pass whatever the TTY check did. The warmed cache
+      // is fresh-stamped, so housekeeping's background refresh makes no registry request.
+      env: bannerFx.env({ NO_UPDATE_NOTIFIER: "", CI: "" }),
     });
     bannerFx.recordResult({ stdout: r.stdout ?? "", stderr: r.stderr ?? "" });
     return { status: r.status, stderr: r.stderr ?? "" };

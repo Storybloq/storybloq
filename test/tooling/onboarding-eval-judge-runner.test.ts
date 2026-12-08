@@ -954,14 +954,31 @@ describe("T-538 commit 4 (7.4): the judge's output is bounded in the group's dat
   }
 
   it("a fast producer with a stalled destination stays within the bound and is stopped", async () => {
-    const { r, events, maxPending, fed } = await produce(1024 ** 3, 1024 * 1024);
+    const { r, events, maxPending, fed, queued } = await produce(1024 ** 3, 1024 * 1024);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatch(/^stall \d+$/);
     expect(maxPending).toBeLessThanOrEqual(1024 * 1024);
-    expect(fed).toBeGreaterThan(1024 * 1024);
+    // The producer was refused bytes it offered: the chunk that would cross the bound is dropped, never queued.
+    // (Not "fed > 1 MiB": under load the stop can land exactly at the bound, fed === 1 MiB, which is correct.)
+    expect(fed).toBeGreaterThan(queued);
     expect(r.timedOut).toBe(false);
     expect(r.cleanup).toBe("confirmed");
   }, 90_000);
+
+  it("driven deterministically past the bound: every chunk that fits is queued, the one that would cross it is dropped and stops the feed", () => {
+    const into = new PassThrough(); // never read: the stalled destination
+    const chunk = Buffer.alloc(64 * 1024, 120);
+    const pendingMax = 1024 * 1024;
+    const events: string[] = [];
+    const feed = boundedFeed(into, 1024 ** 3, pendingMax, () => events.push("limit"), (n) => events.push(`stall ${n}`));
+    let offered = 0;
+    for (let i = 0; i < 20; i++) { feed(chunk); offered += chunk.length; } // 20 chunks: past the bound by four
+    const accepted = into.writableLength + into.readableLength;
+    expect(accepted).toBe(pendingMax); // 16 chunks fit exactly
+    expect(events).toEqual([`stall ${pendingMax}`]); // the 17th stopped it, once
+    expect(offered).toBeGreaterThan(accepted); // refused bytes it offered
+    expect(offered - accepted).toBe(4 * chunk.length);
+  });
 
   it("past the byte ceiling nothing more is queued and the group is stopped", async () => {
     const { r, events, queued, fed } = await produce(256 * 1024, 1024 ** 3);

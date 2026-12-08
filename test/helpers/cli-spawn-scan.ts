@@ -245,6 +245,10 @@ export function isUnisolatedCliSpawner(source: string): boolean {
  * command's text names the CLI, through cliNames' template propagation). Residual, stated: a command string the CLI
  * PRINTS and the test then runs arrives as data the scan cannot see; it is caught only where that run is a direct
  * spawn naming no CLI, i.e. not at all, so such files rely on review.
+ * Residuals of the git rule, stated (L1/L2 are the last widening; review covers the rest): a trigger subcommand
+ * that reaches git only through a variable (args assembled at run time) is not seen at the call; a wrapper defined
+ * in another module is judged by its name alone (git-named helpers need their own baseEnv at the call); a driver
+ * installed by a CLI command (team setup) rather than a literal config write is not a handoff this rule sees.
  */
 export function handsCliToGitUnisolated(source: string): boolean {
   const src = stripComments(source);
@@ -252,32 +256,41 @@ export function handsCliToGitUnisolated(source: string): boolean {
   const hands = src.split("\n").some((line) => /["']config["']/.test(line) && (CLI_LITERAL.test(line) || nameRe.test(line)));
   if (!hands) return false;
   const fixtures = fixtureNames(src);
-  const sealed = (text: string): boolean => {
-    for (const m of text.matchAll(/\bbaseEnv\s*:\s*(\w+)\.(?:env|minimalEnv)\(/g)) if (fixtures.has(m[1]!)) return true;
-    return false;
-  };
-  // K1: EVERY git call that can run the configured driver must itself start from a fixture's environment, directly
-  // or through a file-local wrapper whose body does; one sealed call elsewhere exempts nothing.
-  const wrappers = new Map<string, boolean>();
+  const RAW = /^(?:spawnSync|spawn|execFileSync|execFile|execa)$/;
+  const has = (text: string, re: RegExp): boolean => [...text.matchAll(re)].some((m) => fixtures.has(m[1]!));
+  // L2: baseEnv is an option of the fixture git helpers only; a raw subprocess call ignores it and needs `env:`.
+  const sealedCall = (callee: string, args: string): boolean =>
+    RAW.test(callee) ? has(args, /\benv\s*:\s*(\w+)\.(?:env|minimalEnv)\(/g) : has(args, /\bbaseEnv\s*:\s*(\w+)\.(?:env|minimalEnv)\(/g);
+  const isGitCall = (callee: string, args: string, wrappers: Map<string, boolean>): boolean =>
+    (RAW.test(callee) && /^\(\s*["']git["']/.test(args)) || (!RAW.test(callee) && /git/i.test(callee)) || wrappers.has(callee);
+  const calls = (text: string): { callee: string; args: string; head: string }[] =>
+    [...text.matchAll(/\b(\w+)\s*\(/g)].map((m) => ({
+      callee: m[1]!,
+      args: callText(text, (m.index ?? 0) + m[0].length - 1),
+      head: text.slice(text.lastIndexOf("\n", m.index ?? 0) + 1, m.index ?? 0),
+    }));
+  // L1: a file-local wrapper is sealed only when EVERY git call in its body is sealed (and it makes at least one).
+  const bodies = new Map<string, string>();
   for (const m of src.matchAll(/\b(?:function\s+(\w+)\s*\(|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\()/g)) {
-    const name = m[1] ?? m[2]!;
     const at = (m.index ?? 0) + m[0].length - 1;
     const params = callText(src, at);
     const rest = src.slice(at + params.length);
     const brace = /^\s*(?::[^={]*)?(?:=>)?\s*\{/.exec(rest);
-    const body = brace ? blockText(rest, brace[0].length - 1) : rest.split("\n")[0]!;
-    wrappers.set(name, sealed(body));
+    bodies.set(m[1] ?? m[2]!, brace ? blockText(rest, brace[0].length - 1) : rest.split("\n")[0]!);
   }
-  for (const m of src.matchAll(/\b(\w+)\s*\(/g)) {
-    const at = (m.index ?? 0) + m[0].length - 1;
-    const args = callText(src, at);
-    if (!TRIGGER.test(args)) continue;
-    const head = src.slice(src.lastIndexOf("\n", m.index ?? 0) + 1, m.index ?? 0);
-    if (/\b(?:function|const|let)\s*$/.test(head)) continue;
-    if (sealed(args)) continue;
-    if (wrappers.get(m[1]!) === true) continue;
-    const spawnsGit = /^(?:spawnSync|spawn|execFileSync|execFile|execa)$/.test(m[1]!) && /^\(\s*["']git["']/.test(args);
-    if (spawnsGit || /git/i.test(m[1]!) || wrappers.has(m[1]!)) return true;
+  const wrappers = new Map<string, boolean>([...bodies.keys()].map((k) => [k, false]));
+  for (let i = 0; i < 4; i++) {
+    for (const [name, body] of bodies) {
+      const gits = calls(body).filter((c) => c.callee !== name && isGitCall(c.callee, c.args, wrappers));
+      wrappers.set(name, gits.length > 0 && gits.every((c) => (wrappers.has(c.callee) ? wrappers.get(c.callee)! : sealedCall(c.callee, c.args))));
+    }
+  }
+  // K1: every git call that can run the configured driver must itself be sealed, or be a sealed wrapper's call.
+  for (const c of calls(src)) {
+    if (!TRIGGER.test(c.args) || /\b(?:function|const|let)\s*$/.test(c.head)) continue;
+    if (!isGitCall(c.callee, c.args, wrappers)) continue;
+    if (wrappers.has(c.callee) ? wrappers.get(c.callee)! : sealedCall(c.callee, c.args)) continue;
+    return true;
   }
   return false;
 }

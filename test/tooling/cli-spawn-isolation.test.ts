@@ -333,6 +333,13 @@ describe("the scanner refinement: data mentions, built command strings, commands
     expect(isUnisolatedCliSpawner(drv + 'fixtureGit(dir, ["status"], { baseEnv: f.env() });\ngitAllowFailure(dir, ["mer' + 'ge", b], {});\n')).toBe(true);
     // A file-local wrapper whose body passes the fixture base seals the merges made through it.
     expect(isUnisolatedCliSpawner(drv + 'function g(dir: string, ...a: string[]) { return fixtureGit(dir, a, { baseEnv: f.env() }); }\ng(dir, "mer' + 'ge", b);\n')).toBe(false);
+    // L1: a wrapper with one sealed call and one unsealed forwarding call is not sealed.
+    expect(isUnisolatedCliSpawner(drv + 'spawnSync(process.execPath, [CLI], { env: f.env() });\nfunction g(dir: string, ...a: string[]) { fixtureGit(dir, ["status"], { baseEnv: f.env() }); return fixtureGit(dir, a); }\ng(dir, "mer' + 'ge", b);\n')).toBe(true);
+    // L2: baseEnv on a raw subprocess call seals nothing (execFileSync ignores it); a raw call needs env: fixture.env().
+    // An isolated CLI call beside it keeps rule (b) silent, so only rule (c) can judge the merge.
+    const iso = 'spawnSync(process.execPath, [CLI], { env: f.env() });\n';
+    expect(isUnisolatedCliSpawner(drv + iso + 'execFileSync("git", ["mer' + 'ge", b], { baseEnv: f.env() });\n')).toBe(true);
+    expect(isUnisolatedCliSpawner(drv + iso + 'execFileSync("git", ["mer' + 'ge", b], { env: f.env() });\n')).toBe(false);
   });
 });
 

@@ -13,6 +13,7 @@ import { cleanupTempDirs, isolateGit } from "../mcp/board-git-fixtures.js";
 import { commit, fixture, g, remoteTip, type Fx } from "../core/land-fixtures.js";
 import { landToolCall } from "../../src/mcp/land-tool.js";
 import { expectTyped, type Data } from "./land-e2e-shape.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
 
@@ -22,13 +23,19 @@ beforeAll(() => {
 });
 beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
+// T-577 B: each row's CLI children run under that row's own E2ECliFixture through minimalEnv(): the fixture's
+// HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus this file's named variables, nothing inherited.
+let e2e: E2ECliFixture;
+beforeEach(async () => { e2e = await E2ECliFixture.create(); });
+afterEach(async () => { await e2e.cleanup(); });
+
 
 function land(fx: Fx, args: string[]) {
   const env: Record<string, string> = {
-    HOME: fx.home, STORYBLOQ_GLOBAL_DIR: join(fx.home, "storybloq-global"), PATH: fx.env.PATH!,
+    PATH: fx.env.PATH!,
     TMPDIR: process.env.TMPDIR ?? "/tmp", LANG: "en_US.UTF-8", TZ: "UTC", CI: "1",
   };
-  const r = spawnSync(process.execPath, [CLI, "land", ...args, "--format", "json"], { cwd: fx.repo, env, encoding: "utf-8", timeout: 60_000 });
+  const r = spawnSync(process.execPath, [CLI, "land", ...args, "--format", "json"], { cwd: fx.repo, env: e2e.minimalEnv(env), encoding: "utf-8", timeout: 60_000 });
   return { status: r.status, out: r.stdout + r.stderr, data: (() => { try { return (JSON.parse(r.stdout) as { data: Record<string, any> }).data; } catch { return undefined; } })() };
 }
 

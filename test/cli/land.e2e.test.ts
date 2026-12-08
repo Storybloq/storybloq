@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { cleanupTempDirs, git, isolateGit, tempDir } from "../mcp/board-git-fixtures.js";
 import { commit, fixture as buildFixture, landingsOf, listFiles, refsAndCount, remoteTip, type Fx } from "../core/land-fixtures.js";
 import { data, expectTyped, type Run } from "./land-e2e-shape.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
 
@@ -21,6 +22,12 @@ beforeAll(() => {
 });
 beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
+// T-577 B: each row's CLI children run under that row's own E2ECliFixture through minimalEnv(): the fixture's
+// HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus this file's named variables, nothing inherited.
+let e2e: E2ECliFixture;
+beforeEach(async () => { e2e = await E2ECliFixture.create(); });
+afterEach(async () => { await e2e.cleanup(); });
+
 
 /**
  * Fixture templates (suite reliability). A land fixture is about ten git spawns plus a board init (0.4 s alone, far
@@ -124,8 +131,6 @@ afterEach((ctx) => {
 
 function cli(fx: Fx, cwd: string, args: string[], extraEnv: Record<string, string> = {}): Run {
   const env: Record<string, string> = {
-    HOME: fx.home,
-    STORYBLOQ_GLOBAL_DIR: join(fx.home, "storybloq-global"),
     PATH: fx.env.PATH!,
     TMPDIR: process.env.TMPDIR ?? "/tmp",
     LANG: "en_US.UTF-8",
@@ -134,7 +139,7 @@ function cli(fx: Fx, cwd: string, args: string[], extraEnv: Record<string, strin
     ...extraEnv,
   };
   spawns++;
-  const result = spawnSync(process.execPath, [CLI, "land", ...args], { cwd, env, encoding: "utf-8", timeout: 60_000 });
+  const result = spawnSync(process.execPath, [CLI, "land", ...args], { cwd, env: e2e.minimalEnv(env), encoding: "utf-8", timeout: 60_000 });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -306,7 +311,8 @@ describe("storybloq land on the CLI (ISS-1432)", () => {
 
   it("X4: GIT_DIR in the CLI env steers neither land nor the report", async () => {
     const fx = await fixture();
-    const second = join(fx.base, "second");
+    // The decoy repository lives inside this row's E2ECliFixture root: minimalEnv accepts GIT_DIR only there (ruling A).
+    const second = join(e2e.root, "second");
     mkdirSync(second);
     git(second, "init", "-q", "-b", "main");
     writeFileSync(join(second, "s.txt"), "s\n");

@@ -13,6 +13,7 @@ import {
   cleanupTempDirs, git, gitLines, headFiles, headSha, installHook, isolateGit, makeProjectRepo, porcelain, tempDir,
 } from "../mcp/board-git-fixtures.js";
 import { BOARD_GIT_TEXT } from "../../src/core/board-git-state.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 /** ISS-1427 C1: every uncommitted CLI write ends with the commit hint. */
 const HINT = BOARD_GIT_TEXT.commitHint;
@@ -29,13 +30,17 @@ beforeEach(() => {
   home = tempDir("home");
 });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
+// T-577 B: each row's CLI children run under that row's own E2ECliFixture through minimalEnv(): the fixture's
+// HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus this file's named variables, nothing inherited.
+let e2e: E2ECliFixture;
+beforeEach(async () => { e2e = await E2ECliFixture.create(); });
+afterEach(async () => { await e2e.cleanup(); });
+
 
 interface Run { status: number | null; stdout: string; stderr: string }
 
 function cli(cwd: string, ...args: string[]): Run {
   const env: Record<string, string> = {
-    HOME: home,
-    STORYBLOQ_GLOBAL_DIR: join(home, "storybloq-global"),
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     TMPDIR: process.env.TMPDIR ?? "/tmp",
     LANG: "en_US.UTF-8",
@@ -46,7 +51,7 @@ function cli(cwd: string, ...args: string[]): Run {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  const result = spawnSync(process.execPath, [CLI, ...args], { cwd, env, encoding: "utf-8", timeout: 60_000 });
+  const result = spawnSync(process.execPath, [CLI, ...args], { cwd, env: e2e.minimalEnv(env), encoding: "utf-8", timeout: 60_000 });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 

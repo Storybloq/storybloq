@@ -37,16 +37,26 @@ const PKG = fileURLToPath(new URL("../..", import.meta.url));
 const FROZEN_UNISOLATED: readonly string[] = [
   "test/cli/setup-review-real-codex.test.ts",
   "test/compat/t538-setup-old-client.test.ts",
+  // A REASONED, permanent entry (ruling a): its end-to-end rows test the very variables the fixture imposes (where
+  // the update cache lands with CLAUDE_CONFIG_DIR, with STORYBLOQ_GLOBAL_DIR, and with both unset under the row's own
+  // HOME), so a fixture would make them vacuous. Its child env is a literal with nothing inherited and a fetch stub.
   "test/core/iss1492-update-cache-dir.test.ts",
-  "test/core/skill-version-marker.test.ts",
+  // A REASONED, permanent entry (ruling R1 a): it runs the CLI only as the continuity launcher's storybloqExecutable,
+  // inside the launcher's own env -i allowlist with a scratch HOME (scripts/continuity-run.ts); a fixture cannot stand
+  // in for the product's own sealed launcher environment.
   "test/tooling/continuity-run.test.ts",
+  // A REASONED, permanent entry (ruling): it runs the CLI only through the signed-in launcher
+  // (scripts/continuity-signed-in.ts), the product's own sealed env -i allowlist with a scratch HOME.
   "test/tooling/continuity-signed-in.test.ts",
+  // A REASONED, permanent entry (ruling R1 a): it runs the CLI only as the continuity launcher's storybloqExecutable,
+  // inside the launcher's own env -i allowlist with a scratch HOME (scripts/continuity-run.ts); a fixture cannot stand
+  // in for the product's own sealed launcher environment.
   "test/tooling/iss1486-continuity-launch.test.ts",
   "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 8;
-const FROZEN_DIGEST = "7cae3daad05ccb5f064a402825a38db36d94f74ae50e3d13e99f52099dacf629";
+const FROZEN_COUNT = 7;
+const FROZEN_DIGEST = "8eb0b4971053dc11c1a81f65b1aa6feca021b89601a812aafeea546d44cd66e6";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];
@@ -269,6 +279,36 @@ describe("fixtureGitEnv's baseEnv (T-577 A)", () => {
       if (saved === undefined) delete process.env.T577_ONLY_PARENT;
       else process.env.T577_ONLY_PARENT = saved;
     }
+  });
+});
+
+describe("the scanner refinement: data mentions, built command strings, commands handed to git (T-577 B)", () => {
+  const header = 'const CLI = join(PKG, "dist", "cli.js");\n';
+  const f = "const f = await E2ECliFixture.create();\n";
+  it("a CLI path that is only data (a hash-record key, a symlink target) is not a spawner", () => {
+    expect(isUnisolatedCliSpawner('const D = { "dist/cli.js": "2".repeat(64) };\nspawnSync("mkfifo", [m]);\n')).toBe(false);
+    expect(isUnisolatedCliSpawner('await symlink(join(p, "dist", "cli.js"), bin);\nspawnSync("mkfifo", [m]);\n')).toBe(false);
+  });
+  it("a CLI path in a value position is still counted by rule (b)", () =>
+    expect(isUnisolatedCliSpawner('const opts = { exe: join(PKG, "dist", "cli.js") };\nspawnSync("x", [opts]);\n')).toBe(true));
+  it("a command string built from the CLI in a template and run through sh -c is a direct spawn", () => {
+    // The callee is split so this file's own source does not run a CLI command through sh -c.
+    const SPAWN = "spawn" + "Sync";
+    const cmd = header + "const cmd = `node ${CLI} status`;\n";
+    expect(isUnisolatedCliSpawner(cmd + `${SPAWN}("sh", ["-c", cmd]);\n`)).toBe(true);
+    expect(isUnisolatedCliSpawner(cmd + f + `${SPAWN}("sh", ["-c", cmd], { env: f.env() });\n`)).toBe(false);
+    // Beside an isolated call rule (b) is silent, so only the template propagation can find the bare sh -c.
+    expect(isUnisolatedCliSpawner(cmd + f + `${SPAWN}(process.execPath, [CLI], { env: f.env() });\n${SPAWN}("sh", ["-c", cmd]);\n`)).toBe(true);
+  });
+  it("a call's result bound to a name does not carry the CLI", () =>
+    expect(isUnisolatedCliSpawner(header + f + 'const run = (a: string[]) => spawnSync(process.execPath, [CLI, ...a], { env: f.env() });\nconst r = run(["x"]);\nspawnSync("git", ["log", r.stdout]);\n')).toBe(false));
+  it("a CLI command written into git config offends unless git runs from a fixture's environment (rule c)", () => {
+    // The word is split so this file's own source does not hand a CLI command to git config.
+    const CONFIG = '"con' + 'fig"';
+    const drv = header + "const driverCmd = `node ${CLI} merge-driver %O %A %B %P`;\n" + f + `git(dir, ${CONFIG}, "merge.storybloq-json.driver", driverCmd);\n`;
+    expect(isUnisolatedCliSpawner(drv + 'gitAllowFailure(dir, ["merge", b], { env: { GIT_MERGE_AUTOEDIT: "no" } });\n')).toBe(true);
+    expect(isUnisolatedCliSpawner(drv + 'gitAllowFailure(dir, ["merge", b], { baseEnv: f.env(), env: {} });\n')).toBe(false);
+    expect(isUnisolatedCliSpawner(header + `execFileSync("git", [${CONFIG}, "merge.x.driver", \`node \${CLI} merge-driver\`]);\n`)).toBe(true);
   });
 });
 

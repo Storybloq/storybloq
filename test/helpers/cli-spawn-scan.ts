@@ -43,11 +43,58 @@ export function stripComments(src: string): string {
 export function cliNames(src: string): string[] {
   const names = new Set<string>(["CLI_PATH"]);
   const assign = /\b(?:const|let|var)\s+(\w+)\s*=\s*([^;\n]*)/g;
-  for (const m of src.matchAll(assign)) {
-    const rhs = m[2] ?? "";
-    if (CLI_LITERAL.test(rhs) || /\bCLI_PATH\b/.test(rhs)) names.add(m[1]!);
+  // Refinement: a name bound to text that mentions an already-known CLI name (a template string such as
+  // `node ${CLI} status`, or a concatenation) holds the CLI too; repeated to a fixpoint.
+  for (let changed = true; changed; ) {
+    changed = false;
+    const known = new RegExp(`\\b(?:${[...names].join("|")})\\b`);
+    for (const m of src.matchAll(assign)) {
+      const rhs = m[2] ?? "";
+      if (names.has(m[1]!)) continue;
+      // Only TEXT built from a CLI name propagates (a template string or a concatenation), never a call's result.
+      const built = /^`/.test(rhs.trim()) || /\+/.test(rhs) || /^\w+\s*;?$/.test(rhs.trim());
+      if (CLI_LITERAL.test(rhs) || (built && known.test(rhs))) {
+        names.add(m[1]!);
+        changed = true;
+      }
+    }
   }
   return [...names];
+}
+
+/** Calls whose arguments are a path being read, written or linked, never run. */
+const PATH_ONLY_CALLS = /^(?:symlink|symlinkSync|existsSync|statSync|lstatSync|readFile|readFileSync|writeFile|writeFileSync|copyFile|copyFileSync|cp|cpSync|rm|rmSync|realpathSync|createHash)$/;
+
+/**
+ * Refinement of rule (b): true when the code mentions the built CLI where it could be run. A mention is DATA, and
+ * not counted, when it is an object key (`"dist/cli.js": ...`, a hash record) or sits inside a path-only call
+ * (a symlink target, an existence check). CLI_PATH always counts.
+ */
+export function namesCliForSpawn(code: string): boolean {
+  if (/\bCLI_PATH\b/.test(code)) return true;
+  const re = new RegExp(CLI_LITERAL.source, "g");
+  for (const m of code.matchAll(re)) {
+    const end = (m.index ?? 0) + m[0].length;
+    if (/^["']\s*:/.test(code.slice(end, end + 8))) continue;
+    if (insidePathOnlyCall(code, m.index ?? 0)) continue;
+    return true;
+  }
+  return false;
+}
+
+/** True when an enclosing call of position `at` (walking outward through unclosed parentheses) is path-only. */
+function insidePathOnlyCall(code: string, at: number): boolean {
+  let depth = 0;
+  for (let i = at - 1; i >= 0 && i > at - 2000; i--) {
+    const c = code[i]!;
+    if (c === ")") depth++;
+    else if (c === "(") {
+      if (depth > 0) { depth--; continue; }
+      const callee = /(\w+)\s*$/.exec(code.slice(Math.max(0, i - 40), i))?.[1] ?? "";
+      if (PATH_ONLY_CALLS.test(callee)) return true;
+    } else if (c === ";" && depth === 0) return false;
+  }
+  return false;
 }
 
 /** The text of a call's arguments, from its opening parenthesis to the matching close (string-aware). */
@@ -100,6 +147,8 @@ export function directCliSpawns(source: string): DirectSpawn[] {
       // The definition site of a wrapper is not a call of it.
       if (new RegExp(`\\b(?:const|let|var|function)\\s+${m[1]}\\b`).test(head)) continue;
       const args = callText(src, at + m[0].length - 1);
+      // A `git config` call only STORES a command; rule (c) judges where git later runs it.
+      if (/^\(\s*["']git["']\s*,\s*\[\s*["']config["']/.test(args)) continue;
       const own = wrappers.has(m[1]!) ? wrappers.get(m[1]!)! : isolatedEnv(args, fixtures);
       if (CLI_LITERAL.test(args) || nameRe.test(args)) {
         out.push({ line: lineOf(at), isolated: own });
@@ -136,10 +185,30 @@ export function hasUnisolatedCliSpawn(source: string): boolean {
  */
 export function isUnisolatedCliSpawner(source: string): boolean {
   if (hasUnisolatedCliSpawn(source)) return true;
+  if (handsCliToGitUnisolated(source)) return true;
   const code = stripComments(source);
-  const namesCli = CLI_LITERAL.test(code) || /\bCLI_PATH\b/.test(code);
+  const namesCli = namesCliForSpawn(code);
   const spawns = /\b(spawnSync|spawn|execFileSync|execFile|execa)\s*\(/.test(code);
   // T-570 gate change (2): runInScenario is the release gate's own isolated runner (allowlisted env, scenario HOME, explicit binary).
   const isolatedCall = /\b(?:runE2ECli|runInScenario)\s*\(/.test(code) || directCliSpawns(source).some((s) => s.isolated) || isolatedEnv(code, fixtureNames(code));
   return namesCli && spawns && !isolatedCall;
+}
+
+/**
+ * Rule (c), a command string handed to another program: a line that writes a git `config` value naming the built CLI
+ * (a merge driver, an editor, a hook command) makes git RUN the CLI later, with the environment of whichever git call
+ * triggers it. Such a file is isolated only when its git calls start from a fixture's environment
+ * (`baseEnv: <fixture>.env(` or `.minimalEnv(`). A CLI name in a `sh -c` command is already a direct spawn (the
+ * command's text names the CLI, through cliNames' template propagation). Residual, stated: a command string the CLI
+ * PRINTS and the test then runs arrives as data the scan cannot see; it is caught only where that run is a direct
+ * spawn naming no CLI, i.e. not at all, so such files rely on review.
+ */
+export function handsCliToGitUnisolated(source: string): boolean {
+  const src = stripComments(source);
+  const nameRe = new RegExp(`\\b(?:${cliNames(src).join("|")})\\b`);
+  const hands = src.split("\n").some((line) => /["']config["']/.test(line) && (CLI_LITERAL.test(line) || nameRe.test(line)));
+  if (!hands) return false;
+  const fixtures = fixtureNames(src);
+  for (const m of src.matchAll(/\bbaseEnv\s*:\s*(\w+)\.(?:env|minimalEnv)\(/g)) if (fixtures.has(m[1]!)) return false;
+  return true;
 }

@@ -4,7 +4,8 @@
  * form's twin: the same validation, the same guards and the same stamps, so
  * every row that is not about the union itself compares the two on twin items.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, realpath, rm, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,7 +18,13 @@ import { registerAllTools } from "../../../src/mcp/tools.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
-const ENV = { ...process.env, STORYBLOQ_CLIENT_TASK_ID: "iss1429" };
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const A = "r-aaaaaaaaaaaaaaaa";
 const B = "r-bbbbbbbbbbbbbbbb";
 const C = "r-cccccccccccccccc";
@@ -26,7 +33,7 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
-const cli = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: ENV });
+const cli = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: fx.env({ STORYBLOQ_CLIENT_TASK_ID: "iss1429" }) });
 const ok = (cwd: string, ...args: string[]) => {
   const r = cli(cwd, ...args);
   if (r.status !== 0) throw new Error(`${args.join(" ")}: ${r.stdout}${r.stderr}`);
@@ -119,7 +126,7 @@ describe("ISS-1429 commit 2: the union", () => {
     const root = await board();
     const t = newTicket(root, "--cites-ruling", A);
     const run = (id: string) => new Promise<number>((res) => {
-      const p = spawn(process.execPath, [CLI, "ticket", "update", t, "--add-cites-ruling", id], { cwd: root, env: ENV, stdio: "ignore" });
+      const p = spawn(process.execPath, [CLI, "ticket", "update", t, "--add-cites-ruling", id], { cwd: root, env: fx.env({ STORYBLOQ_CLIENT_TASK_ID: "iss1429" }), stdio: "ignore" });
       p.on("exit", (code) => res(code ?? -1));
     });
     expect(await Promise.all([run(B), run(C)])).toEqual([0, 0]);

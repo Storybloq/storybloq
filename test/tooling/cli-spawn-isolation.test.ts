@@ -32,19 +32,14 @@ import { isUnisolatedCliSpawner } from "../helpers/cli-spawn-scan.js";
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
 const FROZEN_UNISOLATED: readonly string[] = [
-  "test/autonomous/ruling-upward-autonomous.test.ts",
   "test/cli/board-git-cli.test.ts",
-  "test/cli/commands/add-cites-ruling.test.ts",
   "test/cli/commands/addenda-conflict-advice.test.ts",
   "test/cli/commands/compact-pointer-owner.test.ts",
   "test/cli/commands/duet-spawn-line.test.ts",
   "test/cli/commands/handover-lines-pointer.test.ts",
   "test/cli/commands/handover-lines-readers.test.ts",
-  "test/cli/commands/input-aliases.test.ts",
   "test/cli/commands/issue-append.test.ts",
   "test/cli/commands/prose-hygiene.test.ts",
-  "test/cli/commands/ruling-cross-board-create.test.ts",
-  "test/cli/commands/ruling-upward.test.ts",
   "test/cli/commands/triage-replay.e2e.test.ts",
   "test/cli/commands/triage.test.ts",
   "test/cli/iss1427-commit-hint-cli.test.ts",
@@ -70,8 +65,8 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 36;
-const FROZEN_DIGEST = "b6457c935d98593e5acdbd67954e92d081409057978274edb22e923a4844afec";
+const FROZEN_COUNT = 31;
+const FROZEN_DIGEST = "4ca43a42040b49365703125545ef08e9d4580546e0e5a5ce2586cb9a03c9d33a";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];

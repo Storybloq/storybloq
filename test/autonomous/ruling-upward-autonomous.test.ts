@@ -4,7 +4,8 @@
  * and the issue sweep) resolve a node item's cited ROOT ruling, never "not
  * found". pick-ticket's row lives in test/cli/commands/ruling-upward.test.ts.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,6 +20,13 @@ import { killSidecarsInRoot } from "./_sidecar-cleanup.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const RULING_TEXT = "Use the shared cache for both apps.";
 const dirs: string[] = [];
 afterEach(async () => {
@@ -29,7 +37,7 @@ afterEach(async () => {
 });
 
 const ok = (cwd: string, ...args: string[]) => {
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: { ...process.env, STORYBLOQ_CLIENT_TASK_ID: "iss1429" } });
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: fx.env({ STORYBLOQ_CLIENT_TASK_ID: "iss1429" }) });
   if (r.status !== 0) throw new Error(`${args.join(" ")}: ${r.stdout}${r.stderr}`);
   return r.stdout;
 };

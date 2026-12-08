@@ -2,7 +2,8 @@
  * ISS-1482 commit 2: the input alias table, the shared enum refusal text and
  * the CLI. MCP rows are in test/mcp/input-aliases.e2e.test.ts (commit 3).
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,6 +21,13 @@ import { makeProjectRepo } from "../../mcp/board-git-fixtures.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
 
@@ -38,7 +46,7 @@ async function twin(root: string): Promise<string> {
   return copy;
 }
 const read = (root: string, rel: string) => readFile(join(root, ".story", rel), "utf-8");
-const cli = (root: string, args: string[], input?: string) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: "utf-8", input });
+const cli = (root: string, args: string[], input?: string) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: "utf-8", input, env: fx.env() });
 async function issueFiles(root: string): Promise<string[]> {
   return (await readdir(join(root, ".story", "issues"))).filter((f) => f.endsWith(".json")).sort();
 }

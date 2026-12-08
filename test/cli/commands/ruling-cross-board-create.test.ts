@@ -6,7 +6,8 @@
  * and running one twice is a no-op. T4: the reply says create is not
  * idempotent and how to find the ruling after a lost reply.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -20,13 +21,19 @@ import { registerAllTools } from "../../../src/mcp/tools.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
-const ENV = { ...process.env, STORYBLOQ_CLIENT_TASK_ID: "iss1429" };
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const dirs: string[] = [];
 afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
-const cli = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: ENV });
+const cli = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: fx.env({ STORYBLOQ_CLIENT_TASK_ID: "iss1429" }) });
 const ok = (cwd: string, ...args: string[]) => {
   const r = cli(cwd, ...args);
   if (r.status !== 0) throw new Error(`${args.join(" ")}: ${r.stdout}${r.stderr}`);
@@ -98,7 +105,7 @@ describe("ISS-1429 commit 3: a node-qualified cite is validated, never written",
     // The CLI form, run verbatim through a shell (storybloq on PATH is this build).
     const bin = await dir("iss1429c3-bin-");
     await writeFile(join(bin, "storybloq"), `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`, { mode: 0o755 });
-    const sh = (cmd: string) => spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf-8", env: { ...ENV, PATH: `${bin}:${process.env.PATH}` } });
+    const sh = (cmd: string) => spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf-8", env: fx.env({ STORYBLOQ_CLIENT_TASK_ID: "iss1429", PATH: `${bin}:${process.env.PATH}` }) });
     expect(sh(entry!.cli).status).toBe(0);
     expect(cites(node, "ticket", "T-001")).toEqual([rid]);
     const once = await snapshotStory(node);

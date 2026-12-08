@@ -54,7 +54,6 @@ afterEach((ctx) => {
 });
 afterAll(() => {
   expect(fileCalls, "verifier git calls in the file").toBeLessThanOrEqual(VERIFIER_CALLS_PER_FILE_CEILING);
-  expect(fileCalls, "the verifier's calls were counted").toBeGreaterThan(0);
 });
 
 function git(root: string, args: string[]): string {
@@ -236,6 +235,13 @@ describe("the template (suite reliability)", () => {
   it("was built under the file's git isolation: every commit carries the file's own identity", () => {
     const ids = new Set(git(template!.root, ["log", "--all", "--format=%an <%ae> %cn <%ce>"]).trim().split("\n"));
     expect([...ids]).toEqual(["t <t@t.t> t <t@t.t>"]);
+  });
+  it("the verifier's git calls are counted through its seam (what the ceilings read)", async () => {
+    const { root } = copyTemplate();
+    const before = { row: rowCalls, file: fileCalls };
+    await realKnowledgeGit(root).resolve("HEAD");
+    expect(rowCalls - before.row).toBe(1);
+    expect(fileCalls - before.file).toBe(1);
   });
   it("a copy is its template: refs, hooks, config, the base and implementation commits", () => {
     const { root, base, impl } = copyTemplate();

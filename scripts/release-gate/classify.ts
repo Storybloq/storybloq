@@ -35,7 +35,8 @@
  * Pure: no subprocesses, no file system. The runner (change 2) feeds it.
  */
 
-export type FailureKind = "test-timeout" | "hook-timeout" | "blocking";
+/** D1: a hook timeout is "blocking"; only a test timeout can be reclassified. */
+export type FailureKind = "test-timeout" | "blocking";
 
 export interface TestFailure {
   readonly file: string;
@@ -95,8 +96,11 @@ export function signatureOf(message: string): string {
 function kindOf(messages: readonly string[]): FailureKind {
   if (messages.length === 0) return "blocking";
   if (messages.some((m) => PREREQUISITE.test(m))) return "blocking";
+  // D1: a hook failure is never reclassified or exceptable, whatever task it lands on
+  // (beforeEach/afterEach timeouts are attached to the test itself).
+  if (messages.some((m) => HOOK_TIMEOUT.test(m.trim()))) return "blocking";
+  // Every message must be a test timeout: any other message (an assertion beside a timeout) blocks.
   if (messages.every((m) => TEST_TIMEOUT.test(m.trim()))) return "test-timeout";
-  if (messages.every((m) => HOOK_TIMEOUT.test(m.trim()))) return "hook-timeout";
   return "blocking";
 }
 
@@ -121,7 +125,15 @@ export function classifyAttempt(input: AttemptInput): AttemptResult {
   const evKey = (file: string, test: string) => `${file}\u0000${test}`;
   const testEvidence = new Map<string, readonly string[]>();
   const matched = new Set<string>();
-  for (const e of ev) if (e.scope === "test" && e.test !== null) testEvidence.set(evKey(e.file, e.test), e.messages);
+  // D2: one evidence entry per test identity; a duplicate is refused, never overwritten.
+  const duplicated = new Set<string>();
+  for (const e of ev) {
+    if (e.scope !== "test" || e.test === null) continue;
+    const k = evKey(e.file, e.test);
+    if (testEvidence.has(k)) duplicated.add(k);
+    testEvidence.set(k, e.messages);
+  }
+  if (duplicated.size > 0) problems.push(`malformed failure evidence: ${duplicated.size} test identit${duplicated.size === 1 ? "y" : "ies"} recorded more than once`);
   const report = input.report as { testResults?: unknown } | null;
   if (report === null || typeof report !== "object" || !Array.isArray(report.testResults)) {
     return { failures, problems: [...problems, "malformed report: no testResults array"], files: [], statuses: {} };
@@ -171,6 +183,10 @@ export function classifyAttempt(input: AttemptInput): AttemptResult {
         continue;
       }
       matched.add(key);
+      if (duplicated.has(key)) {
+        failures.push({ file, test: name, kind: "blocking", signature: "failure evidence duplicated: the supplemental reporter recorded this test more than once" });
+        continue;
+      }
       const messages = (found ?? []) as string[];
       const kind = kindOf(messages);
       const prereq = messages.some((m) => PREREQUISITE.test(m));

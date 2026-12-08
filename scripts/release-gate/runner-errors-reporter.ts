@@ -97,11 +97,18 @@ export function readFailureEvidence(text: string | null): FailureEvidence[] | nu
   try {
     const v = JSON.parse(text) as { complete?: unknown; failures?: unknown };
     if (v.complete !== true || !Array.isArray(v.failures)) return null;
+    const seen = new Set<string>();
     for (const f of v.failures as unknown[]) {
       const o = f as Record<string, unknown> | null;
       if (o === null || typeof o !== "object" || typeof o.file !== "string" || !["test", "suite", "file"].includes(o.scope as string)) return null;
       if (o.scope === "file" ? o.test !== null : typeof o.test !== "string") return null;
       if (!Array.isArray(o.messages) || o.messages.some((m) => typeof m !== "string")) return null;
+      // D2: one entry per test identity (file and full name); a duplicate is malformed, never last-wins.
+      if (o.scope === "test") {
+        const k = `${o.file as string}\u0000${o.test as string}`;
+        if (seen.has(k)) return null;
+        seen.add(k);
+      }
     }
     return v.failures as FailureEvidence[];
   } catch {

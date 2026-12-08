@@ -59,9 +59,32 @@ describe("classifyAttempt", () => {
     expect(a.problems).toEqual([]);
   });
 
-  it("a hook timeout is its own kind", () => {
+  it("D1: a hook timeout on a test (beforeEach/afterEach) is BLOCKING, never reclassified or exceptable, even after a passing rerun with a matching entry", () => {
     const a = attempt([fileResult(F, [{ name: T1, status: "failed", messages: [HOOK] }])]);
-    expect(a.failures[0]!.kind).toBe("hook-timeout");
+    expect(a.failures[0]!.kind).toBe("blocking");
+    const v = fileVerdict(F, [a, passF(), passF()]);
+    expect(v.outcome).toBe("blocking");
+    expect(applyExceptions(v, [entry({ signature: "Error: Hook timed out in Nms." })], ctx()).kind).toBe("not-applicable");
+    // A hook message beside a test timeout still blocks.
+    expect(attempt([fileResult(F, [{ name: T1, status: "failed", messages: [TIMEOUT, HOOK] }])]).failures[0]!.kind).toBe("blocking");
+  });
+
+  it("a test with an assertion AND a timeout in its own errors blocks: every message is considered", () => {
+    for (const messages of [["AssertionError: expected 1 to be 2", TIMEOUT], [TIMEOUT, "AssertionError: expected 1 to be 2"]]) {
+      expect(attempt([fileResult(F, [{ name: T1, status: "failed", messages }])]).failures[0]!.kind).toBe("blocking");
+    }
+  });
+
+  it("D2: two evidence entries for one test identity are refused, in both orders, by the reader and the classifier", () => {
+    const report = { testResults: [fileResult(F, [{ name: T1, status: "failed", messages: ["x"] }])] };
+    const one = (messages: string[]) => ({ file: F, scope: "test" as const, test: T1, messages });
+    for (const pair of [[one(["AssertionError: expected 1 to be 2"]), one([TIMEOUT])], [one([TIMEOUT]), one(["AssertionError: expected 1 to be 2"])]]) {
+      const a = classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [], failureEvidence: pair });
+      expect(a.problems).toContainEqual(expect.stringMatching(/^malformed failure evidence: 1 test identity recorded more than once/));
+      expect(a.failures).toEqual([expect.objectContaining({ test: T1, kind: "blocking", signature: expect.stringMatching(/^failure evidence duplicated/) })]);
+      expect(fileVerdict(F, [a, passF(), passF()]).outcome).toBe("blocking");
+      expect(readFailureEvidence(JSON.stringify({ complete: true, errors: [], failures: pair }))).toBeNull();
+    }
   });
 
   it("an assertion blocks whatever its duration", () => {

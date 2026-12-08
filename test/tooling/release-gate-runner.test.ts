@@ -243,6 +243,35 @@ describe("the supplemental reporter", () => {
     expect(fileVerdict(file, [first, second]).outcome).toBe("blocking");
   }, 300_000);
 
+  for (const [name, test] of [["beforeeach", "gate before each runs"], ["aftereach", "gate after each runs"]] as const) {
+    it(`D1 REAL ${name} timeout: lands on the test as a hook timeout, stays BLOCKING after a passing rerun with a matching exception present`, () => {
+      const pkg = realpathSync(F);
+      const abs = join(pkg, `${name}.case.ts`);
+      const first = real(name, true);
+      expect(first.run.failureEvidence).toEqual([{ file: abs, scope: "test", test, messages: ['Error: Hook timed out in 300ms.\nIf this is a long-running hook, pass a timeout value as the last argument or configure it globally with "hookTimeout".'] }]);
+      const runs = [first.run, real(name, false).run, real(name, false).run];
+      let i = 0;
+      const story = mkdtempSync(join(tmpdir(), "release-gate-hook-story-"));
+      dirs.push(story);
+      mkdirSync(join(story, "issues"));
+      writeFileSync(join(story, "issues", "ISS-9001.json"), JSON.stringify({ id: "ISS-9001", status: "open" }));
+      const entry: ExceptionEntry = { file: `${name}.case.ts`, test, signature: "Error: Hook timed out in Nms.", issue: "ISS-9001", rationale: "fixture", acceptedBy: "cpm-w17", release: "1.20.0",
+        fingerprint: createHash("sha256").update(readFileSync(abs)).digest("hex") };
+      const r = rowWholePackage({ listFiles: () => [abs], runVitest: () => runs[i++]! }, [entry], liveExceptionContext(F, "1.20.0", story));
+      expect(r.verdicts).toEqual([expect.objectContaining({ file: abs, outcome: "blocking" })]);
+      expect(r.row.status).toBe("FAIL");
+    }, 300_000);
+  }
+
+  it("REAL test with a soft assertion AND a timeout in its own errors: both messages recorded, assertion first; blocking", () => {
+    const { run, attempt } = real("mixed", true);
+    expect(run.failureEvidence).toEqual([expect.objectContaining({ scope: "test", test: "gate mixed both", messages: [
+      "AssertionError: expected 1 to be 2 // Object.is equality",
+      'Error: Test timed out in 300ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".',
+    ] })]);
+    expect(attempt.failures).toEqual([expect.objectContaining({ test: "gate mixed both", kind: "blocking", signature: "AssertionError: expected N to be N // Object.is equality" })]);
+  }, 180_000);
+
   it("a missing or malformed file is absent evidence (null), never zero errors", () => {
     expect(readRunnerErrors(null)).toBeNull();
     expect(readRunnerErrors("{")).toBeNull();

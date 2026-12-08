@@ -967,17 +967,22 @@ describe("T-538 commit 4 (7.4): the judge's output is bounded in the group's dat
 
   it("driven deterministically past the bound: every chunk that fits is queued, the one that would cross it is dropped and stops the feed", () => {
     const into = new PassThrough(); // never read: the stalled destination
+    let accepted = 0; // bytes actually passed to into.write, as produce() counts them
+    const write = into.write.bind(into);
+    into.write = ((c: Buffer) => { accepted += c.length; return write(c); }) as typeof into.write;
     const chunk = Buffer.alloc(64 * 1024, 120);
     const pendingMax = 1024 * 1024;
     const events: string[] = [];
     const feed = boundedFeed(into, 1024 ** 3, pendingMax, () => events.push("limit"), (n) => events.push(`stall ${n}`));
     let offered = 0;
-    for (let i = 0; i < 20; i++) { feed(chunk); offered += chunk.length; } // 20 chunks: past the bound by four
-    const accepted = into.writableLength + into.readableLength;
-    expect(accepted).toBe(pendingMax); // 16 chunks fit exactly
+    for (let i = 0; i < 20; i++) { feed(chunk); offered += chunk.length; } // 20 chunks: well past the bound
+    const pending = into.writableLength + into.readableLength; // the product's pending-budget measure
+    expect(pending).toBe(pendingMax);
+    // A stalled PassThrough counts its first chunk on both sides, so 15 chunks fill the 1 MiB pending budget.
+    expect(accepted).toBe(15 * chunk.length);
     expect(events).toEqual([`stall ${pendingMax}`]); // the 17th stopped it, once
     expect(offered).toBeGreaterThan(accepted); // refused bytes it offered
-    expect(offered - accepted).toBe(4 * chunk.length);
+    expect(offered - accepted).toBe(5 * chunk.length);
   });
 
   it("past the byte ceiling nothing more is queued and the group is stopped", async () => {

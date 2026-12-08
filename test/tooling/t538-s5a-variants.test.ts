@@ -676,8 +676,8 @@ function spawnRunner(args: readonly string[], opts: { cwd: string; env: NodeJS.P
     const child = spawn(process.execPath, [...args], { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], timeout: opts.timeout });
     let stdout = "";
     let stderr = "";
-    child.stdout!.on("data", (c: Buffer) => { stdout += c.toString("utf-8"); });
-    child.stderr!.on("data", (c: Buffer) => { stderr += c.toString("utf-8"); });
+    child.stdout!.setEncoding("utf8").on("data", (c: string) => { stdout += c; });
+    child.stderr!.setEncoding("utf8").on("data", (c: string) => { stderr += c; });
     child.on("error", (e) => { stderr += `spawn error: ${e.message}\n`; });
     child.on("close", (status, signal) => done({ status, signal, stdout, stderr }));
   });

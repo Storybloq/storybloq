@@ -144,8 +144,8 @@ function hostRun(extra: readonly string[], more: Partial<SentinelCfg>, run: Spaw
     if (started.async !== undefined) {
       const child = started.async;
       let stdout = ""; let stderr = "";
-      child.stdout!.on("data", (c: Buffer) => { stdout += c.toString("utf-8"); });
-      child.stderr!.on("data", (c: Buffer) => { stderr += c.toString("utf-8"); });
+      child.stdout!.setEncoding("utf8").on("data", (c: string) => { stdout += c; });
+      child.stderr!.setEncoding("utf8").on("data", (c: string) => { stderr += c; });
       child.on("close", (status) => {
         try { finished!(collect(dir, log, { status, stdout, stderr })); } finally { rmSync(dir, { recursive: true, force: true }); }
       });
@@ -387,8 +387,8 @@ async function withClaude<T>(opts: ClaudeOpts, then: (r: ClaudeRun) => T): Promi
     const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
       const child = spawn(process.execPath, args, { cwd: PKG, env, stdio: ["ignore", "pipe", "pipe"], timeout: 280_000 });
       let stdout = ""; let stderr = "";
-      child.stdout.on("data", (c: Buffer) => { stdout += c.toString("utf-8"); });
-      child.stderr.on("data", (c: Buffer) => { stderr += c.toString("utf-8"); });
+      child.stdout.setEncoding("utf8").on("data", (c: string) => { stdout += c; });
+      child.stderr.setEncoding("utf8").on("data", (c: string) => { stderr += c; });
       child.on("close", (status) => done({ status, stdout, stderr }));
     });
     const log = existsSync(config.log) ? readFileSync(config.log, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];

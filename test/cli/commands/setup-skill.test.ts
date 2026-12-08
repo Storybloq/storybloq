@@ -1353,14 +1353,24 @@ describe("copyDirRecursive", () => {
 describe("registerPreCompactHook", () => {
   let tempDir: string;
   let settingsPath: string;
+  // The validated global launcher, through its test seam (as in setup-skill-hook-duplicates): none, so a row that
+  // meets a collision never spawns the real `npm root -g`. FAKE_BIN is never the machine's global launcher either,
+  // so the verdict is the one the real probe gave; each lookup is recorded.
+  let launcherLookups: string[];
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-hook-test-${randomUUID()}`);
     await mkdir(tempDir, { recursive: true });
     settingsPath = join(tempDir, "settings.json");
+    launcherLookups = [];
+    const { globalLauncher } = await import("../../../src/cli/commands/setup-skill.js");
+    globalLauncher.override = (rest) => { launcherLookups.push(rest); return null; };
   });
 
   afterEach(async () => {
+    const { globalLauncher } = await import("../../../src/cli/commands/setup-skill.js");
+    globalLauncher.override = null;
+    globalLauncher.memo = null;
     await rm(tempDir, { recursive: true, force: true });
   });
 
@@ -1479,6 +1489,8 @@ describe("registerPreCompactHook", () => {
     const result = await register(settingsPath);
 
     expect(result).toBe("exists");
+    // The matcher-group collision path: the "auto" row overlaps the target, so the global launcher was consulted.
+    expect(launcherLookups).toHaveLength(1);
   });
 
   it("skips on malformed JSON without modifying file", async () => {

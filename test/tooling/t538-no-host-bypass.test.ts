@@ -4,7 +4,7 @@
  * records every argv it is started with; the flag never reaches it on the host.
  * These assertions stay unchanged through the commit that adds the container route.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -116,11 +116,7 @@ interface Run {
   readonly served: string | null; readonly reviews: readonly { argv: string[]; status: number | null; stdout: string; stderr: string }[];
 }
 
-function runHost(extra: readonly string[], more: Partial<SentinelCfg> = {}): Run {
-  return hostRun(extra, more, (args, opts) => spawnSync(process.execPath, args, opts));
-}
-
-/** runHost without blocking the test worker, for the long rows: vitest's worker keeps answering while it runs. */
+/** The runner through tsx without blocking the test worker: vitest's worker keeps answering its RPC while it runs (every host row, 8 to 23 s alone). */
 function runHostAsync(extra: readonly string[], more: Partial<SentinelCfg> = {}): Promise<Run> {
   return new Promise((done) => {
     hostRun(extra, more, (args, opts) => ({ async: spawn(process.execPath, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], timeout: opts.timeout }) }), done);
@@ -196,41 +192,41 @@ describe("no host run hands the client its bypass flag", () => {
     ["milestone-states", "checkpoint-states", []],
     ["empty-idea-verify", "empty-idea", []],
     ["restart", "empty-idea", []],
-  ] as const)("variant %s", (variant, fixture, more) => {
-    const r = runHost(["--fixture", fixture, "--variant", variant, ...more]);
+  ] as const)("variant %s", async (variant, fixture, more) => {
+    const r = await runHostAsync(["--fixture", fixture, "--variant", variant, ...more]);
     expect(turns(r).length, r.output).toBeGreaterThan(0);
     expect(carrying(r)).toEqual([]);
   }, 300_000);
 
-  it("the first turn and a resumed turn are both seen, and neither carries it", () => {
-    const r = runHost(["--fixture", "empty-idea", "--variant", "none"]);
+  it("the first turn and a resumed turn are both seen, and neither carries it", async () => {
+    const r = await runHostAsync(["--fixture", "empty-idea", "--variant", "none"]);
     expect(turns(r).some((a) => a[1] !== "resume"), r.output).toBe(true);
     expect(turns(r).some((a) => a[1] === "resume"), r.output).toBe(true);
     expect(carrying(r)).toEqual([]);
   }, 300_000);
 
-  it.each(BYPASS)("%s on the runner's own command line does not reach the client", (flag) => {
-    const r = runHost(["--fixture", "empty-idea", "--variant", "none", flag]);
+  it.each(BYPASS)("%s on the runner's own command line does not reach the client", async (flag) => {
+    const r = await runHostAsync(["--fixture", "empty-idea", "--variant", "none", flag]);
     expect(carrying(r)).toEqual([]);
   }, 300_000);
 
-  it.each([...BYPASS, "--sandbox=danger-full-access"])("%s smuggled in as the model is refused before any turn starts", (flag) => {
-    const r = runHost(["--fixture", "empty-idea", "--variant", "none", "--model", flag]);
+  it.each([...BYPASS, "--sandbox=danger-full-access"])("%s smuggled in as the model is refused before any turn starts", async (flag) => {
+    const r = await runHostAsync(["--fixture", "empty-idea", "--variant", "none", "--model", flag]);
     expect(turns(r)).toEqual([]);
     expect(r.status, r.output).not.toBe(0);
     expect(r.output).toMatch(/the turn's sandbox does not hold/);
   }, 300_000);
 
-  it("the degraded variant stays refused for this client, so it starts nothing", () => {
-    const r = runHost(["--fixture", "empty-idea", "--variant", "degraded"]);
+  it("the degraded variant stays refused for this client, so it starts nothing", async () => {
+    const r = await runHostAsync(["--fixture", "empty-idea", "--variant", "degraded"]);
     expect(r.status).not.toBe(0);
     expect(r.argvs).toEqual([]);
   }, 300_000);
 });
 
 describe("what every host turn carries instead", () => {
-  it("the same write policy on the first and the resumed form, naming the attempt's own folders", () => {
-    const r = runHost(["--fixture", "empty-idea", "--variant", "none"]);
+  it("the same write policy on the first and the resumed form, naming the attempt's own folders", async () => {
+    const r = await runHostAsync(["--fixture", "empty-idea", "--variant", "none"]);
     expect(turns(r).length, r.output).toBeGreaterThan(1);
     const first = turns(r).find((a) => a[1] !== "resume")!;
     const project = first[first.indexOf("-C") + 1]!;

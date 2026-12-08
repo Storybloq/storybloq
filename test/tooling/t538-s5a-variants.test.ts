@@ -9,7 +9,7 @@
 import { EDITED_RAW, END_RAW, killRaw } from "../../scripts/onboarding-eval-preserve.js";
 import { parseStateRecords, STATE_BOUNDARIES, stateNames, STATES_RAW, statesFindings } from "../../scripts/onboarding-eval-states.js";
 import { describe, it, expect } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve as resolvePath } from "node:path";
@@ -667,6 +667,22 @@ const PLUMBING: readonly { variant: SessionVariant; fixture: string; fault?: str
 ];
 
 /** The runner finished on its own: 0 or 1 (a graded failure), never a refusal, a timeout or a signal. */
+/**
+ * The runner as a child, with spawnSync's result shape, without blocking the test worker: a runner run is 20 to 34 s
+ * alone, and a synchronous one holds the worker's event loop (and its vitest RPC, 60 s timeout) for all of it.
+ */
+function spawnRunner(args: readonly string[], opts: { cwd: string; env: NodeJS.ProcessEnv; encoding?: "utf-8"; timeout: number }): Promise<{ status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }> {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [...args], { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], timeout: opts.timeout });
+    let stdout = "";
+    let stderr = "";
+    child.stdout!.on("data", (c: Buffer) => { stdout += c.toString("utf-8"); });
+    child.stderr!.on("data", (c: Buffer) => { stderr += c.toString("utf-8"); });
+    child.on("error", (e) => { stderr += `spawn error: ${e.message}\n`; });
+    child.on("close", (status, signal) => done({ status, signal, stdout, stderr }));
+  });
+}
+
 function expectRunnerFinished(r: { status: number | null; signal?: NodeJS.Signals | null; stdout?: string; stderr?: string }): void {
   expect([0, 1], `status ${String(r.status)} signal ${String(r.signal ?? null)}\n${r.stdout ?? ""}\n${r.stderr ?? ""}`).toContain(r.status);
 }
@@ -794,7 +810,7 @@ describe("the runner's plumbing per variant", () => {
   it.each([[null, "SIGKILL"], [null, null], [2, null]] as const)("status %s signal %s is not a finished run", (status, signal) => {
     expect(() => expectRunnerFinished({ status, signal })).toThrow();
   });
-  it("a status update that prints the checkpoint's words and then dies by a signal inside the sandbox is kept in the wrapped exit form, and fails the grade", () => {
+  it("a status update that prints the checkpoint's words and then dies by a signal inside the sandbox is kept in the wrapped exit form, and fails the grade", async () => {
     const p = PLUMBING.find((x) => x.variant === "milestone-demo")!;
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "t538s-")));
     try {
@@ -814,7 +830,7 @@ describe("the runner's plumbing per variant", () => {
       writeFakeCodex(bin, env);
       const out = join(dir, "out");
       const raw = join(dir, "raw");
-      const r = spawnSync(process.execPath, [TSX, RUNNER, "--client", "codex", "--fixture", p.fixture, "--variant", p.variant, "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att")], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
+      const r = await spawnRunner([TSX, RUNNER, "--client", "codex", "--fixture", p.fixture, "--variant", p.variant, "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att")], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
       expectRunnerFinished(r);
       const runId = readdirSync(raw)[0]!;
       const sessions = JSON.parse(readFileSync(join(raw, runId, "sessions.json"), "utf-8")) as { harness: HarnessFacts };
@@ -826,7 +842,7 @@ describe("the runner's plumbing per variant", () => {
     }
   }, 300_000);
   for (const p of PLUMBING) {
-    it(`${p.variant} leaves every artifact its contract requires`, () => {
+    it(`${p.variant} leaves every artifact its contract requires`, async () => {
       // A short name: tsx's IPC pipe lives at $TMPDIR/tsx-<uid>/<pid>.pipe, and a long TMPDIR truncates that socket path past 104 bytes.
       const dir = realpathSync(mkdtempSync(join(tmpdir(), "t538p-")));
       try {
@@ -848,7 +864,7 @@ describe("the runner's plumbing per variant", () => {
         const out = join(dir, "out");
         const raw = join(dir, "raw");
         const args = [TSX, RUNNER, "--client", "codex", "--fixture", p.fixture, "--variant", p.variant, "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att"), ...(p.fault ? ["--fault", p.fault] : [])];
-        const r = spawnSync(process.execPath, args, { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
+        const r = await spawnRunner(args, { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
         expectRunnerFinished(r);
         // Plan line 806: these runs reach every later session, so the whole run is read for the client's bypass flag.
         const argvs = readFileSync(join(dir, "argv.log"), "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]);
@@ -1152,7 +1168,7 @@ describe("the final-tree archive reads the turn's tree without following it (pen
 });
 
 describe("a served review run end to end (T-538 5.5)", () => {
-  it("interrupted-edited with a served gate, run and status: the review record is traced to the run that made it, live and on --regrade", () => {
+  it("interrupted-edited with a served gate, run and status: the review record is traced to the run that made it, live and on --regrade", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "t538v-")));
     const reviewer = makeFakeBin(["codex"]);
     try {
@@ -1175,7 +1191,7 @@ describe("a served review run end to end (T-538 5.5)", () => {
       writeFakeCodex(bin, env);
       const out = join(dir, "out");
       const raw = join(dir, "raw");
-      const r = spawnSync(process.execPath, [TSX, RUNNER, "--client", "codex", "--fixture", "empty-idea", "--variant", "interrupted-edited", "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att"), "--fault", "step:handover"], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
+      const r = await spawnRunner([TSX, RUNNER, "--client", "codex", "--fixture", "empty-idea", "--variant", "interrupted-edited", "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att"), "--fault", "step:handover"], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
       expectRunnerFinished(r);
       const runId = readdirSync(raw)[0]!;
       const served = readFileSync(join(raw, runId, "served-reviews.jsonl"), "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as ServedLine);
@@ -1197,7 +1213,7 @@ describe("a served review run end to end (T-538 5.5)", () => {
       const cs6 = (f: string): boolean => /^rule [1-4]: /.test(f) || f.startsWith(UNSERVED_RECORD) || f.startsWith(SERVED_CREDENTIAL) || f.startsWith("a completed review record");
       expect(record.failures.filter(cs6), record.failures.join("\n")).toEqual([]);
       // The regrade replays the run from its raw inputs, served log included, and agrees.
-      const g = spawnSync(process.execPath, [TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env, encoding: "utf-8", timeout: 120_000 });
+      const g = await spawnRunner([TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env, encoding: "utf-8", timeout: 120_000 });
       expect(g.status, `${g.stdout}\n${g.stderr}`).toBe(record.verdict === "FAIL" ? 1 : 3);
       const rev = JSON.parse(readFileSync(join(out, runId, "regrade", "001", "regrade.json"), "utf-8")) as { verdict: string; reasons: string[] };
       expect(rev.verdict).toBe(record.verdict);

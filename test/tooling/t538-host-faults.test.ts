@@ -48,8 +48,12 @@ beforeAll(async () => {
   scratch = realpathSync(mkdtempSync(join(tmpdir(), "t538-faults-")));
 });
 afterAll(async () => {
-  rmSync(scratch, { recursive: true, force: true });
-  await e2e?.cleanup();
+  // J1: a failed build check leaves `scratch` unassigned; the fixture is removed whatever happened before.
+  try {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  } finally {
+    await e2e?.cleanup();
+  }
 });
 
 let n = 0;

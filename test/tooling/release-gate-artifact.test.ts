@@ -5,7 +5,7 @@
  * contacted: R14 runs on injected fetchers only.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import {
   REQUIRED_PACK_PATHS, rowPacked, rowRegistry, runBoardPackage, runNpm, sha512Integrity, smokeBins, type Packument, type RegistryFetcher,
 } from "../../scripts/release-gate/artifact.js";
 import { liveDeps } from "../../scripts/release-gate/rows.js";
-import { runR11Child } from "../helpers/release-gate-r11-child.js";
+import { startGateChild, type ChildHandle } from "../helpers/release-gate-r11-child.js";
 import { ROWS, rowsFor, type GateReport } from "../../scripts/release-gate/contract.js";
 
 /** A complete-PASS candidate report: every required candidate row once, PASS. */
@@ -209,11 +209,58 @@ describe("the installed-package probes", () => {
   }, 60_000);
 });
 
+// F1: every gate child is registered BEFORE it is awaited and cancelled in teardown (its group terminated, its root removed).
+const children: ChildHandle[] = [];
+afterEach(async () => {
+  for (const h of children.splice(0)) await h.cancel();
+});
+
+describe("the gate child lifecycle (stand-in scripts, never the real rows)", () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("a child that never finishes is terminated with its whole process group, and the parent-owned root is removed", async () => {
+    const h = startGateChild(join(PKG, "test", "fixtures", "release-gate-r11", "hang.ts"), [], PKG);
+    children.push(h);
+    expect(h.root.startsWith(tmpdir())).toBe(true);
+    let line: RegExpExecArray | null = null;
+    for (let i = 0; i < 200 && line === null; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      line = /HANG (\d+) (\d+)/.exec(h.output());
+    }
+    expect(line, "the stand-in never started").not.toBeNull();
+    const [childPid, grandPid] = [Number(line![1]), Number(line![2])];
+    expect(readFileSync(join(h.root, "marker"), "utf-8")).toBe("child was here");
+    expect(alive(childPid) && alive(grandPid)).toBe(true);
+    await h.cancel(2_000);
+    expect(existsSync(h.root)).toBe(false);
+    for (let i = 0; i < 50 && (alive(childPid) || alive(grandPid)); i++) await new Promise((r) => setTimeout(r, 100));
+    expect([alive(childPid), alive(grandPid)]).toEqual([false, false]);
+    expect((await h.result).signal).toBe("SIGTERM");
+  }, 60_000);
+
+  it("a failed spawn rejects, and cancel still removes the root", async () => {
+    const h = startGateChild(join(PKG, "test", "fixtures", "release-gate-r11", "hang.ts"), [], join(tmpdir(), "release-gate-no-such-dir-", String(process.pid)));
+    children.push(h);
+    await expect(h.result).rejects.toThrow(/ENOENT/);
+    await h.cancel();
+    expect(existsSync(h.root)).toBe(false);
+  });
+});
+
 describe("R11 and R14 on this checkout's build", () => {
   // The row runs in a child process (test/fixtures/release-gate-r11/child.ts): the gate's synchronous
   // npm and copy helpers then block that child, not this test worker's event loop.
   it("R11 end to end: pack, install offline, bins, MCP inventory, skill payload, test:board-package; then R14 with an injected registry serving the same tarball", async () => {
-    const out = await runR11Child(PKG);
+    const h = startGateChild(join(PKG, "test", "fixtures", "release-gate-r11", "child.ts"), [PKG], PKG);
+    children.push(h);
+    const out = await h.result;
     const line = out.stdout.split("\n").find((l) => l.startsWith("R11CHILD "));
     expect(line, out.stderr.slice(-2000)).toBeDefined();
     expect(out.code).toBe(0);

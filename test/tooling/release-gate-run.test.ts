@@ -16,7 +16,7 @@ import {
   CLIENT_CHECK_KINDS, EXCEPTIONS_KIND, readAcceptedExceptions, REAL_BOARD_KIND, rowOwnerEvidence, rowUpgrade, sha256,
 } from "../../scripts/release-gate/evidence.js";
 import { liveExceptionContext, liveWholePackage, rowT577, T577_COMMITS, T577_TOPOLOGY_TEST } from "../../scripts/release-gate/live.js";
-import { mcpFromProbe, parseGateArgs, registryRows, rowMcpOnBoard, runGate, NEEDS_BUILD, type GateOptions } from "../../scripts/release-gate/run.js";
+import { mcpFromProbe, parseGateArgs, registryRows, REPORT_FIELDS, writeReport, rowMcpOnBoard, runGate, NEEDS_BUILD, type GateOptions } from "../../scripts/release-gate/run.js";
 import { candidateEvidence, keepTarball, sha512Integrity } from "../../scripts/release-gate/artifact.js";
 import { isInside } from "../../scripts/release-gate/evidence.js";
 import type { ExecResult, VitestRun } from "../../scripts/release-gate/rows.js";
@@ -386,5 +386,32 @@ describe("change 4 review (N1 to N5)", () => {
     expect(probed).toBe(0);
     expect(await rowMcpOnBoard(() => ({ status: 0, stdout: "", stderr: "" }), probe)).toMatchObject({ status: "PASS" });
     expect(probed).toBe(1);
+  });
+});
+
+describe("change 4 review round 2 (P1): the written report round-trips", () => {
+  it("a passing candidate report written by writeReport is read back field for field, accepted by candidateEvidence and by the registry arguments", async () => {
+    const pass = (id: string): RowResult => ({ id, status: "PASS", detail: [`${id} ok`] });
+    const runners = Object.fromEntries(rowsFor("candidate").map((x) => [x.id, () => pass(x.id)]));
+    const built = await runGate("candidate", runners, { commit: C, digest: () => D, isolation: clean });
+    const report: GateReport = { ...built, longTimeout: ["test/x.test.ts"], artifact: { path: "/kept/a.tgz", digest: D } };
+    const dir = tmp("reports");
+    const decoys = { failures: [], changes: ["added: .config/x"] };
+    const path = writeReport(dir, report, { decoys, npmVersion: "10.9.3" });
+    const back = JSON.parse(readFileSync(path, "utf-8")) as GateReport & { decoyDetails: unknown; npmVersion: string };
+    for (const k of REPORT_FIELDS) expect(back[k], k).toEqual(report[k]);
+    expect(back.isolation).toEqual([]);
+    expect(back.decoyDetails).toEqual(decoys);
+    expect(back.npmVersion).toBe("10.9.3");
+    expect(candidateEvidence(back, D)).toBeNull();
+    const opts = parseGateArgs(["--phase", "registry", "--version", "1.20.0", "--allow-registry", "--candidate-report", path], PKG, tmp("home")) as GateOptions;
+    expect(opts).toMatchObject({ phase: "registry", candidateReport: { digest: D, isolation: [], exitCode: 0 } });
+  });
+
+  it("a written report whose isolation carries a violation round-trips as a FAIL the registry arguments refuse", async () => {
+    const runners = Object.fromEntries(rowsFor("candidate").map((x) => [x.id, () => ({ id: x.id, status: "PASS" as const, detail: [] })]));
+    const built = await runGate("candidate", runners, { commit: C, digest: () => D, isolation: () => ["isolation: the protected decoy .claude.json changed"] });
+    const path = writeReport(tmp("reports"), built, { decoys: { failures: ["isolation: the protected decoy .claude.json changed"], changes: [] }, npmVersion: null });
+    expect(parseGateArgs(["--phase", "registry", "--version", "1.20.0", "--allow-registry", "--candidate-report", path], PKG, tmp("home"))).toMatchObject({ refused: expect.stringMatching(/not a complete pass/) });
   });
 });

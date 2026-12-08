@@ -227,12 +227,24 @@ export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string
   };
 }
 
-/** Writes the report (JSON and Markdown) into the report directory; returns the JSON path. */
-export function writeReport(dir: string, report: GateReport, extra: { decoys: ReturnType<typeof verifyDecoys>; npmVersion: string | null }): string {
+/** The report fields the registry phase reads back; the written file must carry each exactly as in memory. */
+export const REPORT_FIELDS = ["phase", "commit", "digest", "rows", "longTimeout", "exitCode", "summary", "isolation", "artifact"] as const;
+
+/**
+ * Writes the report (JSON and Markdown) into the report directory; returns
+ * the JSON path. The extras go under their OWN names and can never shadow a
+ * report field (P1); the written JSON is read back and every report field
+ * compared, so the file is exactly what candidateEvidence was shown.
+ */
+export function writeReport(dir: string, report: GateReport, extra: { decoys: ReturnType<typeof verifyDecoys> | null; npmVersion: string | null }): string {
   mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const base = join(dir, `${report.phase}-${report.commit.slice(0, 10)}-${stamp}`);
-  writeFileSync(`${base}.json`, JSON.stringify({ ...report, isolation: extra.decoys, npmVersion: extra.npmVersion }, null, 2) + "\n");
+  writeFileSync(`${base}.json`, JSON.stringify({ decoyDetails: extra.decoys, npmVersion: extra.npmVersion, ...report }, null, 2) + "\n");
+  const back = JSON.parse(readFileSync(`${base}.json`, "utf-8")) as Record<string, unknown>;
+  for (const k of REPORT_FIELDS) {
+    if (JSON.stringify(back[k]) !== JSON.stringify((report as unknown as Record<string, unknown>)[k])) throw new Error(`the written report's ${k} differs from the report in memory`);
+  }
   writeFileSync(`${base}.md`, renderMarkdown(report));
   return `${base}.json`;
 }
@@ -248,10 +260,11 @@ export async function main(argv: readonly string[], pkgDir: string): Promise<num
     const state = { digest: null as string | null, longTimeout: [] as string[], artifact: null as { path: string; digest: string } | null };
     const deps = liveDeps(pkgDir, { ...s.env });
     const commit = deps.exec("git", ["rev-parse", "HEAD"]).stdout.trim();
-    const report = await runGate(o.phase, liveRunners(o, s, state), { commit, digest: () => state.digest, isolation: () => verifyDecoys(s).failures });
+    let decoys: ReturnType<typeof verifyDecoys> | null = null;
+    const report = await runGate(o.phase, liveRunners(o, s, state), { commit, digest: () => state.digest, isolation: () => (decoys = verifyDecoys(s)).failures });
     const full: GateReport = { ...report, longTimeout: [...state.longTimeout], artifact: state.artifact };
     const npm = deps.exec(process.execPath, [join(process.execPath, "..", "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"), "--version"]);
-    const path = writeReport(o.reportDir, full, { decoys: verifyDecoys(s), npmVersion: npm.status === 0 ? npm.stdout.trim() : null });
+    const path = writeReport(o.reportDir, full, { decoys, npmVersion: npm.status === 0 ? npm.stdout.trim() : null });
     process.stdout.write(renderMarkdown(full) + `\nreport: ${path}\n${full.summary}\n`);
     return full.exitCode;
   } finally {

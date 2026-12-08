@@ -20,6 +20,7 @@ import { resolutionDigest } from "../../../src/core/resolution-kind.js";
 import { todayISO } from "../../../src/cli/helpers.js";
 import { registerTriageCommand } from "../../../src/cli/register.js";
 import { PROJECT_ROOT_ENV_VAR, LEGACY_PROJECT_ROOT_ENV_VAR } from "../../../src/core/project-root-shared.js";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 
 const TODAY = "2026-10-15";
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -416,13 +417,15 @@ describe("T-486 U3 triage: bounded patterns", () => {
     expect(matched(d)).toEqual(["ISS-032"]);
   });
 
-  it("T21: the built CLI enforces the deadline", () => {
+  it("T21: the built CLI enforces the deadline", async () => {
+    // T-577 B: both CLI children run under this row's own E2ECliFixture through minimalEnv(), nothing inherited.
+    const e2e = await E2ECliFixture.create();
+    try {
     const cli = join(PACKAGE_ROOT, "dist", "cli.js");
     expect(existsSync(cli), "dist/cli.js is built").toBe(true);
     const dir = mkdtempSync(join(tmpdir(), "t486-u3-dist-"));
     roots.push(dir);
-    const home = join(dir, "home");
-    const init = spawnSync(process.execPath, [cli, "init", "--name", "t486"], { cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf-8" });
+    const init = spawnSync(process.execPath, [cli, "init", "--name", "t486"], { cwd: dir, env: e2e.minimalEnv({ PATH: process.env.PATH ?? "" }), encoding: "utf-8" });
     expect(init.status, init.stdout + init.stderr).toBe(0);
     writeFileSync(join(dir, ".story", "issues", "ISS-001.json"), JSON.stringify({
       id: "ISS-001", title: `${"a".repeat(40)}b`, status: "open", severity: "medium", components: [], impact: "",
@@ -430,11 +433,14 @@ describe("T-486 U3 triage: bounded patterns", () => {
     }, null, 2) + "\n");
     const started = Date.now();
     const r = spawnSync(process.execPath, [cli, "triage", "--title-matches", "^(a+)+$", "--format", "json"], {
-      cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: home }, encoding: "utf-8", timeout: 20_000,
+      cwd: dir, env: e2e.minimalEnv({ PATH: process.env.PATH ?? "" }), encoding: "utf-8", timeout: 20_000,
     });
     expect(Date.now() - started).toBeLessThan(5000);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("matching deadline");
+    } finally {
+      await e2e.cleanup();
+    }
   });
 });
 

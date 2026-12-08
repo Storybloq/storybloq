@@ -9,12 +9,13 @@
  * dropped, and the checked --ids list is replayed with --apply. The files the
  * apply changes must be exactly the dry run's writable set.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CLI = join(PACKAGE_ROOT, "dist", "cli.js");
@@ -23,6 +24,12 @@ const roots: string[] = [];
 afterEach(() => {
   while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true });
 });
+
+// T-577 B: each row's CLI children run under that row's own E2ECliFixture through minimalEnv(): the fixture's
+// HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus this file's named variables, nothing inherited.
+let e2e: E2ECliFixture;
+beforeEach(async () => { e2e = await E2ECliFixture.create(); });
+afterEach(async () => { await e2e.cleanup(); });
 
 interface Entry { id: string; displayId: string; reason?: string }
 interface TriageData { applied: string; writable: Entry[]; protected: Entry[]; notApplicable: Entry[] }
@@ -33,7 +40,7 @@ function daysAgo(n: number): string {
 
 function cli(dir: string, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
   const r = spawnSync(process.execPath, [CLI, ...args], {
-    cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: join(dir, "home") }, encoding: "utf-8", timeout: 60_000,
+    cwd: dir, env: e2e.minimalEnv({ PATH: process.env.PATH ?? "" }), encoding: "utf-8", timeout: 60_000,
   });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }

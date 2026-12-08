@@ -3,7 +3,7 @@
  * orchestrator ledgers, through the real scanner, cache write and live
  * observation, and the real command handlers.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, onTestFinished } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +19,7 @@ import { handleIssueGet } from "../../src/cli/commands/issue.js";
 import { handleDispatch } from "../../src/cli/commands/dispatch.js";
 import { readFederationCache } from "../../src/federation/cache.js";
 import type { CommandContext } from "../../src/cli/types.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const saved: Record<string, string | undefined> = {};
 let scratchHome: string;
@@ -118,11 +119,14 @@ describe("T-486 U2-4: cross-node end to end, separate ledgers", () => {
   });
 
   it("E2E 1, through the built CLI: validate warns from a fresh process", async () => {
+    // T-577 B: the CLI child runs under this row's own E2ECliFixture through minimalEnv(), nothing inherited.
+    const e2e = await E2ECliFixture.create();
+    onTestFinished(() => e2e.cleanup());
     const { orch } = await federation([withdrawn("T-4")], "T-4");
     const cli = resolve(dirname(fileURLToPath(import.meta.url)), "../../dist/cli.js");
     expect(existsSync(cli)).toBe(true);
     const out = execFileSync(process.execPath, [cli, "validate", "--format", "json"], {
-      cwd: orch, env: { HOME: scratchHome, PATH: dirname(process.execPath) + ":/usr/bin:/bin" }, encoding: "utf8",
+      cwd: orch, env: e2e.minimalEnv({ PATH: dirname(process.execPath) + ":/usr/bin:/bin" }), encoding: "utf8",
     });
     const findings = JSON.parse(out).data.findings as Array<{ code: string }>;
     expect(findings.filter((f) => f.code === "cross_node_withdrawn")).toHaveLength(1);

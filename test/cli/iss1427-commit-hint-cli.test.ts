@@ -10,26 +10,32 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanupTempDirs, git, gitLines, isolateGit, makeProjectRepo, tempDir } from "../mcp/board-git-fixtures.js";
 import { BOARD_GIT_TEXT } from "../../src/core/board-git-state.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli.js");
 const HINT = BOARD_GIT_TEXT.commitHint;
 
 let restoreGit: () => void;
-let home: string;
 beforeAll(() => { if (!existsSync(CLI)) throw new Error(`build first: ${CLI} is missing`); });
-beforeEach(() => { restoreGit = isolateGit(); home = tempDir("home"); });
+beforeEach(() => { restoreGit = isolateGit(); });
 afterEach(() => { restoreGit(); cleanupTempDirs(); });
+
+// T-577 B: each row's CLI children run under that row's own E2ECliFixture through minimalEnv(): the fixture's
+// HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus this file's named variables, nothing inherited.
+let e2e: E2ECliFixture;
+beforeEach(async () => { e2e = await E2ECliFixture.create(); });
+afterEach(async () => { await e2e.cleanup(); });
 
 function cli(cwd: string, ...args: string[]): { status: number | null; stdout: string } {
   const env: Record<string, string> = {
-    HOME: home, STORYBLOQ_GLOBAL_DIR: join(home, "storybloq-global"), PATH: process.env.PATH ?? "/usr/bin:/bin",
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
     TMPDIR: process.env.TMPDIR ?? "/tmp", LANG: "en_US.UTF-8", TZ: "UTC", CI: "1",
   };
   for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, env, encoding: "utf-8", timeout: 60_000 });
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, env: e2e.minimalEnv(env), encoding: "utf-8", timeout: 60_000 });
   return { status: r.status, stdout: r.stdout };
 }
 const ISSUE = ["--title", "Board state", "--severity", "low", "--impact", "none"];

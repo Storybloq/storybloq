@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { memoFileName } from "../../src/core/handover-line-memo.js";
 import { appendLineage, serializeLineage, splitLineage, type LineageInput } from "../../src/core/handover-lineage.js";
 import { requireOldDists } from "../compat/old-dists.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const here = resolve(fileURLToPath(import.meta.url), "..");
 const CLI = resolve(here, "../../dist/cli.js");
@@ -31,30 +32,34 @@ const TASK = "task-e2e.1";
 
 let scratch: string;
 let home: string;
-beforeAll(() => {
+// T-577 B: the CLI children (new and pinned old) run under one file-level E2ECliFixture through minimalEnv(): its
+// HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus the variables below, nothing inherited. `home` keeps
+// only the empty global git config.
+let e2e: E2ECliFixture;
+beforeAll(async () => {
+  e2e = await E2ECliFixture.create();
   scratch = realpathSync(mkdtempSync(join(tmpdir(), "handover-lines-e2e-")));
   home = join(scratch, "home");
   mkdirSync(home);
   writeFileSync(join(home, "gitconfig"), "");
 });
-afterAll(() => {
+afterAll(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
+  await e2e?.cleanup();
 });
 
 /** No inherited identity, no real home, no system git config. */
-const env = (): NodeJS.ProcessEnv => ({
-  HOME: home,
+const env = (): Record<string, string> => ({
   PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
-  STORYBLOQ_GLOBAL_DIR: join(home, "global"),
 });
 
 interface Run { status: number | null; stdout: string; stderr: string }
 function run(bin: "new" | "old", root: string, args: readonly string[]): Run {
   const r = bin === "new"
-    ? spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: env(), encoding: "utf8", timeout: 60_000 })
-    : spawnSync(OLD, [...args], { cwd: root, env: env(), encoding: "utf8", timeout: 60_000 });
+    ? spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: e2e.minimalEnv(env()), encoding: "utf8", timeout: 60_000 })
+    : spawnSync(OLD, [...args], { cwd: root, env: e2e.minimalEnv(env()), encoding: "utf8", timeout: 60_000 });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 

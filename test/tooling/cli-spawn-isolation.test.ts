@@ -35,17 +35,12 @@ import { GIT_ESCAPE_VARS } from "../helpers/git-fixture.js";
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
 const FROZEN_UNISOLATED: readonly string[] = [
-  "test/cli/commands/triage-replay.e2e.test.ts",
-  "test/cli/commands/triage.test.ts",
-  "test/cli/iss1427-commit-hint-cli.test.ts",
   "test/cli/setup-review-real-codex.test.ts",
   "test/compat/t538-setup-old-client.test.ts",
   "test/core/iss1492-update-cache-dir.test.ts",
   "test/core/process-identity-env.test.ts",
   "test/core/skill-version-marker.test.ts",
   "test/core/team-capabilities-e2e.test.ts",
-  "test/e2e/handover-lines-compat.e2e.test.ts",
-  "test/federation/cross-node-e2e.test.ts",
   "test/tooling/continuity-run.test.ts",
   "test/tooling/continuity-signed-in.test.ts",
   "test/tooling/iss1486-continuity-launch.test.ts",
@@ -53,8 +48,8 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 16;
-const FROZEN_DIGEST = "a2ac556d3dc8850b8aafeebd192a901b881559cf7cca7eafc22fb9afa1346ae4";
+const FROZEN_COUNT = 11;
+const FROZEN_DIGEST = "7918f2a850d7a082286570c6034b30e26c6d418a8e0f21f48381a8b14622bd2f";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];

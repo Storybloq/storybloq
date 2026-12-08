@@ -29,7 +29,7 @@ import { buildReport, renderMarkdown, rowsFor, type GateReport, type Phase, type
 import { ACCEPTED_EXCEPTIONS_FILE, isInside, readAcceptedExceptions, rowOwnerEvidence } from "./evidence.js";
 import { liveUpgrade } from "./upgrade-live.js";
 import { rowUpgradeSteps } from "./upgrade.js";
-import { createScenario, disposeScenario, runInScenario, verifyDecoys, type Scenario } from "./isolate.js";
+import { createGateRoot, createScenario, disposeScenario, runInScenario, verifyDecoys, withGateRoot, type Scenario } from "./isolate.js";
 import { liveExceptionContext, liveWholePackage, rowT577 } from "./live.js";
 import {
   liveDeps, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, rowIdentity, rowMcp, rowQuiet, rowReference,
@@ -271,7 +271,18 @@ export async function main(argv: readonly string[], pkgDir: string): Promise<num
     process.stderr.write(`release-gate: NOT STARTED: ${o.refused}\n`);
     return 3;
   }
-  const s = createScenario(`gate-${o.phase}`);
+  const gateRoot = createGateRoot();
+  if ("refused" in gateRoot) {
+    process.stderr.write(`release-gate: NOT STARTED: ${gateRoot.refused}\n`);
+    return 3;
+  }
+  process.stdout.write(`release-gate: temporary root ${gateRoot.dir} (removed when the gate returns; LEFT on a signal or kill: then remove it by hand once no child remains)\n`);
+  if (process.env.TMPDIR !== undefined && process.env.TMPDIR !== "") process.stdout.write(`release-gate: inherited TMPDIR ${process.env.TMPDIR} ignored\n`);
+  return withGateRoot(gateRoot, (dir) => runPhase(o, pkgDir, dir));
+}
+
+async function runPhase(o: GateOptions, pkgDir: string, rootDir: string): Promise<number> {
+  const s = createScenario(`gate-${o.phase}`, process.env, { parentDir: rootDir });
   try {
     const state = { digest: null as string | null, longTimeout: [] as string[], artifact: null as { path: string; digest: string } | null };
     const deps = liveDeps(pkgDir, { ...s.env });

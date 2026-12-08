@@ -125,8 +125,8 @@ export function buildEnv(parent: NodeJS.ProcessEnv, own: Readonly<Record<string,
   return { ...env, ...own };
 }
 
-export function createScenario(label: string, parent: NodeJS.ProcessEnv = process.env): Scenario {
-  const root = mkdtempSync(join(tmpdir(), `release-gate-${label.replace(/[^a-z0-9-]/gi, "")}-`));
+export function createScenario(label: string, parent: NodeJS.ProcessEnv = process.env, opts: { parentDir?: string } = {}): Scenario {
+  const root = mkdtempSync(join(opts.parentDir ?? tmpdir(), `release-gate-${label.replace(/[^a-z0-9-]/gi, "")}-`));
   const home = join(root, "home");
   for (const [rel, content] of Object.entries(DECOYS)) {
     mkdirSync(join(home, rel, ".."), { recursive: true });
@@ -145,7 +145,10 @@ export function createScenario(label: string, parent: NodeJS.ProcessEnv = proces
     GIT_CONFIG_GLOBAL: gitConfig,
     GIT_CONFIG_NOSYSTEM: "1",
     NO_UPDATE_NOTIFIER: "1",
+    // T-570 slice 3 (1b): under a gate-owned root, every child's temporary files stay inside the scenario.
+    ...(opts.parentDir !== undefined ? { TMPDIR: join(root, "tmp") } : {}),
   };
+  if (opts.parentDir !== undefined) mkdirSync(join(root, "tmp"));
   return { root, home, env: buildEnv(parent, own), decoyFiles: fileHashes(home) };
 }
 
@@ -313,4 +316,64 @@ process.exit(r.status === null ? 1 : r.status);
 
 export function disposeScenario(s: Scenario): void {
   rmSync(s.root, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// T-570 slice 3 (1b): the gate-owned temporary root
+// ---------------------------------------------------------------------------
+
+/**
+ * The system per-user temporary directory, resolved WITHOUT consulting TMPDIR:
+ * on macOS `getconf DARWIN_USER_TEMP_DIR`, elsewhere /tmp; real-pathed. An
+ * inherited TMPDIR is never trusted: in the first pre-bump run a TMPDIR under
+ * ~/Developer put the suite below a .claude directory (V1, V2, V3, V5).
+ */
+export function systemTempDir(): string | null {
+  if (process.platform === "darwin") {
+    const r = spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8", env: { PATH: "/usr/bin:/bin" }, timeout: 10_000 });
+    const out = String(r.stdout ?? "").trim();
+    if (r.status !== 0 || out === "" || !existsSync(out)) return null;
+    return realpathSync(out);
+  }
+  return existsSync("/tmp") ? realpathSync("/tmp") : null;
+}
+
+/** The first of `dir` and its ancestors holding a .claude or .story directory, or null. */
+export function clientAncestor(dir: string): string | null {
+  let d = dir;
+  for (;;) {
+    for (const name of [".claude", ".story"]) if (existsSync(join(d, name))) return join(d, name);
+    const up = join(d, "..");
+    if (up === d) return null;
+    d = up;
+  }
+}
+
+/**
+ * Creates the gate's ONE temporary root under the system temporary directory.
+ * Refused (nothing created) when that directory cannot be resolved, or when it
+ * or an ancestor holds .claude or .story.
+ */
+export function createGateRoot(systemTemp: string | null = systemTempDir()): { dir: string } | { refused: string } {
+  if (systemTemp === null) return { refused: "the system temporary directory could not be resolved (getconf DARWIN_USER_TEMP_DIR or /tmp)" };
+  const found = clientAncestor(systemTemp);
+  if (found !== null) return { refused: `the system temporary directory ${systemTemp} sits under ${found}; the gate will not run its suite below a client or ledger directory` };
+  return { dir: mkdtempSync(join(systemTemp, "storybloq-release-gate-")) };
+}
+
+/**
+ * Runs `fn` with the gate root and removes EXACTLY that root (the path this
+ * call created) on every path where the process returns normally: a value or a
+ * thrown error. RESIDUAL (T-570 slice 3, ruling U2): there is no signal
+ * supervisor. On SIGINT, SIGTERM or a kill the root is LEFT, possibly with
+ * running children; the run header prints its path, and the operator removes
+ * it after checking that no child remains. A later run never touches an
+ * earlier run's root.
+ */
+export async function withGateRoot<T>(root: { dir: string }, fn: (dir: string) => Promise<T> | T): Promise<T> {
+  try {
+    return await fn(root.dir);
+  } finally {
+    rmSync(root.dir, { recursive: true, force: true });
+  }
 }

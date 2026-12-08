@@ -5,7 +5,7 @@
  * a fixture. No whole package runs here; the registry is never contacted.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -422,5 +422,85 @@ describe("change 4 review round 2 (P1): the written report round-trips", () => {
     const built = await runGate("candidate", runners, { commit: C, digest: () => D, isolation: () => ["isolation: the protected decoy .claude.json changed"] });
     const path = writeReport(tmp("reports"), built, { decoys: { failures: ["isolation: the protected decoy .claude.json changed"], changes: [] }, npmVersion: null });
     expect(parseGateArgs(["--phase", "registry", "--version", "1.20.0", "--allow-registry", "--candidate-report", path], PKG, tmp("home"))).toMatchObject({ refused: expect.stringMatching(/not a complete pass/) });
+  });
+});
+
+describe("T-570 slice 3 (1b): the gate-owned temporary root", () => {
+  const made: string[] = [];
+  afterEach(() => {
+    for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  const tmpArea = () => {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), "rg-1b-")));
+    made.push(d);
+    return d;
+  };
+
+  it("the root is resolved without TMPDIR: an inherited TMPDIR under a .claude ancestor is not where the root goes", async () => {
+    const { createGateRoot, systemTempDir, clientAncestor } = await import("../../scripts/release-gate/isolate.js");
+    const poisoned = tmpArea();
+    mkdirSync(join(poisoned, ".claude"));
+    mkdirSync(join(poisoned, "work", "tmp"), { recursive: true });
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = join(poisoned, "work", "tmp");
+    try {
+      const sys = systemTempDir();
+      expect(sys).not.toBeNull();
+      expect(sys!.startsWith(poisoned)).toBe(false);
+      const root = createGateRoot();
+      if ("refused" in root) throw new Error(root.refused);
+      made.push(root.dir);
+      expect(root.dir.startsWith(sys!)).toBe(true);
+      expect(root.dir.startsWith(poisoned)).toBe(false);
+      expect(clientAncestor(root.dir)).toBeNull();
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+  });
+
+  it("a system temporary directory under a .story or .claude ancestor is refused, and nothing is created", async () => {
+    const { createGateRoot } = await import("../../scripts/release-gate/isolate.js");
+    for (const name of [".story", ".claude"]) {
+      const base = tmpArea();
+      mkdirSync(join(base, name));
+      mkdirSync(join(base, "a", "b"), { recursive: true });
+      const r = createGateRoot(join(base, "a", "b"));
+      expect(r).toEqual({ refused: expect.stringContaining(join(base, name)) });
+      expect(readdirSync(join(base, "a", "b"))).toEqual([]);
+    }
+    expect(createGateRoot(null)).toEqual({ refused: expect.stringContaining("could not be resolved") });
+  });
+
+  it("withGateRoot removes exactly its root on a normal return and on a thrown error; a sibling it did not create stays", async () => {
+    const { createGateRoot, withGateRoot } = await import("../../scripts/release-gate/isolate.js");
+    const area = tmpArea();
+    const sibling = join(area, "storybloq-release-gate-earlier");
+    mkdirSync(sibling);
+    writeFileSync(join(sibling, "keep.txt"), "an earlier run's root");
+    const ok = createGateRoot(area);
+    if ("refused" in ok) throw new Error(ok.refused);
+    writeFileSync(join(ok.dir, "x"), "x");
+    expect(await withGateRoot(ok, () => 7)).toBe(7);
+    expect(existsSync(ok.dir)).toBe(false);
+    const bad = createGateRoot(area);
+    if ("refused" in bad) throw new Error(bad.refused);
+    await expect(withGateRoot(bad, async () => { throw new Error("row threw"); })).rejects.toThrow("row threw");
+    expect(existsSync(bad.dir)).toBe(false);
+    expect(readFileSync(join(sibling, "keep.txt"), "utf-8")).toBe("an earlier run's root");
+  });
+
+  it("a scenario under the gate root lives inside it and hands every child a TMPDIR inside the scenario", async () => {
+    const { createGateRoot, createScenario, disposeScenario } = await import("../../scripts/release-gate/isolate.js");
+    const root = createGateRoot(tmpArea());
+    if ("refused" in root) throw new Error(root.refused);
+    const s = createScenario("under-root", { ...process.env, TMPDIR: "/elsewhere" }, { parentDir: root.dir });
+    try {
+      expect(s.root.startsWith(root.dir)).toBe(true);
+      expect(s.env.TMPDIR).toBe(join(s.root, "tmp"));
+      expect(existsSync(s.env.TMPDIR!)).toBe(true);
+    } finally {
+      disposeScenario(s);
+    }
   });
 });

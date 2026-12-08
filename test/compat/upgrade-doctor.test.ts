@@ -11,15 +11,19 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CLI_PATH } from "../helpers/e2e-cli.js";
+import { CLI_PATH, E2ECliFixture } from "../helpers/e2e-cli.js";
 import { resolutionDigest } from "../../src/core/resolution-kind.js";
 import { PRE_CAPABILITY, requireOldDists } from "./old-dists.js";
 
 const { dists, skip } = requireOldDists([PRE_CAPABILITY]);
 
 const dirs: string[] = [];
-afterEach(() => {
+// T-577 B: each image's CLI children (the old client and this build) and its git run under the image's own
+// E2ECliFixture: its HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed.
+const fixtures: E2ECliFixture[] = [];
+afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const f of fixtures.splice(0)) await f.cleanup();
 });
 
 interface Image {
@@ -30,15 +34,15 @@ interface Image {
   cur: (cwd: string, ...args: string[]) => ReturnType<typeof spawnSync>;
 }
 
-function image(): Image {
+async function image(): Promise<Image> {
   const base = mkdtempSync(join(tmpdir(), "t486-upgrade-"));
   dirs.push(base);
-  const home = join(base, "home");
-  mkdirSync(home);
+  const fx = await E2ECliFixture.create();
+  fixtures.push(fx);
+  const home = fx.home;
   const root = join(base, "repo");
   mkdirSync(root);
-  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
-  const run = (cwd: string, ...args: string[]) => spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf-8", timeout: 60_000, env });
+  const run = (cwd: string, ...args: string[]) => spawnSync(args[0]!, args.slice(1), { cwd, encoding: "utf-8", timeout: 60_000, env: fx.env({ PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }) });
   const old = (cwd: string, ...args: string[]) => run(cwd, dists[0]!.bin, ...args);
   const cur = (cwd: string, ...args: string[]) => run(cwd, process.execPath, CLI_PATH, ...args);
   const g = (cwd: string, ...args: string[]) => run(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@t.t", "-c", "commit.gpgsign=false", ...args);
@@ -60,8 +64,8 @@ const kindRows = (findings: Array<{ severity: string; code: string }>) =>
   findings.filter((f) => f.code.startsWith("resolution_kind_")).map((f) => [f.severity, f.code]);
 
 describe.skipIf(skip !== null)(`team doctor --ci on a board ${PRE_CAPABILITY} set up${skip ? ` (${skip})` : ""}`, () => {
-  it("before setup: warnings only, exit 0, with the one-line upgrade message", () => {
-    const img = image();
+  it("before setup: warnings only, exit 0, with the one-line upgrade message", async () => {
+    const img = await image();
     expect(JSON.parse(readFileSync(join(img.root, ".story", "config.json"), "utf-8")).team.minCliVersion).toBeUndefined();
     const { status, findings } = doctor(img, img.root);
     expect(status).toBe(0);
@@ -74,8 +78,8 @@ describe.skipIf(skip !== null)(`team doctor --ci on a board ${PRE_CAPABILITY} se
     );
   });
 
-  it("after setup in that clone: exit 0 with no resolution-kind finding; a fresh clone of the result: exit 0 with the clone warning", () => {
-    const img = image();
+  it("after setup in that clone: exit 0 with no resolution-kind finding; a fresh clone of the result: exit 0 with the clone warning", async () => {
+    const img = await image();
     expect(img.cur(img.root, "team", "setup").status).toBe(0);
     const set = doctor(img, img.root);
     expect(set.status).toBe(0);
@@ -92,8 +96,8 @@ describe.skipIf(skip !== null)(`team doctor --ci on a board ${PRE_CAPABILITY} se
     );
   });
 
-  it("a configured-wrong clone exits 1", () => {
-    const img = image();
+  it("a configured-wrong clone exits 1", async () => {
+    const img = await image();
     expect(img.cur(img.root, "team", "setup").status).toBe(0);
     expect(img.run(img.root, "config", "--local", "merge.storybloq-json-v5.driver", "cat %A").status).toBe(0);
     const { status, findings } = doctor(img, img.root);
@@ -101,8 +105,8 @@ describe.skipIf(skip !== null)(`team doctor --ci on a board ${PRE_CAPABILITY} se
     expect(kindRows(findings)).toEqual([["error", "resolution_kind_merge_driver"]]);
   });
 
-  it("an effective kind committed under no fence exits 1", () => {
-    const img = image();
+  it("an effective kind committed under no fence exits 1", async () => {
+    const img = await image();
     const created = img.old(img.root, "issue", "create", "--title", "a bug", "--severity", "medium", "--impact", "it breaks", "--format", "json");
     expect(created.status).toBe(0);
     const file = readdirSync(join(img.root, ".story", "issues")).find((f) => f.endsWith(".json"))!;

@@ -3,7 +3,8 @@
  * possible duplicates. The policy key is declared so every config writer keeps
  * it; the stored field loads whatever its shape and is read defensively.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,6 +31,12 @@ import { initializeBus } from "../../src/bus/admin.js";
 import type { CommandContext } from "../../src/cli/run.js";
 import { fileURLToPath } from "node:url";
 import { captureTools } from "../mcp/board-git-fixtures.js";
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
 
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs) await rm(d, { recursive: true, force: true }); dirs.length = 0; });
@@ -322,7 +329,7 @@ describe("ISS-1509 B2: the recorded possibleDuplicates field", () => {
     const dir = await twoIssues();
     await patchIssue(dir, 2, (r) => { r.possibleDuplicates = ["ISS-001"]; });
     const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
-    const cli = spawnSync(process.execPath, [CLI, "issue", "list", "--possible-duplicates", "--format", "json"], { cwd: dir, encoding: "utf-8" });
+    const cli = spawnSync(process.execPath, [CLI, "issue", "list", "--possible-duplicates", "--format", "json"], { cwd: dir, encoding: "utf-8", env: fx.env() });
     expect(cli.status).toBe(0);
     expect(JSON.parse(cli.stdout).data.map((i: { displayId?: string; id: string }) => i.displayId ?? i.id)).toEqual(["ISS-002"]);
     const tools = captureTools(dir);
@@ -345,7 +352,7 @@ describe("ISS-1509 B2: the recorded possibleDuplicates field", () => {
     const dir = await twoIssues();
     const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
     const compactCli = () => {
-      const r = spawnSync(process.execPath, [CLI, "status", "--compact", "--format", "json"], { cwd: dir, encoding: "utf-8" });
+      const r = spawnSync(process.execPath, [CLI, "status", "--compact", "--format", "json"], { cwd: dir, encoding: "utf-8", env: fx.env() });
       expect(r.status).toBe(0);
       return JSON.parse(r.stdout).data as Record<string, unknown>;
     };

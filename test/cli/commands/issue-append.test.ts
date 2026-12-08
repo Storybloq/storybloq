@@ -3,7 +3,8 @@
  * board safety, replay, status, limits, write. Replay protection covers only
  * entries the issue still holds (Y3).
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -13,6 +14,12 @@ import { fileURLToPath } from "node:url";
 import { handleIssueAppend, handleIssueCreate, handleIssueUpdate } from "../../../src/cli/commands/issue.js";
 import { initProject } from "../../../src/core/init.js";
 import { todayISO } from "../../../src/cli/helpers.js";
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
 
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs) await rm(d, { recursive: true, force: true }); dirs.length = 0; });
@@ -108,7 +115,7 @@ describe("ISS-1509 K1: the constructed entry is validated before the write", () 
     const { dir, file } = await board();
     const before = await readFile(file, "utf-8");
     for (const key of ["bad key", "k".repeat(129)]) {
-      const r = spawnSync(process.execPath, [CLI, "issue", "append", "ISS-001", "--finding", "x", "--key", key], { cwd: dir, encoding: "utf-8" });
+      const r = spawnSync(process.execPath, [CLI, "issue", "append", "ISS-001", "--finding", "x", "--key", key], { cwd: dir, encoding: "utf-8", env: fx.env() });
       expect(r.status, key).not.toBe(0);
     }
     expect(await readFile(file, "utf-8")).toBe(before);
@@ -177,7 +184,7 @@ describe("ISS-1509: conflicts show --addenda-union outside a project", () => {
     if (!existsSync(CLI)) throw new Error("run npm run build first");
     const dir = mkdtempSync(join(tmpdir(), "iss1509np-"));
     try {
-      const r = spawnSync(process.execPath, [CLI, "conflicts", "show", "ISS-001", "--addenda-union"], { cwd: dir, encoding: "utf-8" });
+      const r = spawnSync(process.execPath, [CLI, "conflicts", "show", "ISS-001", "--addenda-union"], { cwd: dir, encoding: "utf-8", env: fx.env() });
       expect(r.status).not.toBe(0);
       expect(r.stdout).toBe("");
       expect(r.stderr).toContain("No .story/ project found");

@@ -4,7 +4,8 @@
  * written) unless forced; the unattended filers file anyway and record the
  * possible duplicates. Under advise nothing changes.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -24,6 +25,12 @@ import { captureTools } from "../mcp/board-git-fixtures.js";
 import { StageContext } from "../../src/autonomous/stages/types.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { toolSchema } from "../mcp/tool-schema-helpers.js";
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
 
 vi.setConfig({ testTimeout: 30_000 });
 const dirs: string[] = [];
@@ -158,10 +165,10 @@ describe("ISS-1509 B2: the refusal under refuse", () => {
     await setPolicy(dir, "refuse");
     const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
     const args = ["issue", "create", "--title", TITLE, "--severity", "low", "--impact", IMPACT, "--components", "core", "--location", "src/cache.ts:10"];
-    const refused = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf-8" });
+    const refused = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf-8", env: fx.env() });
     expect(refused.status).not.toBe(0);
     expect(refused.stdout + refused.stderr).toContain("Possible duplicates are open");
-    expect(spawnSync(process.execPath, [CLI, ...args, "--force-new"], { cwd: dir, encoding: "utf-8" }).status).toBe(0);
+    expect(spawnSync(process.execPath, [CLI, ...args, "--force-new"], { cwd: dir, encoding: "utf-8", env: fx.env() }).status).toBe(0);
     const tools = captureTools(dir);
     const mcpArgs = { title: TITLE, severity: "low", impact: IMPACT, components: ["core"], location: ["src/cache.ts:10"] };
     const r = await tools.call("storybloq_issue_create", mcpArgs);
@@ -268,7 +275,7 @@ describe("ISS-1509 B2: the recovery routes", () => {
     const cliLine = (err.message as string).split("\n").find((l) => l.includes("CLI (the finding on stdin):"))!;
     const cmd = cliLine.slice(cliLine.indexOf("storybloq issue append"));
     const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
-    const r = spawnSync("sh", ["-c", cmd.replace(/^storybloq /, `"${process.execPath}" "${CLI}" `)], { cwd: dir, input: `${IMPACT} ${hostile}`, encoding: "utf-8" });
+    const r = spawnSync("sh", ["-c", cmd.replace(/^storybloq /, `"${process.execPath}" "${CLI}" `)], { cwd: dir, input: `${IMPACT} ${hostile}`, encoding: "utf-8", env: fx.env() });
     expect(r.status).toBe(0);
     const after = (await issues(dir))[0]!;
     expect(after.addenda).toHaveLength(1);
@@ -386,7 +393,7 @@ describe("ISS-1509 B2: the unattended filers record instead of refusing", () => 
     const canonical = state.activeIssues[0]!.id;
     expect(cmd.startsWith(`storybloq issue append ${shellArg(canonical)} --stdin`)).toBe(true);
     const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
-    const r = spawnSync("sh", ["-c", cmd.replace(/^storybloq /, `"${process.execPath}" "${CLI}" `)], { cwd: dir, input: IMPACT, encoding: "utf-8" });
+    const r = spawnSync("sh", ["-c", cmd.replace(/^storybloq /, `"${process.execPath}" "${CLI}" `)], { cwd: dir, input: IMPACT, encoding: "utf-8", env: fx.env() });
     expect(r.status).toBe(0);
     for (const f of ["hacked", "hacked2", "hacked3"]) expect(existsSync(join(dir, f))).toBe(false);
     // The other printed commands quote a stored id too, and leave ordinary ids as they were.

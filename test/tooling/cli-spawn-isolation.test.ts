@@ -33,8 +33,6 @@ const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
 const FROZEN_UNISOLATED: readonly string[] = [
   "test/cli/board-git-cli.test.ts",
-  "test/cli/commands/issue-append.test.ts",
-  "test/cli/commands/prose-hygiene.test.ts",
   "test/cli/commands/triage-replay.e2e.test.ts",
   "test/cli/commands/triage.test.ts",
   "test/cli/iss1427-commit-hint-cli.test.ts",
@@ -44,9 +42,6 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/cli/setup-review-real-codex.test.ts",
   "test/cli/t576-close-exposed.e2e.test.ts",
   "test/compat/t538-setup-old-client.test.ts",
-  "test/compat/upgrade-doctor.test.ts",
-  "test/core/duplicate-policy-b2.test.ts",
-  "test/core/duplicate-refusal-b2.test.ts",
   "test/core/iss1492-update-cache-dir.test.ts",
   "test/core/process-identity-env.test.ts",
   "test/core/skill-version-marker.test.ts",
@@ -60,8 +55,8 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 26;
-const FROZEN_DIGEST = "7903b05e657e746e6ad669caf67cf1728b0eef56db059167eb8c811aa36f2ab9";
+const FROZEN_COUNT = 21;
+const FROZEN_DIGEST = "c602197f7ce911b5c99cf03bc917ddf3f91ff227389102f753f80207a1903419";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];

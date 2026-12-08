@@ -5,7 +5,8 @@
  * field, line and kind only, never the matched text; the decoration is a
  * best-effort step of its own that never touches the write.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,7 +24,13 @@ import { DEFAULT_HYGIENE_PATTERNS as LAND_PATTERNS } from "../../../src/core/lan
 
 vi.setConfig({ testTimeout: 60_000 });
 const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
-const ENV = { ...process.env, STORYBLOQ_CLIENT_TASK_ID: "iss1481", CLAUDE_CODE_SESSION_ID: "" };
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const dirs: string[] = [];
 afterEach(async () => {
   proseHygieneSeams.beforeScan = null;
@@ -38,7 +45,7 @@ async function board(): Promise<string> {
   return root;
 }
 function cli(cwd: string, input: string | [], ...args: string[]): { status: number | null; stdout: string } {
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: ENV, maxBuffer: 64 * 1024 * 1024, ...(typeof input === "string" ? { input } : {}) });
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: fx.env({ STORYBLOQ_CLIENT_TASK_ID: "iss1481", CLAUDE_CODE_SESSION_ID: "" }), maxBuffer: 64 * 1024 * 1024, ...(typeof input === "string" ? { input } : {}) });
   // Codex J2: a spawn that never ran (E2BIG and the like) is a failure, never an empty reply.
   if (r.error) throw new Error(`${args.slice(0, 3).join(" ")}: ${r.error.message}`);
   return { status: r.status, stdout: r.stdout };

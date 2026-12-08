@@ -126,6 +126,10 @@ export class E2ECliFixture {
       // G1: the scrub drops an inherited GIT_CONFIG_NOSYSTEM / GIT_CONFIG_SYSTEM, so the child's git would read the
       // machine's real system configuration again. The fixture's default ignores it; an explicit override still wins.
       GIT_CONFIG_NOSYSTEM: "1",
+      // A built CLI's pre-command housekeeping refreshes the update cache from the npm registry unless this is set,
+      // and a fixture's global dir never holds a fresh cache: so by default no child contacts the registry. An
+      // explicit override (NO_UPDATE_NOTIFIER: "" to re-enable) still wins.
+      NO_UPDATE_NOTIFIER: "1",
       ...overrides,
       HOME: this.home,
       USERPROFILE: this.home,
@@ -162,6 +166,8 @@ export class E2ECliFixture {
       if (Object.prototype.hasOwnProperty.call(extra, key)) this.assertContainedGitPath(key, extra[key]!);
     }
     return {
+      // As in env(): no child contacts the npm registry unless the caller says so (NO_UPDATE_NOTIFIER: "").
+      NO_UPDATE_NOTIFIER: "1",
       ...extra,
       HOME: this.home,
       USERPROFILE: this.home,

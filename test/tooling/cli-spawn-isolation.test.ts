@@ -108,6 +108,26 @@ describe("CLI spawn isolation (T-577 B)", () => {
   });
 });
 
+describe("the fixture keeps every child off the npm registry (NO_UPDATE_NOTIFIER)", () => {
+  it("env() and minimalEnv() set NO_UPDATE_NOTIFIER=1 by default, whatever the parent has, and an explicit override wins", async () => {
+    const f = await E2ECliFixture.create();
+    const saved = process.env.NO_UPDATE_NOTIFIER;
+    delete process.env.NO_UPDATE_NOTIFIER;
+    try {
+      expect(f.env().NO_UPDATE_NOTIFIER).toBe("1");
+      expect(f.minimalEnv({ PATH: "/usr/bin" }).NO_UPDATE_NOTIFIER).toBe("1");
+      process.env.NO_UPDATE_NOTIFIER = "";
+      expect(f.env().NO_UPDATE_NOTIFIER).toBe("1");
+      expect(f.env({ NO_UPDATE_NOTIFIER: "" }).NO_UPDATE_NOTIFIER).toBe("");
+      expect(f.minimalEnv({ NO_UPDATE_NOTIFIER: "" }).NO_UPDATE_NOTIFIER).toBe("");
+    } finally {
+      if (saved === undefined) delete process.env.NO_UPDATE_NOTIFIER;
+      else process.env.NO_UPDATE_NOTIFIER = saved;
+      await f.cleanup();
+    }
+  });
+});
+
 describe("E2ECliFixture.minimalEnv (E1)", () => {
   it("carries exactly the fixture's directories and the caller's extras, nothing from the parent, and refuses a protected key", async () => {
     const f = await E2ECliFixture.create();
@@ -116,7 +136,7 @@ describe("E2ECliFixture.minimalEnv (E1)", () => {
     Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'" });
     try {
       expect(f.minimalEnv({ PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1" })).toEqual({
-        PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1",
+        PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1", NO_UPDATE_NOTIFIER: "1",
         HOME: f.home, USERPROFILE: f.home, CODEX_HOME: f.codexHome, STORYBLOQ_GLOBAL_DIR: f.globalDir, XDG_CONFIG_HOME: f.xdgConfigHome,
       });
       expect(() => f.minimalEnv({ HOME: "/elsewhere" })).toThrow(/HOME is not permitted/);

@@ -5,7 +5,8 @@
  * line; notices N1 to N4 ride in `lines`. B4 (command rows), B5, B8 except
  * the create step, the command-level rows of B13 and C8's own window.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -23,6 +24,13 @@ const led = (text: string): string => withLedgerState(text, "md", null);
 
 const here = resolve(fileURLToPath(import.meta.url), "..");
 const CLI = resolve(here, "../../../dist/cli.js");
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const TASK = "task-r.1";
 
 let env: IsolatedEnv;
@@ -285,7 +293,7 @@ describe("B8 template", () => {
 describe("B13 command rows: a FIFO sorting newest fails fast, as an unreadable body fails today", () => {
   function fifoProject(): string {
     const root = realpathSync(mkdtempSync(join(env.base, "fifo-")));
-    const r = spawnSync(process.execPath, [CLI, "init", "--name", "fifo"], { cwd: root, env: process.env, encoding: "utf8", timeout: 10_000 });
+    const r = spawnSync(process.execPath, [CLI, "init", "--name", "fifo"], { cwd: root, env: fx.env(), encoding: "utf8", timeout: 10_000 });
     expect(r.status, r.stderr).toBe(0);
     const hdir = join(root, ".story", "handovers");
     mkdirSync(hdir, { recursive: true });
@@ -294,7 +302,7 @@ describe("B13 command rows: a FIFO sorting newest fails fast, as an unreadable b
     return root;
   }
   // SIGKILL: a process blocked in open(2) cannot run a SIGTERM handler, so a regression would outlive the deadline.
-  const cli = (root: string, args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: process.env, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
+  const cli = (root: string, args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: fx.env(), encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
 
   it("raw latest at count 1 and 3, --brief, --priming and template: io_error inside the deadline, no body", () => {
     expect(existsSync(CLI), "dist/cli.js is built").toBe(true);

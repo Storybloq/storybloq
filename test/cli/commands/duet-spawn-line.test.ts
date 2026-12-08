@@ -4,7 +4,8 @@
  * (plan section 9: the replay surface and its safety rows). Every spawn here
  * drives an injected launcher; no client is ever started.
  */
-import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -88,9 +89,16 @@ async function replay(dir: string, id: string, format: "md" | "json" = "md") {
  * the child's: SIGKILL, because a process blocked in open(2) cannot run a SIGTERM handler.
  */
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../../../dist/cli.js");
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 function replayChild(dir: string, id: string): { code?: string; message?: string } {
   expect(existsSync(CLI), "dist/cli.js is built").toBe(true);
-  const r = spawnSync(process.execPath, [CLI, "duet", "spawn", "--recover", "--open-line", id, "--format", "json"], { cwd: dir, env: process.env, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
+  const r = spawnSync(process.execPath, [CLI, "duet", "spawn", "--recover", "--open-line", id, "--format", "json"], { cwd: dir, env: fx.env(), encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
   expect(r.error, "the replay child finished inside its deadline").toBeUndefined();
   expect(r.signal, "the replay child was not killed").toBeNull();
   expect(r.status).not.toBe(0);

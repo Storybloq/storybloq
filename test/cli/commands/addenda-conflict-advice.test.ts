@@ -3,7 +3,8 @@
  * addenda conflict, run verbatim through the built CLI in a shell, and the
  * resolve --value-file route. Needs `npm run build` (dist/cli.js).
  */
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,13 @@ import { threeWayMerge } from "../../../src/core/merge-driver.js";
 import { addendaAdviceLines, addendaUnion, INLINE_VALUE_LIMIT } from "../../../src/core/addenda-union.js";
 
 const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const FP = "c".repeat(64);
 const entry = (id: string, date: string, text: string) => ({ id, fingerprint: FP, date, text });
 
@@ -21,14 +29,14 @@ afterEach(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true
 beforeAll(() => { if (!existsSync(CLI)) throw new Error("run npm run build first: dist/cli.js is missing"); });
 
 const run = (dir: string, args: string[], input?: string) =>
-  spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf-8", input, env: { ...process.env, NO_COLOR: "1" } });
+  spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf-8", input, env: fx.env({ NO_COLOR: "1" }) });
 
 /** A board whose one issue carries the conflict the real merge records for two-sided appends. */
 function conflicted(base: unknown[], ours: unknown[], theirs: unknown[]): { dir: string; file: string } {
   const dir = mkdtempSync(join(tmpdir(), "iss1509b-"));
   dirs.push(dir);
-  execFileSync(process.execPath, [CLI, "init", "--name", "t"], { cwd: dir, stdio: "ignore" });
-  execFileSync(process.execPath, [CLI, "issue", "create", "--title", "Cache bug", "--severity", "high", "--impact", "broken"], { cwd: dir, stdio: "ignore" });
+  execFileSync(process.execPath, [CLI, "init", "--name", "t"], { cwd: dir, stdio: "ignore", env: fx.env() });
+  execFileSync(process.execPath, [CLI, "issue", "create", "--title", "Cache bug", "--severity", "high", "--impact", "broken"], { cwd: dir, stdio: "ignore", env: fx.env() });
   const issues = join(dir, ".story", "issues");
   const file = join(issues, readdirSync(issues).find((f) => f.endsWith(".json"))!);
   const rec = JSON.parse(readFileSync(file, "utf-8"));
@@ -41,7 +49,7 @@ function conflicted(base: unknown[], ours: unknown[], theirs: unknown[]): { dir:
 /** Run printed command lines verbatim in sh, with `storybloq` meaning this build. */
 function runPrinted(dir: string, lines: string[]): void {
   const script = `storybloq() { "${process.execPath}" "${CLI}" "$@"; }\n${lines.join("\n")}\n`;
-  const r = spawnSync("/bin/sh", ["-c", script], { cwd: dir, encoding: "utf-8" });
+  const r = spawnSync("/bin/sh", ["-c", script], { cwd: dir, encoding: "utf-8", env: fx.env() });
   expect(r.status, r.stderr + r.stdout).toBe(0);
 }
 
@@ -122,15 +130,15 @@ describe("ISS-1509: conflicts show advice, run verbatim", () => {
 function plainBoard(): { dir: string; file: string } {
   const dir = mkdtempSync(join(tmpdir(), "iss1509c-"));
   dirs.push(dir);
-  execFileSync(process.execPath, [CLI, "init", "--name", "t"], { cwd: dir, stdio: "ignore" });
-  execFileSync(process.execPath, [CLI, "issue", "create", "--title", "Cache bug", "--severity", "high", "--impact", "broken"], { cwd: dir, stdio: "ignore" });
+  execFileSync(process.execPath, [CLI, "init", "--name", "t"], { cwd: dir, stdio: "ignore", env: fx.env() });
+  execFileSync(process.execPath, [CLI, "issue", "create", "--title", "Cache bug", "--severity", "high", "--impact", "broken"], { cwd: dir, stdio: "ignore", env: fx.env() });
   const issues = join(dir, ".story", "issues");
   return { dir, file: join(issues, readdirSync(issues).find((f) => f.endsWith(".json"))!) };
 }
 
 describe("ISS-1509: --addenda-union is a strict export", () => {
   const pipe = (dir: string) => spawnSync("/bin/sh", ["-c",
-    `storybloq() { "${process.execPath}" "${CLI}" "$@"; }\nstorybloq conflicts show 'ISS-001' --addenda-union | storybloq resolve 'ISS-001' --field addenda --value-file=-`], { cwd: dir, encoding: "utf-8" });
+    `storybloq() { "${process.execPath}" "${CLI}" "$@"; }\nstorybloq conflicts show 'ISS-001' --addenda-union | storybloq resolve 'ISS-001' --field addenda --value-file=-`], { cwd: dir, encoding: "utf-8", env: fx.env() });
 
   it("a failed export (no conflict) piped into resolve writes nothing", () => {
     const { dir, file } = plainBoard();

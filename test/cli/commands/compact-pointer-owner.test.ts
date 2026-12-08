@@ -6,7 +6,8 @@
  * P1 to P4: a capped heading read, the caveat by what was shown, a neutral
  * "Board latest" label.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +17,13 @@ import { findLineHandover, pointerIo, POINTER_HEADING_CAP } from "../../../src/c
 
 vi.setConfig({ testTimeout: 60_000 });
 const CLI = fileURLToPath(new URL("../../../dist/cli.js", import.meta.url));
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const dirs: string[] = [];
 afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
@@ -32,14 +40,14 @@ async function board(): Promise<string> {
   return root;
 }
 function run(cwd: string, env: Record<string, string>, ...args: string[]): string {
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: { ...process.env, CLAUDE_CODE_SESSION_ID: "", STORYBLOQ_CLIENT_TASK_ID: "", ...env } });
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf-8", env: fx.env({ CLAUDE_CODE_SESSION_ID: "", STORYBLOQ_CLIENT_TASK_ID: "", ...env }) });
   if (r.status !== 0) throw new Error(`${args.join(" ")}: ${r.stdout}${r.stderr}`);
   return r.stdout;
 }
 /** One handover per second-distinct slug, so the newest-first order is the creation order. */
 function handover(root: string, slug: string, ...flags: string[]): string {
   const out = spawnSync(process.execPath, [CLI, "handover", "create", "--stdin", "--slug", slug, ...flags], {
-    cwd: root, encoding: "utf-8", input: `# ${slug}\n\nSome body text for ${slug}.\n`, env: { ...process.env, CLAUDE_CODE_SESSION_ID: "", STORYBLOQ_CLIENT_TASK_ID: "" },
+    cwd: root, encoding: "utf-8", input: `# ${slug}\n\nSome body text for ${slug}.\n`, env: fx.env({ CLAUDE_CODE_SESSION_ID: "", STORYBLOQ_CLIENT_TASK_ID: "" }),
   });
   const m = /Created handover: (\S+\.md)/.exec(out.stdout);
   if (!m) throw new Error(out.stdout + out.stderr);
@@ -48,7 +56,7 @@ function handover(root: string, slug: string, ...flags: string[]): string {
 /** The pointer lines a compact start prints for `task` (empty string: no identity). */
 function pointer(root: string, task: string): string[] {
   const r = spawnSync(process.execPath, [CLI, "session", "resume-prompt"], {
-    cwd: root, encoding: "utf-8", input: '{"source":"compact"}', env: { ...process.env, CLAUDE_CODE_SESSION_ID: task, STORYBLOQ_CLIENT_TASK_ID: "" },
+    cwd: root, encoding: "utf-8", input: '{"source":"compact"}', env: fx.env({ CLAUDE_CODE_SESSION_ID: task, STORYBLOQ_CLIENT_TASK_ID: "" }),
   });
   return r.stdout.split("\n").filter((l) => l !== "" && !l.startsWith("Storybloq project context") && !l.startsWith("To reload"));
 }

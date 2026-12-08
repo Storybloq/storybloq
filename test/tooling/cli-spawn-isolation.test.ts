@@ -33,11 +33,6 @@ const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
 const FROZEN_UNISOLATED: readonly string[] = [
   "test/cli/board-git-cli.test.ts",
-  "test/cli/commands/addenda-conflict-advice.test.ts",
-  "test/cli/commands/compact-pointer-owner.test.ts",
-  "test/cli/commands/duet-spawn-line.test.ts",
-  "test/cli/commands/handover-lines-pointer.test.ts",
-  "test/cli/commands/handover-lines-readers.test.ts",
   "test/cli/commands/issue-append.test.ts",
   "test/cli/commands/prose-hygiene.test.ts",
   "test/cli/commands/triage-replay.e2e.test.ts",
@@ -65,8 +60,8 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 31;
-const FROZEN_DIGEST = "4ca43a42040b49365703125545ef08e9d4580546e0e5a5ce2586cb9a03c9d33a";
+const FROZEN_COUNT = 26;
+const FROZEN_DIGEST = "7903b05e657e746e6ad669caf67cf1728b0eef56db059167eb8c811aa36f2ab9";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];

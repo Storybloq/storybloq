@@ -2,7 +2,8 @@
  * ISS-1499 slice B, commit 7: the compact pointer (plan section 9). B10,
  * B11 and the pointer row of B13.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "../../helpers/e2e-cli.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -22,6 +23,13 @@ vi.mock("../../../src/core/handover-lineage-scan.js", async (importOriginal) => 
 
 const here = resolve(fileURLToPath(import.meta.url), "..");
 const CLI = resolve(here, "../../../dist/cli.js");
+// T-577 B: every child of the built CLI runs under this file's isolated fixture (its own HOME, CODEX_HOME,
+// STORYBLOQ_GLOBAL_DIR and XDG config, git escape variables removed), so the CLI's housekeeping can never reach a
+// real user directory.
+let fx: E2ECliFixture;
+beforeAll(async () => { fx = await E2ECliFixture.create(); });
+afterAll(async () => { await fx.cleanup(); });
+
 const TASK = "task-p.1";
 
 let env: IsolatedEnv;
@@ -157,7 +165,7 @@ describe("B10: the compact pointer", () => {
       execFileSync("mkfifo", [join(p.hdir, "2026-11-30-01-pipe.md")]);
       // SIGKILL: a process blocked in open(2) cannot run a SIGTERM handler.
       const r = spawnSync(process.execPath, [CLI, "session", "resume-prompt"], {
-        cwd: p.root, env: process.env, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL",
+        cwd: p.root, env: fx.env(), encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL",
         input: JSON.stringify({ source: "compact", cwd: p.root }),
       });
       expect(r.error, String(withLineage)).toBeUndefined();

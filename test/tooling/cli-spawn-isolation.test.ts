@@ -300,6 +300,11 @@ describe("E2ECliFixture.minimalEnv refuses the git escape variables (E2)", () =>
 describe("the suite's setup (ISS-1270)", () => {
   it("removes CLAUDE_CONFIG_DIR from every worker, so no CLI resolves Claude's config dir from the developer's shell", () =>
     expect("CLAUDE_CONFIG_DIR" in process.env).toBe(false));
+  it("removes CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG_CONFIG_HOME, so every config root follows a test's HOME (T-577 B)", () => {
+    for (const key of ["CODEX_HOME", "STORYBLOQ_GLOBAL_DIR", "XDG_CONFIG_HOME"]) expect(key in process.env, key).toBe(false);
+  });
+  it("sets NO_UPDATE_NOTIFIER=1, so no in-process status call or spawned CLI fetches the npm registry (T-577 B)", () =>
+    expect(process.env.NO_UPDATE_NOTIFIER).toBe("1"));
 });
 
 describe("fixtureGitEnv's baseEnv (T-577 A)", () => {

@@ -81,6 +81,16 @@ clearAmbientProjectRoot();
 // that directory. Cleared once per file, not per test: a test that sets it on
 // purpose keeps it for its own duration.
 delete process.env.CLAUDE_CONFIG_DIR;
+// T-577 B: the same for every other config root the product resolves before HOME. With these absent, each falls back
+// to a HOME-derived default (~/.codex, ~/.claude/storybloq), so a test that points HOME at a temp directory moves all
+// of them with it; an inherited value would send an in-process write (the Codex skill refresh, the update cache, the
+// ownership record) to the developer's own directories. A test that sets one on purpose keeps it for its duration.
+delete process.env.CODEX_HOME;
+delete process.env.STORYBLOQ_GLOBAL_DIR;
+delete process.env.XDG_CONFIG_HOME;
+// No in-process status call or spawned CLI fetches the npm registry: the update refresh is off unless a test
+// re-enables it (update-check.test deletes it per row; a fixture child takes NO_UPDATE_NOTIFIER: "").
+process.env.NO_UPDATE_NOTIFIER = "1";
 /**
  * Suite reliability: one real macrotask between tests. Vitest's runner moves from one synchronous test to the
  * next on microtasks only, so the worker never reads its RPC replies during a chain of synchronous tests; a chain

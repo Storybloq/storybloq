@@ -61,7 +61,7 @@ export interface Scenario {
 }
 
 /** The only variables a row may add to a subprocess environment. */
-export const EXTRA_ENV_ALLOWED: readonly string[] = ["RELEASE_GATE_RUNNER_ERRORS", "SB1160_CLI", "STORYBLOQ_COMPAT_REQUIRED"];
+export const EXTRA_ENV_ALLOWED: readonly string[] = ["RELEASE_GATE_RUNNER_ERRORS", "SB1160_CLI", "STORYBLOQ_COMPAT_REQUIRED", "STORYBLOQ_TEST_PACKAGE_ROOT"];
 
 /**
  * Decoys whose change is REPORTED BY NAME (prefixed "NAMED") rather than among

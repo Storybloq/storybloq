@@ -303,7 +303,7 @@ describe("R1, R2, R3, R7", () => {
   });
 
   it("E5: no gate step runs npx or another downloading resolver (code, comments removed)", () => {
-    for (const f of ["isolate.ts", "rows.ts", "runner-errors-reporter.ts", "classify.ts", "contract.ts", "exceptions.ts"]) {
+    for (const f of ["isolate.ts", "rows.ts", "artifact.ts", "runner-errors-reporter.ts", "classify.ts", "contract.ts", "exceptions.ts"]) {
       const code = readFileSync(join(PKG, "scripts", "release-gate", f), "utf-8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       expect(code, f).not.toMatch(/["'`](npx|pnpm|yarn|bunx)["'`]/);
     }

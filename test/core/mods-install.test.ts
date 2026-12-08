@@ -17,14 +17,38 @@
  * kills: M-ALWAYS-INSTALL, M-KEEP-TESTS, M-KEEP-SKILLS, M-PARTIAL-GRAPH,
  * M-NO-DEAD-RECLAIM, M-NO-STALE-TAKEOVER, M-RELEASE-ANY, M-RECLAIM-AUTO, M-RECLAIM-DEAD-AUTO, M-NO-PATH-TRACK, M-RECOPY-ALWAYS.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, onTestFinished } from "vitest";
 import { mkdir, writeFile, readFile, rm, chmod, readdir, lstat, symlink } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { claudeValidate, resolveClaude } from "../helpers/claude-validate.js";
+import { CLAUDE_PATH_ENV, claudeValidate, resolveClaude } from "../helpers/claude-validate.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
+
+/**
+ * T-577 B: installMods runs in process, so the rows point every config root the product reads at the temp dir, not
+ * HOME alone; an inherited CODEX_HOME took the Codex skill refresh to the developer's ~/.codex.
+ */
+const CONFIG_VARS = ["HOME", "CODEX_HOME", "STORYBLOQ_GLOBAL_DIR", "XDG_CONFIG_HOME"] as const;
+type SavedConfig = Partial<Record<(typeof CONFIG_VARS)[number], string>>;
+function pointConfigAt(dir: string): SavedConfig {
+  const saved: SavedConfig = {};
+  for (const key of CONFIG_VARS) saved[key] = process.env[key];
+  process.env.HOME = dir;
+  process.env.CODEX_HOME = join(dir, ".codex");
+  process.env.STORYBLOQ_GLOBAL_DIR = join(dir, "global");
+  process.env.XDG_CONFIG_HOME = join(dir, ".config");
+  return saved;
+}
+function restoreConfig(saved: SavedConfig): void {
+  for (const key of CONFIG_VARS) {
+    const value = saved[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
 
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PLUGIN_SRC = join(PKG_ROOT, "plugins", "storybloq");
@@ -123,18 +147,16 @@ describe("renderInstallModule (T-507 D)", () => {
 
 describe("installMods (T-507 D)", () => {
   let tempDir: string;
-  let originalHome: string | undefined;
+  let originalHome: SavedConfig;
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-${randomUUID()}`);
     await mkdir(tempDir, { recursive: true });
-    originalHome = process.env.HOME;
-    process.env.HOME = tempDir;
+    originalHome = pointConfigAt(tempDir);
   });
 
   afterEach(async () => {
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
+    restoreConfig(originalHome);
     await rm(tempDir, { recursive: true, force: true });
   });
 
@@ -583,12 +605,19 @@ describe("installMods (T-507 D)", () => {
 
   it("the copy passes the client's own validation and scans the same hooks and calls as the repository plugin", async () => {
     // The named client only (ISS-1408): never whichever claude PATH finds first.
-    const claude = resolveClaude(process.env);
+    // The client runs under a fixture: its HOME and an empty CLAUDE_CONFIG_DIR it owns, never ~/.claude (T-577 B).
+    const fx = await E2ECliFixture.create();
+    onTestFinished(() => fx.cleanup());
+    const configDir = join(fx.root, "claude-config");
+    await mkdir(configDir, { recursive: true });
+    const named: Record<string, string> = { PATH: process.env.PATH ?? "", CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" };
+    if (process.env[CLAUDE_PATH_ENV] !== undefined) named[CLAUDE_PATH_ENV] = process.env[CLAUDE_PATH_ENV]!;
+    const env = fx.minimalEnv(named);
+    const claude = resolveClaude(env);
     expect(claude.found, claude.found ? "" : `${claude.reason}, so the installed copy cannot be validated`).toBe(true);
     const { installMods, modsDir } = await import("../../src/core/mods-install.js");
     const bin = await fakeBin(join(tempDir, "bin"));
     await installMods({ bin });
-    const env = { ...process.env, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" };
     const scanOf = (dir: string) =>
       claudeValidate(dir, env)
         .split("\n")
@@ -615,18 +644,16 @@ describe("installMods (T-507 D)", () => {
 
 describe("installMods self-overlap guard (ISS-1234)", () => {
   let tempDir: string;
-  let originalHome: string | undefined;
+  let originalHome: SavedConfig;
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-overlap-${randomUUID()}`);
     await mkdir(tempDir, { recursive: true });
-    originalHome = process.env.HOME;
-    process.env.HOME = tempDir;
+    originalHome = pointConfigAt(tempDir);
   });
 
   afterEach(async () => {
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
+    restoreConfig(originalHome);
     await rm(tempDir, { recursive: true, force: true });
   });
 
@@ -682,15 +709,14 @@ describe("installMods self-overlap guard (ISS-1234)", () => {
 
 describe("the version-marker refresh re-resolves the binary (pen hold 1, T-507)", () => {
   let tempDir: string;
-  let originalHome: string | undefined;
+  let originalHome: SavedConfig;
   let originalPath: string | undefined;
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-refresh-${randomUUID()}`);
     await mkdir(tempDir, { recursive: true });
-    originalHome = process.env.HOME;
+    originalHome = pointConfigAt(tempDir);
     originalPath = process.env.PATH;
-    process.env.HOME = tempDir;
     // A stale Claude skill install, as skill-version-marker.test.ts sets one up.
     const skillDir = join(tempDir, ".claude", "skills", "story");
     await mkdir(skillDir, { recursive: true });
@@ -700,8 +726,7 @@ describe("the version-marker refresh re-resolves the binary (pen hold 1, T-507)"
   });
 
   afterEach(async () => {
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
+    restoreConfig(originalHome);
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
     await rm(tempDir, { recursive: true, force: true });
@@ -804,7 +829,7 @@ describe("the version-marker refresh re-resolves the binary (pen hold 1, T-507)"
 
 describe("setup-skill wires the Mods copy (T-507 D)", () => {
   let tempDir: string;
-  let originalHome: string | undefined;
+  let originalHome: SavedConfig;
   let originalPath: string | undefined;
   let out: string[];
   let err: string[];
@@ -814,9 +839,8 @@ describe("setup-skill wires the Mods copy (T-507 D)", () => {
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-setup-${randomUUID()}`);
     await mkdir(join(tempDir, ".claude"), { recursive: true });
-    originalHome = process.env.HOME;
+    originalHome = pointConfigAt(tempDir);
     originalPath = process.env.PATH;
-    process.env.HOME = tempDir;
     // Shims: a storybloq the resolver finds, and a claude whose `mcp add` succeeds, so the
     // handler runs its whole path inside this HOME (settings.json, .claude.json, skills/).
     const shims = join(tempDir, "shims");
@@ -834,8 +858,7 @@ describe("setup-skill wires the Mods copy (T-507 D)", () => {
   afterEach(async () => {
     stdoutSpy?.mockRestore();
     stderrSpy?.mockRestore();
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
+    restoreConfig(originalHome);
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
     await rm(tempDir, { recursive: true, force: true });

@@ -26,7 +26,9 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { candidateEvidence, keepTarball, liveRegistryFetcher, probeInstalled, rowPacked, rowRegistry } from "./artifact.js";
 import { buildReport, renderMarkdown, rowsFor, type GateReport, type Phase, type RowResult } from "./contract.js";
-import { ACCEPTED_EXCEPTIONS_FILE, isInside, readAcceptedExceptions, rowOwnerEvidence, rowUpgrade } from "./evidence.js";
+import { ACCEPTED_EXCEPTIONS_FILE, isInside, readAcceptedExceptions, rowOwnerEvidence } from "./evidence.js";
+import { liveUpgrade } from "./upgrade-live.js";
+import { rowUpgradeSteps } from "./upgrade.js";
 import { createScenario, disposeScenario, runInScenario, verifyDecoys, type Scenario } from "./isolate.js";
 import { liveExceptionContext, liveWholePackage, rowT577 } from "./live.js";
 import {
@@ -92,6 +94,8 @@ export function parseGateArgs(argv: readonly string[], pkgDir: string, home = ho
 
 /** Rows that read the build: when R4 did not PASS they are INCOMPLETE, never run against a stale dist. */
 export const NEEDS_BUILD = new Set(["R5", "R9", "R10", "R11", "R12"]);
+/** Rows that test the INSTALLED artifact: when R11 did not PASS they are INCOMPLETE and never run (slice 2, Q3). */
+export const NEEDS_PACKED = new Set(["R16"]);
 
 /**
  * Runs the phase's rows in contract order through `runners`, applying the
@@ -101,7 +105,12 @@ export const NEEDS_BUILD = new Set(["R5", "R9", "R10", "R11", "R12"]);
 export async function runGate(phase: Phase, runners: Readonly<Record<string, () => Promise<RowResult> | RowResult>>, meta: { commit: string; digest: () => string | null; isolation: () => readonly string[] }): Promise<GateReport> {
   const results: RowResult[] = [];
   let built = phase === "registry";
+  let packed = false;
   for (const spec of rowsFor(phase)) {
+    if (NEEDS_PACKED.has(spec.id) && !packed) {
+      results.push({ id: spec.id, status: "INCOMPLETE", detail: ["not run: R11 (the packed and installed artifact) did not pass"] });
+      continue;
+    }
     if (NEEDS_BUILD.has(spec.id) && !built) {
       results.push({ id: spec.id, status: "INCOMPLETE", detail: ["not run: R4 (build) did not pass"] });
       continue;
@@ -115,6 +124,7 @@ export async function runGate(phase: Phase, runners: Readonly<Record<string, () 
     }
     if (r.id !== spec.id) r = { id: spec.id, status: "INCOMPLETE", detail: [`the runner answered for ${r.id}`] };
     if (spec.id === "R4") built = r.status === "PASS";
+    if (spec.id === "R11") packed = r.status === "PASS";
     results.push(r);
   }
   // N4: the protected decoys are checked AFTER every row; a violation is a required FAIL.
@@ -168,7 +178,7 @@ export async function rowMcpOnBoard(init: () => ExecResult, probe: () => Promise
 }
 
 /** The live runners for a phase, all inside scenario `s`. */
-export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string | null; longTimeout: string[]; artifact: { path: string; digest: string } | null }): Record<string, () => Promise<RowResult> | RowResult> {
+export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string | null; longTimeout: string[]; artifact: { path: string; digest: string } | null; install?: { root: string; prefix: string } | null }): Record<string, () => Promise<RowResult> | RowResult> {
   const deps = liveDeps(o.pkgDir, { ...s.env });
   const cli = join(o.pkgDir, "dist", "cli.js");
   const git = (args: readonly string[]) => deps.exec("git", args, { timeoutMs: 60_000 });
@@ -206,6 +216,7 @@ export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string
     R11: async () => {
       const r = await rowPacked(s, { pkgDir: o.pkgDir, name: PACKAGE_NAME, version: o.version, checkout: deps });
       state.digest = r.digest;
+      state.install = r.install ?? null;
       if (r.row.status !== "PASS" || !r.digest || !r.tarball) return r.row;
       // N3: the checked tarball outlives the scenario: kept in the report directory, its COPY verified against the digest.
       const kept = keepTarball(r.tarball, o.reportDir, r.digest, git(["rev-parse", "HEAD"]).stdout.trim());
@@ -223,7 +234,12 @@ export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string
     R13: () => rowT577(git, (file) => liveWholePackage(s, o.pkgDir, { sb1160Cli: o.sb1160Cli ?? "" }).runVitest([file], [])),
     R14: () => registry.R14(),
     R15: () => rowOwnerEvidence(o.evidenceDir, { checkout: resolve(o.pkgDir, ".."), commit: git(["rev-parse", "HEAD"]).stdout.trim(), digest: state.digest, exceptions }),
-    R16: () => rowUpgrade(),
+    R16: async () => {
+      if (!state.install) return { id: "R16", status: "INCOMPLETE", detail: ["R11 left no installed candidate"] };
+      if (o.sb1160Cli === null) return { id: "R16", status: "INCOMPLETE", detail: ["prerequisite: --sb1160 <the published 1.16.0 dist/cli.js> is required"] };
+      const u = liveUpgrade({ s, old: o.sb1160Cli, candidate: join(state.install.root, "dist", "cli.js") });
+      return rowUpgradeSteps(u.prereq(), [...u.steps("team"), ...u.steps("ordinary")]);
+    },
   };
 }
 

@@ -36,9 +36,9 @@
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 /** Inherited variables a subprocess may see, by exact name or prefix (LC_). */
 export const ENV_ALLOWLIST: readonly string[] = ["PATH", "LANG", "TERM", "TZ", "SHELL", "USER", "LOGNAME", "TMPDIR"];
@@ -209,6 +209,74 @@ export function runInScenario(s: Scenario, bin: string, args: readonly string[],
     encoding: "utf-8",
     timeout: opts.timeoutMs ?? 120_000,
   });
+}
+
+/** Variables a row may never set through extraEnv: they redirect where a subprocess reads or writes. */
+export const REDIRECTING_ENV = /^(PATH|HOME|CODEX_HOME|CLAUDE_CONFIG_DIR|XDG_.*|GIT_.*|npm_config_.*|NODE_OPTIONS)$/;
+
+const BRANDED = new WeakMap<object, Scenario>();
+
+/** True when `p` exists and its real path is strictly inside the scenario root's real path. */
+function insideScenario(s: Scenario, p: string): boolean {
+  if (!existsSync(p)) return false;
+  const rel = relative(realpathSync(s.root), realpathSync(p));
+  return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
+}
+
+/**
+ * T-570 slice 2 (U4): a scenario-owned environment. PATH becomes
+ * `<shimDir>:/usr/bin:/bin` and CODEX_HOME the client home, both checked to
+ * resolve INSIDE the scenario root. The result is frozen and branded for this
+ * scenario; runInScenarioEnv accepts nothing else. process.env is never touched.
+ */
+export function scenarioEnv(s: Scenario, opts: { shimDir: string; clientHome?: string }): Readonly<Record<string, string>> {
+  if (!insideScenario(s, opts.shimDir)) throw new Error(`isolation: the shim directory ${opts.shimDir} is not inside the scenario`);
+  if (opts.clientHome !== undefined && !insideScenario(s, opts.clientHome)) throw new Error(`isolation: the client home ${opts.clientHome} is not inside the scenario`);
+  const env = Object.freeze({ ...s.env, PATH: `${realpathSync(opts.shimDir)}:/usr/bin:/bin`, ...(opts.clientHome !== undefined ? { CODEX_HOME: realpathSync(opts.clientHome) } : {}) });
+  BRANDED.set(env, s);
+  return env;
+}
+
+/**
+ * Runs an absolute command with a scenarioEnv environment (`node: true` runs
+ * it under this node). Extras follow the EXTRA_ENV_ALLOWED allowlist and may
+ * never name a redirecting variable.
+ */
+export function runInScenarioEnv(s: Scenario, env: Readonly<Record<string, string>>, bin: string, args: readonly string[], opts: RunOptions & { node?: boolean }): SpawnSyncReturns<string> {
+  if (BRANDED.get(env) !== s) throw new Error("isolation: the environment was not made by scenarioEnv for this scenario");
+  if (!bin.startsWith("/")) throw new Error(`isolation: the binary must be an explicit absolute path, got ${JSON.stringify(bin)}`);
+  for (const k of Object.keys(opts.extraEnv ?? {})) {
+    if (REDIRECTING_ENV.test(k) || !EXTRA_ENV_ALLOWED.includes(k)) throw new Error(`isolation: a row may not set ${k}`);
+  }
+  const [cmd, argv] = opts.node === false ? [bin, [...args]] : [process.execPath, [bin, ...args]];
+  return spawnSync(cmd, argv, {
+    cwd: opts.cwd,
+    env: { ...env, ...(opts.extraEnv ?? {}) },
+    input: opts.input,
+    stdio: opts.input === undefined ? ["ignore", "pipe", "pipe"] : undefined,
+    encoding: "utf-8",
+    timeout: opts.timeoutMs ?? 120_000,
+  });
+}
+
+/**
+ * Writes an executable shim `<dir>/<name>` that runs `target` under this
+ * node's ABSOLUTE path and appends one JSON line per call (name, argv, cwd,
+ * target) to `log`. Both `dir` and `log` must be inside the scenario.
+ */
+export function writeShim(s: Scenario, dir: string, name: string, target: string, log: string): string {
+  mkdirSync(dir, { recursive: true });
+  if (!insideScenario(s, dir) || !log.startsWith(realpathSync(s.root)) && !log.startsWith(s.root)) throw new Error("isolation: shims and their log live inside the scenario");
+  const path = join(dir, name);
+  writeFileSync(path, `#!${process.execPath}
+const { appendFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const argv = process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: ${JSON.stringify(name)}, target: ${JSON.stringify(target)}, argv, cwd: process.cwd() }) + "\\n");
+const r = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(target)}, ...argv], { stdio: "inherit" });
+process.exit(r.status === null ? 1 : r.status);
+`, { mode: 0o755 });
+  return path;
 }
 
 export function disposeScenario(s: Scenario): void {

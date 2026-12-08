@@ -1,6 +1,6 @@
 /**
  * T-570 gate change (4): owner evidence (R15), the accepted-exceptions file
- * reader, and the slice-2 placeholder (R16).
+ * reader.
  *
  * OWNER EVIDENCE lives OUTSIDE the candidate checkout (plan I.2 step 4:
  * `~/Developer/cpm-work/release-evidence/<version>/`), one JSON file per item,
@@ -134,5 +134,3 @@ export function rowOwnerEvidence(dir: string, ctx: { checkout: string; commit: s
   return { id: "R15", status, detail: [...failed.map((d) => `FAIL ${d}`), ...malformed.map((d) => `INCOMPLETE ${d}`), ...owed.map((d) => `OWED ${d}`), ...ok] };
 }
 
-/** R16 until plan Part III (slice 2) lands. */
-export const rowUpgrade = (): RowResult => ({ id: "R16", status: "INCOMPLETE", detail: ["the slice-2 upgrade rows (plan Part III) are not built; this row stays INCOMPLETE until they land"] });

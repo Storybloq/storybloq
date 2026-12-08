@@ -1,0 +1,277 @@
+/**
+ * T-570 slice 2 (plan v3 part A): R16, the upgrade rows. Populated boards
+ * are built with the PUBLISHED 1.16.0; then the INSTALLED candidate reads and
+ * writes them, in S7's order, with an exact expectation per operation:
+ * the permitted field changes and their values (source-cited), everything
+ * else byte-equal, every create exactly one correctly populated record.
+ * Refusals must COMPLETE with the expected journey-readiness text and leave
+ * every byte unchanged. Fixture and prerequisite problems are INCOMPLETE;
+ * only the candidate's own behaviour FAILs.
+ *
+ * This module is the engine (inventory, expectations, refusal integrity,
+ * the 1.16.0 identity probe, the verdict). The steps are data, run through
+ * injected seams so the unit tests drive every verdict.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import type { RowResult } from "./contract.js";
+import { didNotExit, type ExecResult } from "./rows.js";
+
+// ---------------------------------------------------------------------------
+// Inventory
+
+export interface FileEntry {
+  readonly sha256: string;
+  /** Parsed JSON for .json files (undefined when not JSON or unparseable). */
+  readonly json?: unknown;
+}
+export interface Inventory {
+  /** Every file under `.story/` (relative to the board), symlinks recorded by target. */
+  readonly files: Readonly<Record<string, FileEntry>>;
+  /** The clone's `merge.*` git config, key to value. */
+  readonly gitConfig: Readonly<Record<string, string>>;
+}
+
+const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+
+/**
+ * Walks `<board>/.story` and reads the merge config through `gitConfig`.
+ * `ignored` lists the board-relative paths git ignores (derived caches such
+ * as `.story/cache/`): they are not ledger state, so they are left out; a
+ * tracked or unignored file is always in.
+ */
+export function takeInventory(board: string, gitConfig: () => Record<string, string>, ignored: () => ReadonlySet<string> = () => new Set()): Inventory {
+  const skip = ignored();
+  const files: Record<string, FileEntry> = {};
+  const walk = (dir: string) => {
+    if (!existsSync(dir)) return;
+    for (const name of readdirSync(dir).sort()) {
+      const p = join(dir, name);
+      const rel = relative(board, p);
+      if (skip.has(rel)) continue;
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else {
+        const bytes = readFileSync(p);
+        let json: unknown;
+        if (name.endsWith(".json")) {
+          try {
+            json = JSON.parse(bytes.toString("utf-8"));
+          } catch {
+            json = undefined;
+          }
+        }
+        files[rel] = json === undefined ? { sha256: sha(bytes) } : { sha256: sha(bytes), json };
+      }
+    }
+  };
+  walk(join(board, ".story"));
+  return { files, gitConfig: gitConfig() };
+}
+
+/** `git config --get-regexp '^merge\.'` output as a map (a missing section is an empty map). */
+export function parseGitMergeConfig(r: ExecResult): Record<string, string> | null {
+  if (didNotExit(r)) return null;
+  if (r.status === 1 && r.stdout.trim() === "") return {};
+  if (r.status !== 0) return null;
+  const out: Record<string, string> = {};
+  for (const line of r.stdout.split("\n")) {
+    const m = /^(\S+)\s(.*)$/.exec(line.trim());
+    if (m) out[m[1]!] = m[2]!;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Expectations
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const eq = (a: unknown, b: unknown) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+function canon(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canon);
+  if (isObj(v)) return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])]));
+  return v;
+}
+
+/** A permitted change to one existing JSON file: exactly these fields change, to these values (a function checks a value). */
+export interface FieldChange {
+  readonly file: string;
+  /** Field name to its required new value, or a predicate on the new value. Every other field must be deep-equal. */
+  readonly fields: Readonly<Record<string, unknown | ((v: unknown) => boolean)>>;
+}
+/** A permitted create: exactly `count` new files under `dir` (relative), each passing `check` (null = ok). */
+export interface Creation {
+  readonly dir: string;
+  readonly count: number;
+  readonly check: (json: unknown, file: string) => string | null;
+}
+export interface Expectation {
+  readonly changes?: readonly FieldChange[];
+  readonly creates?: readonly Creation[];
+  /** Text files allowed to change, each with its own check on the new text (null = ok). */
+  readonly text?: Readonly<Record<string, (before: string | null, after: string) => string | null>>;
+  /** Git merge-config keys allowed to change, with their required values (undefined = removed). */
+  readonly gitConfig?: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * Compares two inventories against an expectation; returns every problem.
+ * `readText` reads a text file's current content (for `text` checks).
+ */
+export function checkExpectation(before: Inventory, after: Inventory, exp: Expectation, readText: (rel: string) => string | null, beforeText: (rel: string) => string | null = () => null): string[] {
+  const problems: string[] = [];
+  const allowedChanged = new Set([...(exp.changes ?? []).map((c) => c.file), ...Object.keys(exp.text ?? {})]);
+  // Existing files: unchanged unless listed; listed JSON changes exactly as specified.
+  for (const [file, b] of Object.entries(before.files)) {
+    const a = after.files[file];
+    if (a === undefined) {
+      problems.push(`${file} was removed`);
+      continue;
+    }
+    if (!allowedChanged.has(file)) {
+      if (a.sha256 !== b.sha256) problems.push(`${file} changed, and no change to it is expected`);
+      continue;
+    }
+    const change = (exp.changes ?? []).find((c) => c.file === file);
+    if (change) {
+      if (!isObj(b.json) || !isObj(a.json)) {
+        problems.push(`${file} is not a JSON object before and after`);
+        continue;
+      }
+      const keys = new Set([...Object.keys(b.json), ...Object.keys(a.json)]);
+      for (const k of keys) {
+        if (k in change.fields) {
+          const want = change.fields[k];
+          const got = a.json[k];
+          const ok = typeof want === "function" ? (want as (v: unknown) => boolean)(got) : eq(got, want);
+          if (!ok) problems.push(`${file}: ${k} is ${JSON.stringify(got)}, expected ${typeof want === "function" ? "a value passing its check" : JSON.stringify(want)}`);
+        } else if (!eq(a.json[k], b.json[k])) {
+          problems.push(`${file}: ${k} changed (${JSON.stringify(b.json[k])} -> ${JSON.stringify(a.json[k])}), and only ${Object.keys(change.fields).join(", ")} may`);
+        }
+      }
+    }
+    const textCheck = exp.text?.[file];
+    if (textCheck) {
+      const now = readText(file);
+      const why = now === null ? `${file} is unreadable` : textCheck(beforeText(file), now);
+      if (why !== null) problems.push(why);
+    }
+  }
+  // New files: exactly the expected creates.
+  const added = Object.keys(after.files).filter((f) => before.files[f] === undefined);
+  const claimed = new Set<string>();
+  for (const c of exp.creates ?? []) {
+    const mine = added.filter((f) => f.startsWith(c.dir.endsWith("/") ? c.dir : `${c.dir}/`));
+    if (mine.length !== c.count) problems.push(`${c.dir}: ${mine.length} new file(s), expected ${c.count}`);
+    for (const f of mine) {
+      claimed.add(f);
+      const why = c.check(after.files[f]!.json, f);
+      if (why !== null) problems.push(`${f}: ${why}`);
+    }
+  }
+  for (const [file, check] of Object.entries(exp.text ?? {})) {
+    if (before.files[file] === undefined && after.files[file] !== undefined) {
+      claimed.add(file);
+      const now = readText(file);
+      const why = now === null ? `${file} is unreadable` : check(null, now);
+      if (why !== null) problems.push(why);
+    }
+  }
+  for (const f of added) if (!claimed.has(f)) problems.push(`${f} was created, and no create there is expected`);
+  // Git merge config: unchanged except the listed keys.
+  const keys = new Set([...Object.keys(before.gitConfig), ...Object.keys(after.gitConfig)]);
+  for (const k of keys) {
+    if (exp.gitConfig && k in exp.gitConfig) {
+      if (after.gitConfig[k] !== exp.gitConfig[k]) problems.push(`git config ${k} is ${JSON.stringify(after.gitConfig[k])}, expected ${JSON.stringify(exp.gitConfig[k])}`);
+    } else if (after.gitConfig[k] !== before.gitConfig[k]) problems.push(`git config ${k} changed (${JSON.stringify(before.gitConfig[k])} -> ${JSON.stringify(after.gitConfig[k])})`);
+  }
+  for (const [k, v] of Object.entries(exp.gitConfig ?? {})) if (!keys.has(k) && v !== undefined) problems.push(`git config ${k} is missing, expected ${JSON.stringify(v)}`);
+  return problems;
+}
+
+/** Exactly equal inventories (bytes and merge config): the refusal rule. */
+export function inventoryDiff(before: Inventory, after: Inventory): string[] {
+  return checkExpectation(before, after, {}, () => null);
+}
+
+// ---------------------------------------------------------------------------
+// Refusals (U2)
+
+/** A completed MCP tools/call response, or a transport failure. */
+export type McpOutcome = { readonly kind: "response"; readonly isError: boolean; readonly text: string } | { readonly kind: "transport"; readonly reason: string };
+
+/**
+ * A refusal through the CLI: it must have COMPLETED (exited, not 0) with
+ * stderr or stdout matching `pattern`. Returns null when it is a proper
+ * refusal, otherwise the verdict and reason (a no-exit is INCOMPLETE).
+ */
+export function cliRefusal(r: ExecResult, pattern: RegExp): { status: "FAIL" | "INCOMPLETE"; reason: string } | null {
+  if (didNotExit(r)) return { status: "INCOMPLETE", reason: `the refusal did not complete (timeout, signal or spawn failure)${r.error ? `: ${r.error}` : ""}` };
+  if (r.status === 0) return { status: "FAIL", reason: "the write SUCCEEDED where a refusal was expected" };
+  if (!pattern.test(`${r.stderr}\n${r.stdout}`)) return { status: "FAIL", reason: `exited ${r.status} without the expected refusal (${pattern}): ${(r.stderr || r.stdout).trim().split("\n")[0] ?? ""}` };
+  return null;
+}
+
+/** A refusal through MCP: a completed response with isError and the expected text; a transport failure is INCOMPLETE. */
+export function mcpRefusal(o: McpOutcome, pattern: RegExp): { status: "FAIL" | "INCOMPLETE"; reason: string } | null {
+  if (o.kind === "transport") return { status: "INCOMPLETE", reason: `the MCP call did not complete: ${o.reason}` };
+  if (!o.isError) return { status: "FAIL", reason: "the MCP write SUCCEEDED where a refusal was expected" };
+  if (!pattern.test(o.text)) return { status: "FAIL", reason: `the MCP error is not the expected refusal (${pattern}): ${o.text.split("\n")[0] ?? ""}` };
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The 1.16.0 identity probe (U7)
+
+export const SB1160_PROTOCOL6_REFUSAL = /merge-driver protocol 6 is not supported by this build/;
+
+/** Null when `version` and `protocol6` prove the published 1.16.0; otherwise why not (R16 INCOMPLETE). */
+export function sb1160Identity(version: ExecResult, protocol6: ExecResult): string | null {
+  if (didNotExit(version) || version.status !== 0) return "the 1.16.0 binary's --version did not complete with exit 0";
+  const v = version.stdout.trim().split("\n").at(-1);
+  if (v !== "1.16.0") return `the binary reports ${JSON.stringify(v)}, not 1.16.0`;
+  if (didNotExit(protocol6)) return "merge-driver --protocol 6 --capabilities did not complete";
+  if (protocol6.status !== 2) return `merge-driver --protocol 6 --capabilities exited ${protocol6.status}, not 2 (the published 1.16.0 refuses protocol 6 with exit 2)`;
+  if (!SB1160_PROTOCOL6_REFUSAL.test(protocol6.stderr)) return "merge-driver --protocol 6 exited 2 without the 'protocol 6 is not supported' message";
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Steps and the verdict
+
+export type StepOutcome = { readonly ok: true; readonly detail: string } | { readonly ok: false; readonly status: "FAIL" | "INCOMPLETE"; readonly detail: string };
+export interface Step {
+  readonly name: string;
+  /** "fixture" steps (1.16.0 building the boards) can only be INCOMPLETE; "candidate" steps FAIL on behaviour. */
+  readonly kind: "fixture" | "candidate";
+  readonly run: () => StepOutcome | Promise<StepOutcome>;
+}
+
+/**
+ * R16: runs the steps in order and stops at the first that does not pass. A
+ * fixture step's failure is INCOMPLETE whatever it reports (the candidate
+ * never ran); a candidate step's is its own status. A throw is INCOMPLETE.
+ */
+export async function rowUpgradeSteps(prereq: string | null, steps: readonly Step[]): Promise<RowResult> {
+  if (prereq !== null) return { id: "R16", status: "INCOMPLETE", detail: [`prerequisite: ${prereq}`] };
+  const detail: string[] = [];
+  for (const step of steps) {
+    let o: StepOutcome;
+    try {
+      o = await step.run();
+    } catch (e) {
+      return { id: "R16", status: "INCOMPLETE", detail: [...detail, `${step.name}: threw: ${(e as Error).message}`] };
+    }
+    if (!o.ok) {
+      const status = step.kind === "fixture" ? "INCOMPLETE" : o.status;
+      return { id: "R16", status, detail: [...detail, `${status} ${step.name}: ${step.kind === "fixture" ? "the fixture could not be built: " : ""}${o.detail}`] };
+    }
+    detail.push(`${step.name}: ${o.detail}`);
+  }
+  return { id: "R16", status: "PASS", detail };
+}
+
+/** A step outcome from a problem list. */
+export const outcomeOf = (problems: readonly string[], okDetail: string): StepOutcome =>
+  problems.length === 0 ? { ok: true, detail: okDetail } : { ok: false, status: "FAIL", detail: problems.join("; ") };

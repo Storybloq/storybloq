@@ -298,7 +298,7 @@ export async function mcpOnInstall(s: Scenario, installedRoot: string, checkout:
 }
 
 /** Probes of an installed tarball, shared by R11 and R14. */
-export async function probeInstalled(s: Scenario, tarball: string, ctx: { name: string; version: string; pkgDir: string; checkout: Deps; boardPackage?: boolean }): Promise<{ failures: string[]; incomplete: string[]; detail: string[] }> {
+export async function probeInstalled(s: Scenario, tarball: string, ctx: { name: string; version: string; pkgDir: string; checkout: Deps; boardPackage?: boolean }): Promise<{ failures: string[]; incomplete: string[]; detail: string[]; install?: { root: string; prefix: string } }> {
   const failures: string[] = [];
   const incomplete: string[] = [];
   const detail: string[] = [];
@@ -306,6 +306,7 @@ export async function probeInstalled(s: Scenario, tarball: string, ctx: { name: 
   const inst = installTarball(s, tarball, ctx.name, ctx.version);
   take(inst);
   if (!inst.ok || !inst.root || !inst.prefix) return { failures, incomplete, detail };
+  const install = { root: inst.root, prefix: inst.prefix };
   failures.push(...checkBins(inst.root, inst.prefix));
   const smoke = smokeBins(s, inst.root, ctx.version);
   failures.push(...smoke.failures);
@@ -317,7 +318,7 @@ export async function probeInstalled(s: Scenario, tarball: string, ctx: { name: 
   if (payload.length > 0) failures.push(...payload);
   else detail.push(`skill payload (${SKILL_PAYLOAD_DIRS.join(", ")}) byte-identical to the candidate`);
   if (ctx.boardPackage !== false) take(runBoardPackage(s, ctx.pkgDir, inst.root));
-  return { failures, incomplete, detail };
+  return { failures, incomplete, detail, install };
 }
 
 const verdict = (id: string, r: { failures: string[]; incomplete: string[]; detail: string[] }): RowResult => ({
@@ -327,13 +328,13 @@ const verdict = (id: string, r: { failures: string[]; incomplete: string[]; deta
 });
 
 /** R11: pack, check, install, probe. Returns the row and the digest the report records. */
-export async function rowPacked(s: Scenario, ctx: { pkgDir: string; name: string; version: string; checkout: Deps; cacheSource?: string }): Promise<{ row: RowResult; digest: string | null; tarball?: string }> {
+export async function rowPacked(s: Scenario, ctx: { pkgDir: string; name: string; version: string; checkout: Deps; cacheSource?: string }): Promise<{ row: RowResult; digest: string | null; tarball?: string; install?: { root: string; prefix: string } }> {
   const seed = seedNpmCache(s, ctx.cacheSource);
   if (!seed.ok) return { row: { id: "R11", status: seed.status, detail: seed.detail }, digest: null };
   const pack = packCandidate(s, ctx.pkgDir, { name: ctx.name, version: ctx.version });
   if (!pack.ok || !pack.tarball) return { row: { id: "R11", status: pack.ok ? "INCOMPLETE" : pack.status, detail: pack.detail }, digest: null };
   const probed = await probeInstalled(s, pack.tarball, ctx);
-  return { row: verdict("R11", { ...probed, detail: [...pack.detail, ...seed.detail, ...probed.detail] }), digest: pack.digest ?? null, tarball: pack.tarball };
+  return { row: verdict("R11", { ...probed, detail: [...pack.detail, ...seed.detail, ...probed.detail] }), digest: pack.digest ?? null, tarball: pack.tarball, ...(probed.install ? { install: probed.install } : {}) };
 }
 
 // ---------------------------------------------------------------------------

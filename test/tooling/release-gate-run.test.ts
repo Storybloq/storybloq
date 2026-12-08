@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { createScenario, disposeScenario, fileHashes, runInScenario, type Scenario } from "../../scripts/release-gate/isolate.js";
 import { rowsFor, type GateReport, type RowResult } from "../../scripts/release-gate/contract.js";
 import {
-  CLIENT_CHECK_KINDS, EXCEPTIONS_KIND, readAcceptedExceptions, REAL_BOARD_KIND, rowOwnerEvidence, rowUpgrade, sha256,
+  CLIENT_CHECK_KINDS, EXCEPTIONS_KIND, readAcceptedExceptions, REAL_BOARD_KIND, rowOwnerEvidence, sha256,
 } from "../../scripts/release-gate/evidence.js";
 import { liveExceptionContext, liveWholePackage, rowT577, T577_COMMITS, T577_TOPOLOGY_TEST } from "../../scripts/release-gate/live.js";
 import { mcpFromProbe, parseGateArgs, registryRows, REPORT_FIELDS, writeReport, rowMcpOnBoard, runGate, NEEDS_BUILD, type GateOptions } from "../../scripts/release-gate/run.js";
@@ -204,7 +204,7 @@ describe("owner evidence (R15)", () => {
   });
 });
 
-describe("the accepted-exceptions file and R16", () => {
+describe("the accepted-exceptions file and R16's dependency", () => {
   it("an empty list is valid; missing, not JSON or a malformed entry is an error; the checked-in file is the empty list", () => {
     expect(readAcceptedExceptions(null).errors).toEqual(["scripts/release-gate/accepted-exceptions.json is missing"]);
     expect(readAcceptedExceptions("{").errors).toEqual(["scripts/release-gate/accepted-exceptions.json is not JSON"]);
@@ -215,8 +215,15 @@ describe("the accepted-exceptions file and R16", () => {
     expect(real).toMatchObject({ entries: [], errors: [] });
   });
 
-  it("R16 stays INCOMPLETE until slice 2 lands", () => {
-    expect(rowUpgrade()).toMatchObject({ id: "R16", status: "INCOMPLETE" });
+  it("R16 needs R11: when R11 did not pass, R16 is INCOMPLETE and never runs; when it passed, R16 runs", async () => {
+    let ran = 0;
+    const mk = (r11: "PASS" | "FAIL") => Object.fromEntries(rowsFor("candidate").map((x) => [x.id, () => (x.id === "R16" ? (ran++, { id: "R16", status: "PASS" as const, detail: [] }) : { id: x.id, status: x.id === "R11" ? r11 : ("PASS" as const), detail: [] })]));
+    const bad = await runGate("candidate", mk("FAIL"), { commit: C, digest: () => D, isolation: clean });
+    expect(bad.rows.find((x) => x.id === "R16")).toMatchObject({ status: "INCOMPLETE", detail: ["not run: R11 (the packed and installed artifact) did not pass"] });
+    expect(ran).toBe(0);
+    const good = await runGate("candidate", mk("PASS"), { commit: C, digest: () => D, isolation: clean });
+    expect(good.rows.find((x) => x.id === "R16")?.status).toBe("PASS");
+    expect(ran).toBe(1);
   });
 });
 

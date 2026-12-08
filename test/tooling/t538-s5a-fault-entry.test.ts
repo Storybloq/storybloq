@@ -329,7 +329,8 @@ describe("G4 wrapped: a fault kill inside the sandbox wrapper", () => {
     expect(existsSync(REAL_CODEX!), `STORYBLOQ_REAL_CODEX_BIN=${REAL_CODEX}`).toBe(true);
     const root = folder();
     const events = join(scratch, `g4-wrapped-${n}.jsonl`);
-    const settings = sandboxSettings([root, scratch]).flatMap((x) => ["-c", x]);
+    // The fixture holds the child's HOME and config dirs outside scratch, so it is writable too (T-577 B).
+    const settings = sandboxSettings([root, scratch, e2e.root]).flatMap((x) => ["-c", x]);
     const child = spawn(REAL_CODEX!, ["sandbox", ...settings, "--", process.execPath, EVAL_CLI, "--entry", "cli", "setup-apply"], {
       cwd: root, env: e2e.minimalEnv(childEnv({ STORYBLOQ_EVAL_EVENTS: events, STORYBLOQ_EVAL_FAULT: "step:item:K2" })), stdio: ["pipe", "pipe", "pipe"],
     });

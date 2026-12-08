@@ -146,6 +146,13 @@ let store: string;
 // T-577 B: each client runs under its own E2ECliFixture through minimalEnv(): its HOME, CODEX_HOME,
 // STORYBLOQ_GLOBAL_DIR and XDG config, plus the run's named variables; nothing else is inherited.
 let homes: { build: E2ECliFixture; new: E2ECliFixture; old: E2ECliFixture };
+/** Every fixture made, pushed as it is created, so afterAll cleans them even if a later create() rejects. */
+const made: E2ECliFixture[] = [];
+async function fixture(): Promise<E2ECliFixture> {
+  const fx = await E2ECliFixture.create();
+  made.push(fx);
+  return fx;
+}
 
 const REAL_HOMES = [homedir(), userInfo().homedir].filter(Boolean).map((h) => { try { return realpathSync(h); } catch { return resolve(h); } });
 
@@ -303,7 +310,7 @@ describe.skipIf(skip !== null)(`a setup interrupted at a seam, met by ${PRE_CAPA
     base = join(scratch, "base");
     root = join(base, "root");
     store = join(scratch, "store");
-    homes = { build: await E2ECliFixture.create(), new: await E2ECliFixture.create(), old: await E2ECliFixture.create() };
+    homes = { build: await fixture(), new: await fixture(), old: await fixture() };
     for (const d of [base, root]) mkdirSync(d);
     // One throwaway command each, outside the root: the idempotent housekeeping (session hooks) lands here, not in an oracle run.
     const warm = join(scratch, "warm");
@@ -316,7 +323,7 @@ describe.skipIf(skip !== null)(`a setup interrupted at a seam, met by ${PRE_CAPA
     try {
       if (scratch) rmSync(scratch, { recursive: true, force: true });
     } finally {
-      for (const fx of homes ? [homes.build, homes.new, homes.old] : []) await fx.cleanup();
+      for (const fx of made.splice(0)) await fx.cleanup();
     }
   });
 

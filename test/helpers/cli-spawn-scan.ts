@@ -58,12 +58,55 @@ export function cliNames(src: string): string[] {
         changed = true;
       }
     }
+    // K2: symlink(cli, dest), cp(cli, dest), writeFile(dest, text naming the cli): a plain-name dest holds the CLI.
+    for (const m of src.matchAll(CREATING_CALLS)) {
+      const args = topArgs(callText(src, (m.index ?? 0) + m[0].length - 1));
+      const writes = m[1]!.startsWith("writeFile");
+      const [from, dest] = writes ? [args.slice(1).join(","), args[0] ?? ""] : [args[0] ?? "", args[1] ?? ""];
+      if (!/^\w+$/.test(dest) || names.has(dest)) continue;
+      if (CLI_LITERAL.test(from) || known.test(from)) {
+        names.add(dest);
+        changed = true;
+      }
+    }
   }
   return [...names];
 }
 
 /** Calls whose arguments are a path being read, written or linked, never run. */
-const PATH_ONLY_CALLS = /^(?:symlink|symlinkSync|existsSync|statSync|lstatSync|readFile|readFileSync|writeFile|writeFileSync|copyFile|copyFileSync|cp|cpSync|rm|rmSync|realpathSync|createHash)$/;
+const PATH_ONLY_CALLS = /^(?:existsSync|statSync|lstatSync|readFile|readFileSync|rm|rmSync|realpathSync|createHash)$/;
+
+/**
+ * K2: calls that CREATE something runnable from their source: a symlink or a copy of the CLI, or a file (a shim)
+ * whose written text names it. Never data. When the destination is a plain name, that name holds the CLI too.
+ */
+const CREATING_CALLS = /\b(symlink|symlinkSync|cp|cpSync|copyFile|copyFileSync|writeFile|writeFileSync)\s*\(/g;
+
+/** Top-level comma split of a call's argument text (string-, bracket- and template-aware). */
+function topArgs(call: string): string[] {
+  const inner = call.slice(1, -1);
+  const out: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (c === "," && depth === 0) {
+      out.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(inner.slice(start).trim());
+  return out;
+}
 
 /**
  * Refinement of rule (b): true when the code mentions the built CLI where it could be run. A mention is DATA, and
@@ -209,6 +252,53 @@ export function handsCliToGitUnisolated(source: string): boolean {
   const hands = src.split("\n").some((line) => /["']config["']/.test(line) && (CLI_LITERAL.test(line) || nameRe.test(line)));
   if (!hands) return false;
   const fixtures = fixtureNames(src);
-  for (const m of src.matchAll(/\bbaseEnv\s*:\s*(\w+)\.(?:env|minimalEnv)\(/g)) if (fixtures.has(m[1]!)) return false;
-  return true;
+  const sealed = (text: string): boolean => {
+    for (const m of text.matchAll(/\bbaseEnv\s*:\s*(\w+)\.(?:env|minimalEnv)\(/g)) if (fixtures.has(m[1]!)) return true;
+    return false;
+  };
+  // K1: EVERY git call that can run the configured driver must itself start from a fixture's environment, directly
+  // or through a file-local wrapper whose body does; one sealed call elsewhere exempts nothing.
+  const wrappers = new Map<string, boolean>();
+  for (const m of src.matchAll(/\b(?:function\s+(\w+)\s*\(|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\()/g)) {
+    const name = m[1] ?? m[2]!;
+    const at = (m.index ?? 0) + m[0].length - 1;
+    const params = callText(src, at);
+    const rest = src.slice(at + params.length);
+    const brace = /^\s*(?::[^={]*)?(?:=>)?\s*\{/.exec(rest);
+    const body = brace ? blockText(rest, brace[0].length - 1) : rest.split("\n")[0]!;
+    wrappers.set(name, sealed(body));
+  }
+  for (const m of src.matchAll(/\b(\w+)\s*\(/g)) {
+    const at = (m.index ?? 0) + m[0].length - 1;
+    const args = callText(src, at);
+    if (!TRIGGER.test(args)) continue;
+    const head = src.slice(src.lastIndexOf("\n", m.index ?? 0) + 1, m.index ?? 0);
+    if (/\b(?:function|const|let)\s*$/.test(head)) continue;
+    if (sealed(args)) continue;
+    if (wrappers.get(m[1]!) === true) continue;
+    const spawnsGit = /^(?:spawnSync|spawn|execFileSync|execFile|execa)$/.test(m[1]!) && /^\(\s*["']git["']/.test(args);
+    if (spawnsGit || /git/i.test(m[1]!) || wrappers.has(m[1]!)) return true;
+  }
+  return false;
+}
+
+/** git subcommands that can run a configured merge driver, as string literals in a call's arguments. */
+const TRIGGER = /["'](?:merge|rebase|cherry-pick|pull|am|revert)["']|["']stash["']\s*,\s*["'](?:apply|pop)["']|["']checkout["']\s*,\s*["']-m["']/;
+
+/** The text of a brace block from its opening brace to the matching close (string-aware). */
+function blockText(src: string, open: number): string {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return src.slice(open, i + 1);
+  }
+  return src.slice(open);
 }

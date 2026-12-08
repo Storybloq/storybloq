@@ -41,6 +41,10 @@ const FROZEN_UNISOLATED: readonly string[] = [
   // the update cache lands with CLAUDE_CONFIG_DIR, with STORYBLOQ_GLOBAL_DIR, and with both unset under the row's own
   // HOME), so a fixture would make them vacuous. Its child env is a literal with nothing inherited and a fetch stub.
   "test/core/iss1492-update-cache-dir.test.ts",
+  // A REASONED, permanent entry (K2): T3 symlinks the built CLI into a node_modules/.bin launcher to test, in process,
+  // that PATH resolution does not make it the global install; the link is never run and the file spawns only mkfifo,
+  // but a link to the CLI is conservatively counted.
+  "test/core/skill-version-marker.test.ts",
   // A REASONED, permanent entry (ruling R1 a): it runs the CLI only as the continuity launcher's storybloqExecutable,
   // inside the launcher's own env -i allowlist with a scratch HOME (scripts/continuity-run.ts); a fixture cannot stand
   // in for the product's own sealed launcher environment.
@@ -55,8 +59,8 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 7;
-const FROZEN_DIGEST = "8eb0b4971053dc11c1a81f65b1aa6feca021b89601a812aafeea546d44cd66e6";
+const FROZEN_COUNT = 8;
+const FROZEN_DIGEST = "7cae3daad05ccb5f064a402825a38db36d94f74ae50e3d13e99f52099dacf629";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];
@@ -257,6 +261,11 @@ describe("E2ECliFixture.minimalEnv refuses the git escape variables (E2)", () =>
   });
 });
 
+describe("the suite's setup (ISS-1270)", () => {
+  it("removes CLAUDE_CONFIG_DIR from every worker, so no CLI resolves Claude's config dir from the developer's shell", () =>
+    expect("CLAUDE_CONFIG_DIR" in process.env).toBe(false));
+});
+
 describe("fixtureGitEnv's baseEnv (T-577 A)", () => {
   it("defaults to exactly today's environment: process.env, then the overrides, then the ceiling and sandbox", () => {
     const viaDefault = fixtureGitEnv("/tmp/x", { GIT_MERGE_AUTOEDIT: "no" });
@@ -285,9 +294,20 @@ describe("fixtureGitEnv's baseEnv (T-577 A)", () => {
 describe("the scanner refinement: data mentions, built command strings, commands handed to git (T-577 B)", () => {
   const header = 'const CLI = join(PKG, "dist", "cli.js");\n';
   const f = "const f = await E2ECliFixture.create();\n";
-  it("a CLI path that is only data (a hash-record key, a symlink target) is not a spawner", () => {
+  // Call names and the CLI's file name are split so this file's own source creates and runs nothing.
+  const SYM = "sym" + "link";
+  const CLIJS = '"cli' + '.js"';
+  it("a CLI path that is only data (a hash-record key, an existence check) is not a spawner", () => {
     expect(isUnisolatedCliSpawner('const D = { "dist/cli.js": "2".repeat(64) };\nspawnSync("mkfifo", [m]);\n')).toBe(false);
-    expect(isUnisolatedCliSpawner('await symlink(join(p, "dist", "cli.js"), bin);\nspawnSync("mkfifo", [m]);\n')).toBe(false);
+    expect(isUnisolatedCliSpawner(`expect(existsSync(join(p, "dist", ${CLIJS}))).toBe(true);\nspawnSync("mkfifo", [m]);\n`)).toBe(false);
+  });
+  it("a symlink or copy of the CLI is not data: its plain-name destination carries the CLI (K2)", () => {
+    expect(isUnisolatedCliSpawner(`${SYM}Sync(join(p, "dist", ${CLIJS}), bin);\nspawnSync(bin, []);\n`)).toBe(true);
+    expect(isUnisolatedCliSpawner(`cpSync(join(p, "dist", ${CLIJS}), copy);\nspawnSync(process.execPath, [copy]);\n`)).toBe(true);
+    // Beside an isolated call rule (b) is silent, so only the propagation can find the bare run of the link.
+    expect(isUnisolatedCliSpawner(`const f = await E2ECliFixture.create();\n${SYM}Sync(join(p, "dist", ${CLIJS}), bin);\nspawnSync(process.execPath, [CLI_PATH], { env: f.env() });\nspawnSync(bin, []);\n`)).toBe(true);
+    // A link whose destination is not a plain name stays a counted mention (conservative).
+    expect(isUnisolatedCliSpawner(`await ${SYM}(join(p, "dist", ${CLIJS}), join(d, "x"));\nspawnSync("mkfifo", [m]);\n`)).toBe(true);
   });
   it("a CLI path in a value position is still counted by rule (b)", () =>
     expect(isUnisolatedCliSpawner('const opts = { exe: join(PKG, "dist", "cli.js") };\nspawnSync("x", [opts]);\n')).toBe(true));
@@ -309,6 +329,10 @@ describe("the scanner refinement: data mentions, built command strings, commands
     expect(isUnisolatedCliSpawner(drv + 'gitAllowFailure(dir, ["merge", b], { env: { GIT_MERGE_AUTOEDIT: "no" } });\n')).toBe(true);
     expect(isUnisolatedCliSpawner(drv + 'gitAllowFailure(dir, ["merge", b], { baseEnv: f.env(), env: {} });\n')).toBe(false);
     expect(isUnisolatedCliSpawner(header + `execFileSync("git", [${CONFIG}, "merge.x.driver", \`node \${CLI} merge-driver\`]);\n`)).toBe(true);
+    // K1: one sealed git call exempts nothing; the merge that runs the driver must itself be sealed.
+    expect(isUnisolatedCliSpawner(drv + 'fixtureGit(dir, ["status"], { baseEnv: f.env() });\ngitAllowFailure(dir, ["mer' + 'ge", b], {});\n')).toBe(true);
+    // A file-local wrapper whose body passes the fixture base seals the merges made through it.
+    expect(isUnisolatedCliSpawner(drv + 'function g(dir: string, ...a: string[]) { return fixtureGit(dir, a, { baseEnv: f.env() }); }\ng(dir, "mer' + 'ge", b);\n')).toBe(false);
   });
 });
 

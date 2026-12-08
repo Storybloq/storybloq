@@ -127,7 +127,7 @@ describe("E2ECliFixture.minimalEnv (E1)", () => {
 describe("E2ECliFixture.env drops the redirecting variables from the inherited environment (INHERITED_SCRUB)", () => {
   const ambient: Record<string, string> = {
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_CONFIG_KEY_12: "a.b", GIT_CONFIG_VALUE_12: "c",
-    GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'", GIT_CONFIG_GLOBAL: "/real/.gitconfig", GIT_CONFIG_SYSTEM: "/etc/gitconfig", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'", GIT_CONFIG_GLOBAL: "/real/.gitconfig", GIT_CONFIG_SYSTEM: "/etc/gitconfig", GIT_CONFIG_NOSYSTEM: "0",
     GIT_CEILING_DIRECTORIES: "/real", GIT_NAMESPACE: "ns", GIT_ALTERNATE_OBJECT_DIRECTORIES: "/real/objects", GIT_EXEC_PATH: "/real/libexec", GIT_TEMPLATE_DIR: "/real/templates",
     npm_config_cache: "/real/.npm", npm_config_userconfig: "/real/.npmrc", npm_config_globalconfig: "/real/etc/npmrc", npm_config_prefix: "/real/prefix", NPM_CONFIG_CACHE: "/real/.npm2",
     XDG_STATE_HOME: "/real/state", XDG_DATA_HOME: "/real/data", XDG_CACHE_HOME: "/real/cache",
@@ -150,15 +150,27 @@ describe("E2ECliFixture.env drops the redirecting variables from the inherited e
   it("an inherited value of every listed variable, GIT_CONFIG_KEY_n / VALUE_n and npm_config_* in any case, does not reach the child", () =>
     withAmbient((f) => {
       const env = f.env();
-      const leaked = Object.keys(ambient).filter((k) => !kept.includes(k) && k in env);
+      const leaked = Object.keys(ambient).filter((k) => !kept.includes(k) && k in env && k !== "GIT_CONFIG_NOSYSTEM");
       expect(leaked).toEqual([]);
-      for (const k of INHERITED_SCRUB) expect(k in env, k).toBe(false);
+      for (const k of INHERITED_SCRUB) if (k !== "GIT_CONFIG_NOSYSTEM") expect(k in env, k).toBe(false);
     }));
 
   it("an explicit override of a listed variable still reaches the child", () =>
     withAmbient((f) => {
       const env = f.env({ npm_config_prefix: "/fixture/prefix", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "x.y", GIT_CONFIG_VALUE_0: "z", XDG_STATE_HOME: "/fixture/state" });
       expect([env.npm_config_prefix, env.GIT_CONFIG_COUNT, env.GIT_CONFIG_KEY_0, env.GIT_CONFIG_VALUE_0, env.XDG_STATE_HOME]).toEqual(["/fixture/prefix", "1", "x.y", "z", "/fixture/state"]);
+    }));
+
+  it("GIT_CONFIG_NOSYSTEM is the fixture's safe default, not the inherited value, so the system config stays unread (G1)", () =>
+    withAmbient((f) => {
+      expect(process.env.GIT_CONFIG_NOSYSTEM).toBe("0");
+      expect(f.env().GIT_CONFIG_NOSYSTEM).toBe("1");
+      expect("GIT_CONFIG_SYSTEM" in f.env()).toBe(false);
+    }));
+
+  it("an explicit GIT_CONFIG_NOSYSTEM override wins over the default (G1)", () =>
+    withAmbient((f) => {
+      expect(f.env({ GIT_CONFIG_NOSYSTEM: "0" }).GIT_CONFIG_NOSYSTEM).toBe("0");
     }));
 
   it("git and session identity variables and unlisted npm settings are inherited unchanged", () =>

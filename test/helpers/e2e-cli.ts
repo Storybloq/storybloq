@@ -32,6 +32,7 @@ const PROTECTED_ENV_VARS = ["HOME", "USERPROFILE", "CODEX_HOME", "STORYBLOQ_GLOB
  * GIT_CONFIG_GLOBAL (core.hooksPath, merge drivers), git repository and exec redirection the escape list does not
  * cover, npm's config, cache and prefix (exported by `npm test` and pointing at the real ~/.npm and ~/.npmrc), and
  * the XDG state, data and cache directories. Git and session identity variables are deliberately NOT listed.
+ * env() then sets GIT_CONFIG_NOSYSTEM=1 as a fixture default (an override wins), so the system config stays unread.
  * npm reads its config variables case-insensitively, so npm_config_* is matched in any case.
  */
 export const INHERITED_SCRUB = [
@@ -121,6 +122,9 @@ export class E2ECliFixture {
     for (const key of Object.keys(inherited)) if (isInheritedScrub(key)) delete inherited[key];
     const env: NodeJS.ProcessEnv = {
       ...inherited,
+      // G1: the scrub drops an inherited GIT_CONFIG_NOSYSTEM / GIT_CONFIG_SYSTEM, so the child's git would read the
+      // machine's real system configuration again. The fixture's default ignores it; an explicit override still wins.
+      GIT_CONFIG_NOSYSTEM: "1",
       ...overrides,
       HOME: this.home,
       USERPROFILE: this.home,

@@ -281,7 +281,7 @@ describe("ISS-1486 launch: argv, prompt, environment and evidence", () => {
       expect(log.filter((e) => e.kind === "user")).toHaveLength(1);
       // D3: the environment is the table, and nothing else.
       const keys = (log[0]!.env as string[]).filter((k) => !["LANG", "LC_ALL", "CLAUDE_CODE_OAUTH_TOKEN", "__CF_USER_TEXT_ENCODING"].includes(k));
-      expect(keys).toEqual(["CLAUDE_CONFIG_DIR", "HOME", "PATH", "STORYBLOQ_GLOBAL_DIR", "STORYBLOQ_PROJECT_ROOT", "TMPDIR"]);
+      expect(keys).toEqual(["CLAUDE_CONFIG_DIR", "HOME", "NO_UPDATE_NOTIFIER", "PATH", "STORYBLOQ_GLOBAL_DIR", "STORYBLOQ_PROJECT_ROOT", "TMPDIR"]);
       expect(l.env.STORYBLOQ_PROJECT_ROOT).toBe(l.cwd);
     }
     expect(logOf(seen[1]!).find((e) => e.kind === "user")!.content).toBe("/story auto T-4");

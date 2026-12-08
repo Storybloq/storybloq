@@ -259,7 +259,7 @@ export const EVAL_CLI_BUNDLE = join(PKG_ROOT, EVAL_DIST, "eval-cli.js");
  * all, reaches the wrapper, the server or anything it starts.
  */
 export const CONTINUITY_SERVER_COLUMN = [
-  "PATH", "HOME", "TMPDIR", "LANG", "CODEX_HOME", "STORYBLOQ_PROJECT_ROOT", "STORYBLOQ_GLOBAL_DIR", "STORYBLOQ_EVAL_EVENTS", "STORYBLOQ_EVAL_OUTSIDE", "STORYBLOQ_EVAL_TOOLS",
+  "PATH", "HOME", "TMPDIR", "LANG", "CODEX_HOME", "STORYBLOQ_PROJECT_ROOT", "STORYBLOQ_GLOBAL_DIR", "STORYBLOQ_EVAL_EVENTS", "STORYBLOQ_EVAL_OUTSIDE", "STORYBLOQ_EVAL_TOOLS", "NO_UPDATE_NOTIFIER",
 ] as const;
 
 /** G2: why the recorded bundle cannot be used: missing, or not the bytes preflight hashed. */
@@ -278,7 +278,7 @@ export interface LaunchDirs { readonly work: string; readonly tmp: string; reado
  */
 export function launchEnv(source: NodeJS.ProcessEnv, d: Pick<LaunchDirs, "work" | "tmp" | "home" | "config">): NodeJS.ProcessEnv {
   // G2: the global folder lies under the temp root, so the sandboxed server and the client's own CLI share one writable copy.
-  const env: NodeJS.ProcessEnv = { PATH: source.PATH ?? "/usr/bin:/bin", HOME: d.home, TMPDIR: d.tmp, CLAUDE_CONFIG_DIR: d.config, STORYBLOQ_PROJECT_ROOT: d.work, STORYBLOQ_GLOBAL_DIR: join(d.tmp, "storybloq-global") };
+  const env: NodeJS.ProcessEnv = { PATH: source.PATH ?? "/usr/bin:/bin", HOME: d.home, TMPDIR: d.tmp, CLAUDE_CONFIG_DIR: d.config, STORYBLOQ_PROJECT_ROOT: d.work, STORYBLOQ_GLOBAL_DIR: join(d.tmp, "storybloq-global"), NO_UPDATE_NOTIFIER: "1" };
   for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "LANG", "LC_ALL"] as const) if (source[k] !== undefined) env[k] = source[k];
   return env;
 }
@@ -367,7 +367,7 @@ export function prepareLaunch(dirs: LaunchDirs, p: { readonly model: string; rea
   const env = mode.isolation === "signed-in" ? signedInClientEnv(source, { work: dirs.work, tmp: dirs.tmp, launcherBin: cliBin }, mode.realHome ?? realHome()) : launchEnv(source, dirs);
   const values: Record<(typeof CONTINUITY_SERVER_COLUMN)[number], string | undefined> = {
     PATH: source.PATH ?? "/usr/bin:/bin", HOME: dirs.home, TMPDIR: dirs.tmp, LANG: env.LANG, CODEX_HOME: runnerHome, STORYBLOQ_PROJECT_ROOT: dirs.work, STORYBLOQ_GLOBAL_DIR: env.STORYBLOQ_GLOBAL_DIR,
-    STORYBLOQ_EVAL_EVENTS: events, STORYBLOQ_EVAL_OUTSIDE: outside, STORYBLOQ_EVAL_TOOLS: toolsFile,
+    STORYBLOQ_EVAL_EVENTS: events, STORYBLOQ_EVAL_OUTSIDE: outside, STORYBLOQ_EVAL_TOOLS: toolsFile, NO_UPDATE_NOTIFIER: "1",
   };
   const serverEnv: Record<string, string> = {};
   for (const k of CONTINUITY_SERVER_COLUMN) if (values[k] !== undefined) serverEnv[k] = values[k];

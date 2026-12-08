@@ -87,6 +87,18 @@ describe("the entry refuses before running anything", () => {
     expect(r.stderr).toMatch(/^release-gate: NOT STARTED: the registry phase contacts the npm registry: it needs --allow-registry/);
     expect(r.stdout).toBe("");
   }, 180_000);
+
+  it("run.mjs (1b): with a poisoned inherited TMPDIR, a launch leaves that directory EMPTY; tsx's cache goes to the system temporary directory", () => {
+    const s = scenario();
+    const poisoned = join(s.root, "Developer", "work", "tmp");
+    mkdirSync(join(s.root, "Developer", ".claude"), { recursive: true });
+    mkdirSync(poisoned, { recursive: true });
+    const r = spawnSync(process.execPath, [join(PKG, "scripts", "release-gate", "run.mjs"), "--phase", "registry", "--version", "1.20.0"], { cwd: PKG, env: { ...s.env, TMPDIR: poisoned }, encoding: "utf-8", timeout: 120_000 });
+    // The refused start runs run-main.ts under tsx, so the loader did start and compile.
+    expect(r.status).toBe(3);
+    expect(r.stderr).toMatch(/NOT STARTED: the registry phase contacts the npm registry/);
+    expect(readdirSync(poisoned)).toEqual([]);
+  }, 180_000);
 });
 
 describe("runGate", () => {

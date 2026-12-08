@@ -277,7 +277,8 @@ export async function main(argv: readonly string[], pkgDir: string): Promise<num
     return 3;
   }
   process.stdout.write(`release-gate: temporary root ${gateRoot.dir} (removed when the gate returns; LEFT on a signal or kill: then remove it by hand once no child remains)\n`);
-  if (process.env.TMPDIR !== undefined && process.env.TMPDIR !== "") process.stdout.write(`release-gate: inherited TMPDIR ${process.env.TMPDIR} ignored\n`);
+  const inherited = process.env.RELEASE_GATE_INHERITED_TMPDIR || process.env.TMPDIR;
+  if (inherited) process.stdout.write(`release-gate: inherited TMPDIR ${inherited} ignored\n`);
   return withGateRoot(gateRoot, (dir) => runPhase(o, pkgDir, dir));
 }
 

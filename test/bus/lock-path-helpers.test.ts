@@ -175,9 +175,20 @@ function parsedFile(fileName: string, text: string, lv: ts.ScriptTarget | ts.Cre
   return sf;
 }
 afterAll(() => {
-  // Each distinct (name, version, text) is parsed exactly once; the requests show what the cache saved.
+  // Each distinct (name, version, text) is parsed exactly once (true at zero, under any -t filter).
   expect(parses, `${parses} parses for ${parseRequests} requests`).toBe(parsedFiles.size);
-  expect(parseRequests).toBeGreaterThan(parses);
+});
+
+describe("suite reliability: the parse cache", () => {
+  it("serves a second request for the same file and text from the cache: two requests, one parse", () => {
+    const before = { requests: parseRequests, parses };
+    const text = `// cache probe ${Math.random()}\nexport const x = 1;\n`;
+    const a = parsedFile("/bus/cache-probe.ts", text, ts.ScriptTarget.Latest);
+    const b = parsedFile("/bus/cache-probe.ts", text, ts.ScriptTarget.Latest);
+    expect(b).toBe(a);
+    expect(parseRequests - before.requests).toBe(2);
+    expect(parses - before.parses).toBe(1);
+  });
 });
 
 export function scanLockSinks(files: ReadonlyArray<{ name: string; text: string }>): string[] {

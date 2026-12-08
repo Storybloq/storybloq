@@ -10,6 +10,8 @@ import { git as fixtureGit, gitAllowFailure } from "../helpers/git-fixture.js";
  * driver. Standalone temp repositories only (ISS-1220).
  */
 
+// T-577 A: git runs the built CLI as this repository's merge driver, so every git call that can merge starts from
+// the fixture's isolated environment (baseEnv): the driver never sees the developer's HOME or config dirs.
 const driverCmd = `node ${CLI_PATH} merge-driver %O %A %B %P`;
 
 let fixture: E2ECliFixture;
@@ -25,11 +27,11 @@ afterAll(async () => {
 type Rec = Record<string, unknown>;
 
 function git(dir: string, ...args: string[]): string {
-  return fixtureGit(dir, args, { env: { GIT_MERGE_AUTOEDIT: "no" } });
+  return fixtureGit(dir, args, { baseEnv: fixture.env(), env: { GIT_MERGE_AUTOEDIT: "no" } });
 }
 
 function gitMerge(dir: string, branch: string): number {
-  return gitAllowFailure(dir, ["merge", "--no-edit", branch], { env: { GIT_MERGE_AUTOEDIT: "no" } }).status;
+  return gitAllowFailure(dir, ["merge", "--no-edit", branch], { baseEnv: fixture.env(), env: { GIT_MERGE_AUTOEDIT: "no" } }).status;
 }
 
 function cli(dir: string, ...args: string[]): { exitCode: number; stdout: string } {

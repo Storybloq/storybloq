@@ -206,10 +206,11 @@ function ceilingFor(root: string): string {
 export function fixtureGitEnv(
   root: string,
   overrides: Record<string, string> = {},
+  base: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const sandbox = configSandbox();
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...base,
     ...overrides,
     GIT_CEILING_DIRECTORIES: ceilingFor(root),
     GIT_CONFIG_GLOBAL: sandbox.global,
@@ -222,6 +223,11 @@ export function fixtureGitEnv(
 export interface FixtureGitOptions {
   /** Extra environment for this call (e.g. GIT_MERGE_AUTOEDIT). Cannot widen isolation. */
   readonly env?: Record<string, string>;
+  /**
+   * T-577 A: the environment to start from instead of process.env, e.g. an E2ECliFixture's env(). Use it whenever
+   * git may RUN a configured command (a merge driver runs the CLI): the command inherits this environment.
+   */
+  readonly baseEnv?: NodeJS.ProcessEnv;
   readonly stdio?: "pipe" | "ignore" | "inherit";
   /** Label used in isolation errors, so a failure names the fixture that caused it. */
   readonly label?: string;
@@ -237,7 +243,7 @@ export function git(root: string, args: string[], opts: FixtureGitOptions = {}):
   const out = execFileSync("git", args, {
     cwd,
     encoding: "utf-8",
-    env: fixtureGitEnv(cwd, opts.env),
+    env: fixtureGitEnv(cwd, opts.env, opts.baseEnv),
     stdio: opts.stdio ?? "pipe",
   });
   // `stdio: "ignore"` yields null rather than a string.
@@ -258,7 +264,7 @@ export function gitShell(root: string, command: string, opts: FixtureGitOptions 
   const out = execSync(`git ${command}`, {
     cwd,
     encoding: "utf-8",
-    env: fixtureGitEnv(cwd, opts.env),
+    env: fixtureGitEnv(cwd, opts.env, opts.baseEnv),
     stdio: opts.stdio === "ignore" ? "ignore" : ["ignore", "pipe", "pipe"],
   });
   return typeof out === "string" ? out.trim() : "";
@@ -301,7 +307,7 @@ export function gitAllowFailure(
 ): FixtureGitResult {
   const label = opts.label ?? `git ${args[0] ?? ""}`.trim();
   const cwd = assertFixtureCwd(root, label); // outside the try, deliberately
-  const env = fixtureGitEnv(cwd, opts.env);
+  const env = fixtureGitEnv(cwd, opts.env, opts.baseEnv);
   try {
     const stdout = execFileSync("git", args, { cwd, encoding: "utf-8", env, stdio: "pipe" });
     return { status: 0, stdout: stdout ?? "", stderr: "" };

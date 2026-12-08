@@ -8,13 +8,13 @@ import { E2ECliFixture, runE2ECli, CLI_PATH } from "../helpers/e2e-cli.js";
 import { git as fixtureGit, gitAllowFailure } from "../helpers/git-fixture.js";
 
 const cliPath = CLI_PATH;
+// T-577 A: git runs the built CLI as this repository's merge driver, so every git call that can merge starts from
+// the fixture's isolated environment (baseEnv): the driver never sees the developer's HOME or config dirs.
 const driverCmd = `node ${cliPath} merge-driver %O %A %B %P`;
 
-// ISS-1091: isolated HOME/CODEX_HOME/STORYBLOQ_GLOBAL_DIR/XDG_CONFIG_HOME for
-// direct `cli()` invocations. `merge-driver` itself is explicitly in
-// housekeeping's skip list (shouldSkipHousekeeping), so the driver invocation
-// git launches internally during a merge is not part of this fix's scope --
-// only the direct cli()/`conflicts`/`resolve`/`ticket` calls this file makes.
+// ISS-1091: isolated HOME/CODEX_HOME/STORYBLOQ_GLOBAL_DIR/XDG_CONFIG_HOME for the direct `cli()` invocations and
+// (T-577 A) for the driver git launches during a merge: `merge-driver` skips housekeeping, but it is still the CLI
+// running with whatever environment git hands it.
 let fixture: E2ECliFixture;
 beforeAll(async () => {
   fixture = await E2ECliFixture.create();
@@ -25,7 +25,7 @@ afterAll(async () => {
 
 function createTeamRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), "merge-e2e-"));
-  execFileSync("git", ["init"], { cwd: dir });
+  execFileSync("git", ["init", "-b", "main"], { cwd: dir });
   execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: dir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
   execFileSync("git", ["config", "merge.storybloq-json.driver", driverCmd], { cwd: dir });
@@ -66,11 +66,11 @@ function cli(dir: string, ...args: string[]): { exitCode: number; stdout: string
 }
 
 function git(dir: string, ...args: string[]): string {
-  return fixtureGit(dir, args, { env: { GIT_MERGE_AUTOEDIT: "no" } });
+  return fixtureGit(dir, args, { baseEnv: fixture.env(), env: { GIT_MERGE_AUTOEDIT: "no" } });
 }
 
 function gitMerge(dir: string, branch: string): { exitCode: number; output: string } {
-  const r = gitAllowFailure(dir, ["merge", "--no-edit", branch], { env: { GIT_MERGE_AUTOEDIT: "no" } });
+  const r = gitAllowFailure(dir, ["merge", "--no-edit", branch], { baseEnv: fixture.env(), env: { GIT_MERGE_AUTOEDIT: "no" } });
   return { exitCode: r.status, output: r.stdout };
 }
 
@@ -814,7 +814,7 @@ describe("I5: non-team repos never invoke the driver", () => {
   it("a repo without the merge driver gets git's default conflict markers", () => {
     const dir = mkdtempSync(join(tmpdir(), "merge-e2e-plain-"));
     tmpDirs.push(dir);
-    execFileSync("git", ["init"], { cwd: dir });
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir });
     execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: dir });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
     mkdirSync(join(dir, ".story", "tickets"), { recursive: true });

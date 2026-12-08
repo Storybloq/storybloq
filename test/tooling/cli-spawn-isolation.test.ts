@@ -30,7 +30,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUnisolatedCliSpawner } from "../helpers/cli-spawn-scan.js";
 import { E2ECliFixture, INHERITED_SCRUB } from "../helpers/e2e-cli.js";
-import { GIT_ESCAPE_VARS } from "../helpers/git-fixture.js";
+import { fixtureGitEnv, GIT_ESCAPE_VARS } from "../helpers/git-fixture.js";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -243,6 +243,31 @@ describe("E2ECliFixture.minimalEnv refuses the git escape variables (E2)", () =>
       for (const key of GIT_ESCAPE_VARS) expect(() => f.minimalEnv({ PATH: "/usr/bin", [key]: "/real/checkout/.git" }), key).toThrow(new RegExp(`${key} is not permitted`));
     } finally {
       await f.cleanup();
+    }
+  });
+});
+
+describe("fixtureGitEnv's baseEnv (T-577 A)", () => {
+  it("defaults to exactly today's environment: process.env, then the overrides, then the ceiling and sandbox", () => {
+    const viaDefault = fixtureGitEnv("/tmp/x", { GIT_MERGE_AUTOEDIT: "no" });
+    const viaProcessEnv = fixtureGitEnv("/tmp/x", { GIT_MERGE_AUTOEDIT: "no" }, process.env);
+    expect(viaDefault).toEqual(viaProcessEnv);
+    for (const [k, v] of Object.entries(process.env)) {
+      if (GIT_ESCAPE_VARS.includes(k as (typeof GIT_ESCAPE_VARS)[number]) || ["GIT_CEILING_DIRECTORIES", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_MERGE_AUTOEDIT"].includes(k)) continue;
+      expect(viaDefault[k], k).toBe(v);
+    }
+  });
+  it("a given baseEnv replaces process.env: a variable only process.env has does not reach git", () => {
+    const saved = process.env.T577_ONLY_PARENT;
+    process.env.T577_ONLY_PARENT = "parent";
+    try {
+      const env = fixtureGitEnv("/tmp/x", {}, { PATH: "/usr/bin", HOME: "/h" });
+      expect(env.T577_ONLY_PARENT).toBeUndefined();
+      expect(env.HOME).toBe("/h");
+      expect(env.GIT_CONFIG_GLOBAL).toBeDefined();
+    } finally {
+      if (saved === undefined) delete process.env.T577_ONLY_PARENT;
+      else process.env.T577_ONLY_PARENT = saved;
     }
   });
 });

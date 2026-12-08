@@ -12,11 +12,12 @@
  */
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { npmSealedConfig } from "./npm-sealed-env.js";
 
 const PKG_ROOT = resolve(fileURLToPath(import.meta.url), "../../..");
 const REAL_SETUP = join(PKG_ROOT, "test", "setup.ts");
@@ -52,12 +53,18 @@ function scaffold(body: string): { dir: string; configPath: string } {
  * to do with the tripwire.
  */
 function runChild(dir: string, configPath: string): { status: number | null; output: string } {
-  const r = spawnSync("npx", ["vitest", "run", "--maxWorkers=1", "--config", join(dir, "vitest.config.ts")], {
-    cwd: PKG_ROOT,
-    encoding: "utf-8",
-    env: { ...process.env, STORYBLOQ_ISS1220_CONFIG_PATH: configPath, CI: "1" },
-    timeout: 180_000,
-  });
+  const npm = npmSealedConfig();
+  let r: SpawnSyncReturns<string>;
+  try {
+    r = spawnSync("npx", ["vitest", "run", "--maxWorkers=1", "--config", join(dir, "vitest.config.ts")], {
+      cwd: PKG_ROOT,
+      encoding: "utf-8",
+      env: { ...process.env, STORYBLOQ_ISS1220_CONFIG_PATH: configPath, CI: "1", ...npm.env },
+      timeout: 180_000,
+    });
+  } finally {
+    npm.cleanup();
+  }
   return { status: r.status, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}` };
 }
 

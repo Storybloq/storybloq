@@ -7,17 +7,20 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildEnv, createScenario, disposeScenario, fileHashes, isRedirecting, runInScenario, verifyDecoys, type Scenario } from "../../scripts/release-gate/isolate.js";
-import { readRunnerErrors, renderRunnerError } from "../../scripts/release-gate/runner-errors-reporter.js";
+import { readFailureEvidence, readRunnerErrors, renderRunnerError } from "../../scripts/release-gate/runner-errors-reporter.js";
 import {
   didNotExit, exitProblem, liveDeps, journeySnapshot, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, NPM_OFFLINE, LOCAL_TSC, normaliseDiagnostics, rowIdentity, rowSkillMirror, rowValidate, rowMcp, rowQuiet, rowReference, rowTypecheck, rowVersions, rowWholePackage,
   type Deps, type ExecResult, type VersionInputs, type VitestRun,
 } from "../../scripts/release-gate/rows.js";
-import type { ExceptionContext } from "../../scripts/release-gate/exceptions.js";
+import { classifyAttempt, fileVerdict } from "../../scripts/release-gate/classify.js";
+import { applyExceptions, parseExceptions, type ExceptionContext, type ExceptionEntry } from "../../scripts/release-gate/exceptions.js";
+import { liveExceptionContext } from "../../scripts/release-gate/live.js";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 const scenarios: Scenario[] = [];
@@ -146,6 +149,100 @@ describe("the supplemental reporter", () => {
     expect(r.errors).toEqual([]);
   }, 180_000);
 
+  it("accepted exceptions on a REAL Vitest JSON report: absolute report names, a package-relative entry matches; another clone's path does not; fullName joins titles with single spaces", () => {
+    const pkg = realpathSync(F);
+    const abs = join(pkg, "slow.case.ts");
+    const reports: { name: string; assertionResults: { fullName: string }[] }[] = [];
+    const runVitest = (files: readonly string[] | null, extra: readonly string[]): VitestRun => {
+      const out = mkdtempSync(join(tmpdir(), "release-gate-exceptions-"));
+      dirs.push(out);
+      const s = scenario();
+      const r = spawnSync(process.execPath, [join(PKG, "node_modules", "vitest", "vitest.mjs"), "run", "--config", join(F, "vitest.config.mjs"), "--root", F, ...(files ?? ["slow"]), ...extra,
+        "--reporter=json", `--outputFile.json=${join(out, "report.json")}`, `--reporter=${join(PKG, "scripts", "release-gate", "runner-errors-reporter.ts")}`],
+      { cwd: PKG, env: { ...s.env, RELEASE_GATE_RUNNER_ERRORS: join(out, "errors.json"), GATE_FIXTURE_SLOW: files === null ? "1" : "0" }, encoding: "utf-8", timeout: 120_000 });
+      const report = JSON.parse(readFileSync(join(out, "report.json"), "utf-8")) as { testResults: { name: string; assertionResults: { fullName: string }[] }[] };
+      reports.push(...report.testResults);
+      const ev = existsSync(join(out, "errors.json")) ? readFileSync(join(out, "errors.json"), "utf-8") : null;
+      return { report, exitCode: r.status ?? 1, runnerErrors: readRunnerErrors(ev), failureEvidence: readFailureEvidence(ev) };
+    };
+    const story = mkdtempSync(join(tmpdir(), "release-gate-exceptions-story-"));
+    dirs.push(story);
+    mkdirSync(join(story, "issues"));
+    writeFileSync(join(story, "issues", "ISS-9001.json"), JSON.stringify({ id: "ISS-9001", status: "open" }));
+    const c = liveExceptionContext(F, "1.20.0", story);
+    const entry: ExceptionEntry = {
+      file: "slow.case.ts", test: "gate exceptions waits", signature: "Error: Test timed out in Nms.", issue: "ISS-9001", rationale: "fixture", acceptedBy: "cpm-w17", release: "1.20.0",
+      fingerprint: createHash("sha256").update(readFileSync(abs)).digest("hex"),
+    };
+    expect(parseExceptions({ exceptions: [entry] })).toEqual({ entries: [entry], errors: [] });
+    const r = rowWholePackage({ listFiles: () => [abs], runVitest }, [entry], c);
+    // The report really names the file by its absolute path, and fullName joins describe and test titles with single spaces.
+    expect(reports.length).toBeGreaterThanOrEqual(2);
+    for (const t of reports) {
+      expect(t.name).toBe(abs);
+      expect(t.assertionResults.map((x) => x.fullName)).toEqual(["gate exceptions waits"]);
+    }
+    expect(r.verdicts).toEqual([expect.objectContaining({ file: abs, outcome: "reclassified" })]);
+    expect(r.row, r.row.detail.join("\n")).toMatchObject({ id: "R6", status: "PASS" });
+    expect(r.row.detail.join("\n")).toContain("accepted");
+    expect(applyExceptions(r.verdicts[0]!, [entry], c)).toEqual({ kind: "accepted", entries: [entry] });
+    // Another clone: an absolute entry is refused by the parser, and never matches even if it got through.
+    const other = { ...entry, file: "/elsewhere/storybloq/test/fixtures/release-gate-runner/slow.case.ts" };
+    expect(parseExceptions({ exceptions: [other] }).errors).toEqual([expect.stringMatching(/package-relative/)]);
+    expect(applyExceptions(r.verdicts[0]!, [other], c)).toMatchObject({ kind: "owed", reasons: [expect.stringMatching(/no accepted exception/)] });
+    expect(applyExceptions({ ...r.verdicts[0]!, failures: r.verdicts[0]!.failures.map((f) => ({ ...f, file: other.file })) }, [entry], c)).toMatchObject({ kind: "owed" });
+    // The package-relative entry under the WRONG package directory does not match either.
+    expect(applyExceptions(r.verdicts[0]!, [entry], { ...c, packageDir: "/elsewhere/storybloq" }).kind).toBe("owed");
+  }, 300_000);
+
+  /** One real fixture run: the JSON report, the run, and the reporter's evidence. */
+  const real = (name: string, slow: boolean) => {
+    const out = mkdtempSync(join(tmpdir(), "release-gate-evidence-"));
+    dirs.push(out);
+    const s = scenario();
+    const r = spawnSync(process.execPath, [join(PKG, "node_modules", "vitest", "vitest.mjs"), "run", "--config", join(F, "vitest.config.mjs"), "--root", F, name,
+      "--reporter=json", `--outputFile.json=${join(out, "report.json")}`, `--reporter=${join(PKG, "scripts", "release-gate", "runner-errors-reporter.ts")}`],
+    { cwd: PKG, env: { ...s.env, RELEASE_GATE_RUNNER_ERRORS: join(out, "errors.json"), GATE_FIXTURE_SLOW: slow ? "1" : "0" }, encoding: "utf-8", timeout: 120_000 });
+    const report = JSON.parse(readFileSync(join(out, "report.json"), "utf-8")) as { testResults: { name: string; status: string; message: string; assertionResults: { fullName: string; status: string; failureMessages: string[] }[] }[] };
+    const ev = existsSync(join(out, "errors.json")) ? readFileSync(join(out, "errors.json"), "utf-8") : null;
+    const run: VitestRun = { report, exitCode: r.status ?? 1, runnerErrors: readRunnerErrors(ev), failureEvidence: readFailureEvidence(ev) };
+    return { report, run, attempt: classifyAttempt({ report, exitCode: run.exitCode, expectedFiles: [join(realpathSync(F), `${name}.case.ts`)], runnerErrors: run.runnerErrors!, failureEvidence: run.failureEvidence! }) };
+  };
+
+  it("REAL timeout: the JSON report carries Vitest's placeholder stack; the reporter's true message is pinned and decides the kind", () => {
+    const { report, run, attempt } = real("slow", true);
+    // Notice a future Vitest change: today the JSON message is the placeholder, with no timeout text anywhere.
+    expect(report.testResults[0]!.assertionResults[0]!.failureMessages[0]!.split("\n")[0]).toBe("Error: STACK_TRACE_ERROR");
+    expect(JSON.stringify(report)).not.toContain("timed out");
+    expect(run.failureEvidence).toEqual([{ file: join(realpathSync(F), "slow.case.ts"), scope: "test", test: "gate exceptions waits",
+      messages: ['Error: Test timed out in 300ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".'] }]);
+    expect(attempt.failures).toEqual([{ file: join(realpathSync(F), "slow.case.ts"), test: "gate exceptions waits", kind: "test-timeout", signature: "Error: Test timed out in Nms." }]);
+  }, 180_000);
+
+  it("REAL hook timeout (beforeAll): the JSON shows only a failed file with a skipped test; the evidence names the hook, blocking and never exceptable", () => {
+    const { report, run, attempt } = real("hook", false);
+    expect(report.testResults[0]).toMatchObject({ status: "failed", message: "" });
+    expect(report.testResults[0]!.assertionResults).toEqual([expect.objectContaining({ fullName: "gate hook never runs", status: "skipped", failureMessages: [] })]);
+    expect(run.failureEvidence).toEqual([{ file: join(realpathSync(F), "hook.case.ts"), scope: "suite", test: "gate hook",
+      messages: ['Error: Hook timed out in 300ms.\nIf this is a long-running hook, pass a timeout value as the last argument or configure it globally with "hookTimeout".'] }]);
+    expect(attempt.failures).toEqual([{ file: join(realpathSync(F), "hook.case.ts"), test: null, kind: "blocking", signature: 'hook failure in "gate hook" (timeout, never exceptable): Error: Hook timed out in Nms.' }]);
+    expect(fileVerdict(join(realpathSync(F), "hook.case.ts"), [attempt]).outcome).toBe("blocking");
+  }, 180_000);
+
+  it("REAL assertion failure: blocking, signed by its true first line", () => {
+    const { attempt } = real("assert", false);
+    expect(attempt.failures).toEqual([{ file: join(realpathSync(F), "assert.case.ts"), test: "gate assert fails", kind: "blocking", signature: "AssertionError: expected N to be N // Object.is equality" }]);
+  }, 180_000);
+
+  it("REAL timeout in one attempt and an assertion failure in the next: blocking (only a complete clean rerun reclassifies)", () => {
+    const file = join(realpathSync(F), "flip.case.ts");
+    const first = real("flip", true).attempt;
+    expect(first.failures).toEqual([expect.objectContaining({ test: "gate flip changes", kind: "test-timeout" })]);
+    const second = real("flip", false).attempt;
+    expect(second.failures).toEqual([expect.objectContaining({ test: "gate flip changes", kind: "blocking", signature: "AssertionError: expected N to be N // Object.is equality" })]);
+    expect(fileVerdict(file, [first, second]).outcome).toBe("blocking");
+  }, 300_000);
+
   it("a missing or malformed file is absent evidence (null), never zero errors", () => {
     expect(readRunnerErrors(null)).toBeNull();
     expect(readRunnerErrors("{")).toBeNull();
@@ -154,6 +251,14 @@ describe("the supplemental reporter", () => {
   });
 });
 
+/** Synthetic reports stand for real runs: each failed test's failureMessages are its TRUE messages, as the supplemental reporter would record them. */
+const evidenceOf = (report: unknown) => {
+  const rs = (report as { testResults?: unknown } | null)?.testResults;
+  if (!Array.isArray(rs)) return [];
+  return rs.flatMap((f: { name?: unknown; assertionResults?: unknown }) => (Array.isArray(f?.assertionResults) ? f.assertionResults : [])
+    .filter((a: { status?: unknown; fullName?: unknown; failureMessages?: unknown }) => a?.status === "failed" && typeof a.fullName === "string")
+    .map((a: { fullName: string; failureMessages?: unknown }) => ({ file: String(f.name), scope: "test" as const, test: a.fullName, messages: Array.isArray(a.failureMessages) ? (a.failureMessages as string[]) : [] })));
+};
 type T = { name: string; status: string; messages?: string[] };
 const fileResult = (name: string, tests: T[]) => ({
   name, status: tests.some((t) => t.status === "failed") ? "failed" : "passed", message: "",
@@ -162,11 +267,12 @@ const fileResult = (name: string, tests: T[]) => ({
 const report = (...files: ReturnType<typeof fileResult>[]) => ({ testResults: files });
 const A = "/p/test/a.test.ts";
 const B = "/p/test/b.test.ts";
-const ctx: ExceptionContext = { release: "1.20.0", fingerprintOf: () => "abc", issueStatus: () => "open" };
+const ctx: ExceptionContext = { release: "1.20.0", packageDir: "/p", fingerprintOf: () => "abc", issueStatus: () => "open" };
 const TIMEOUT = "Error: Test timed out in 5000ms.";
 
 describe("R6 whole package", () => {
-  const whole = (runs: VitestRun[], files = [A, B]) => {
+  const whole = (given: (Omit<VitestRun, "failureEvidence"> & { failureEvidence?: VitestRun["failureEvidence"] })[], files = [A, B]) => {
+    const runs: VitestRun[] = given.map((r) => ({ failureEvidence: evidenceOf(r.report), ...r }));
     const calls: (readonly string[] | null)[][] = [];
     let i = 0;
     const r = rowWholePackage({ listFiles: () => files, runVitest: (f, extra) => (calls.push([f, extra]), runs[i++]!) }, [], ctx);

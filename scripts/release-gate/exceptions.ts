@@ -10,8 +10,18 @@
  * prerequisites are never matched.
  *
  * Pure: the caller supplies the file fingerprints and the issue-status lookup.
+ *
+ * File identity: an entry's `file` is PACKAGE-RELATIVE with "/" separators
+ * (e.g. "test/tooling/x.test.ts"), so one list holds in every clone. The
+ * Vitest JSON report names each file by its ABSOLUTE path, and the gate keeps
+ * that name everywhere else (the collected list, the expected-file check, the
+ * reruns), so the report-to-entry mapping happens in exactly ONE place:
+ * applyExceptions, through packageRelative and the context's packageDir. A
+ * report file outside the package maps to nothing and matches no entry. The
+ * fingerprint lookup takes the same package-relative path.
  */
 
+import { isAbsolute, relative, sep } from "node:path";
 import { isPrerequisiteSignature, type FileVerdict } from "./classify.js";
 
 export interface ExceptionEntry {
@@ -30,7 +40,9 @@ export interface ExceptionEntry {
 export interface ExceptionContext {
   /** The release being gated. */
   readonly release: string;
-  /** sha256 (hex) of each test file now, by the file path used in the report. */
+  /** The package directory the report's absolute file paths are under (the candidate clone's storybloq/). */
+  readonly packageDir: string;
+  /** sha256 (hex) of each test file now, by its PACKAGE-RELATIVE path (an entry's `file`). */
   readonly fingerprintOf: (file: string) => string | undefined;
   /** The issue's status, or undefined when it cannot be read. */
   readonly issueStatus: (issue: string) => "open" | "inprogress" | "resolved" | "closed" | undefined;
@@ -40,6 +52,21 @@ export type ExceptionOutcome =
   | { readonly kind: "accepted"; readonly entries: readonly ExceptionEntry[] }
   | { readonly kind: "owed"; readonly reasons: readonly string[] }
   | { readonly kind: "not-applicable"; readonly reason: string };
+
+/** A package-relative entry path: no leading "/", no backslash, no "." or ".." segment, no empty segment. */
+export function isPackageRelative(file: string): boolean {
+  if (file === "" || file.startsWith("/") || file.includes("\\") || isAbsolute(file)) return false;
+  return file.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..");
+}
+
+/** A report file's package-relative path with "/" separators, or undefined when it is not inside `packageDir`. */
+export function packageRelative(packageDir: string, file: string): string | undefined {
+  if (!isAbsolute(file)) return isPackageRelative(file) ? file : undefined;
+  const rel = relative(packageDir, file);
+  if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) return undefined;
+  const posix = rel.split(sep).join("/");
+  return isPackageRelative(posix) ? posix : undefined;
+}
 
 const REQUIRED: readonly (keyof ExceptionEntry)[] = ["file", "test", "signature", "issue", "rationale", "acceptedBy", "release", "fingerprint"];
 
@@ -53,6 +80,7 @@ export function parseExceptions(raw: unknown): { entries: ExceptionEntry[]; erro
     const o = e as Record<string, unknown> | null;
     const missing = REQUIRED.filter((k) => o === null || typeof o !== "object" || typeof o[k] !== "string" || (o[k] as string).trim() === "");
     if (missing.length > 0) errors.push(`exceptions[${i}]: missing ${missing.join(", ")}`);
+    else if (!isPackageRelative(o!.file as string)) errors.push(`exceptions[${i}]: file must be package-relative (e.g. test/tooling/x.test.ts), not ${JSON.stringify(o!.file)}`);
     else if (isPrerequisiteSignature(o!.signature as string)) errors.push(`exceptions[${i}]: a missing prerequisite can never be an exception`);
     else entries.push(o as unknown as ExceptionEntry);
   });
@@ -84,7 +112,8 @@ export function applyExceptions(verdict: FileVerdict, entries: readonly Exceptio
       reasons.push(`${f.test ?? "file-level"}: not an exceptionable failure`);
       continue;
     }
-    const entry = entries.find((e) => e.file === f.file && e.test === f.test && e.signature === f.signature);
+    const file = packageRelative(ctx.packageDir, f.file);
+    const entry = file === undefined ? undefined : entries.find((e) => e.file === file && e.test === f.test && e.signature === f.signature);
     if (entry === undefined) {
       reasons.push(`${f.test}: no accepted exception for "${f.signature}"`);
       continue;

@@ -3,7 +3,8 @@
  * row, report and exit contract. Pure: recorded Vitest JSON report shapes.
  */
 import { describe, it, expect } from "vitest";
-import { classifyAttempt, fileVerdict, nextStep, rerunArgs, type AttemptResult } from "../../scripts/release-gate/classify.js";
+import { classifyAttempt, fileVerdict, nextStep, rerunArgs, type AttemptInput, type AttemptResult } from "../../scripts/release-gate/classify.js";
+import { readFailureEvidence } from "../../scripts/release-gate/runner-errors-reporter.js";
 import { applyExceptions, parseExceptions, type ExceptionContext, type ExceptionEntry } from "../../scripts/release-gate/exceptions.js";
 import { buildReport, exitCodeOf, packageRow, renderMarkdown, rowsFor } from "../../scripts/release-gate/contract.js";
 
@@ -24,19 +25,28 @@ function fileResult(name: string, tests: Test[], extra: { status?: string; messa
     assertionResults: tests.map((t) => ({ fullName: t.name, status: t.status, failureMessages: t.messages ?? [] })),
   };
 }
+/** Synthetic reports stand for real runs: each failed test's failureMessages are its TRUE messages, as the supplemental reporter would record them. */
+const evidenceOf = (report: unknown) => {
+  const rs = (report as { testResults?: unknown } | null)?.testResults;
+  if (!Array.isArray(rs)) return [];
+  return rs.flatMap((f: { name?: unknown; assertionResults?: unknown }) => (Array.isArray(f?.assertionResults) ? f.assertionResults : [])
+    .filter((a: { status?: unknown; fullName?: unknown; failureMessages?: unknown }) => a?.status === "failed" && typeof a.fullName === "string")
+    .map((a: { fullName: string; failureMessages?: unknown }) => ({ file: String(f.name), scope: "test" as const, test: a.fullName, messages: Array.isArray(a.failureMessages) ? (a.failureMessages as string[]) : [] })));
+};
+const classify = (i: Omit<AttemptInput, "failureEvidence"> & { failureEvidence?: AttemptInput["failureEvidence"] }) => classifyAttempt({ failureEvidence: evidenceOf(i.report), ...i } as AttemptInput);
 function attempt(files: ReturnType<typeof fileResult>[], exitCode?: number, runnerErrors: string[] = []): AttemptResult {
   const failed = files.some((f) => f.status === "failed");
-  return classifyAttempt({ report: { testResults: files }, exitCode: exitCode ?? (failed ? 1 : 0), expectedFiles: files.map((f) => f.name), runnerErrors });
+  return classify({ report: { testResults: files }, exitCode: exitCode ?? (failed ? 1 : 0), expectedFiles: files.map((f) => f.name), runnerErrors });
 }
 const timeoutF = () => attempt([fileResult(F, [{ name: T1, status: "failed", messages: [TIMEOUT] }, { name: T2, status: "passed" }])]);
 const passF = () => attempt([fileResult(F, [{ name: T1, status: "passed" }, { name: T2, status: "passed" }])]);
 
 const SIG = "Error: Test timed out in Nms.";
 const entry = (over: Partial<ExceptionEntry> = {}): ExceptionEntry => ({
-  file: F, test: T1, signature: SIG, issue: "ISS-1", rationale: "load", acceptedBy: "cpm-1f", release: "1.20.0", fingerprint: "abc", ...over,
+  file: "test/a.test.ts", test: T1, signature: SIG, issue: "ISS-1", rationale: "load", acceptedBy: "cpm-1f", release: "1.20.0", fingerprint: "abc", ...over,
 });
 const ctx = (over: Partial<ExceptionContext> = {}): ExceptionContext => ({
-  release: "1.20.0", fingerprintOf: () => "abc", issueStatus: () => "open", ...over,
+  release: "1.20.0", packageDir: "/repo/storybloq", fingerprintOf: () => "abc", issueStatus: () => "open", ...over,
 });
 
 /** A bundle path as it appears in a runner message. Built from parts: this file only classifies text and never reads the bundle, so eval-bundle-ensure must not count it as a reader. */
@@ -75,9 +85,39 @@ describe("classifyAttempt", () => {
     expect(fileVerdict(F, [a]).outcome).toBe("blocking");
   });
 
+  it("ruling (b): the kind comes from the reporter's true message, not the JSON failureMessages; the two sources are cross-checked", () => {
+    const report = { testResults: [fileResult(F, [{ name: T1, status: "failed", messages: ["Error: STACK_TRACE_ERROR"] }])] };
+    const ev = (messages: string[], test = T1, file = F) => [{ file, scope: "test" as const, test, messages }];
+    // The JSON placeholder never decides: the true timeout message makes it a test timeout.
+    expect(classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [], failureEvidence: ev([TIMEOUT]) }).failures).toEqual([{ file: F, test: T1, kind: "test-timeout", signature: SIG }]);
+    // A JSON failure the reporter does not have blocks; a reporter failure the JSON does not have blocks.
+    expect(classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [], failureEvidence: [] }).failures).toEqual([expect.objectContaining({ test: T1, kind: "blocking", signature: expect.stringMatching(/^failure evidence missing/) })]);
+    const both = classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [], failureEvidence: [...ev([TIMEOUT]), ...ev([TIMEOUT], T2)] });
+    expect(both.failures).toContainEqual(expect.objectContaining({ test: T2, kind: "blocking", signature: expect.stringMatching(/^failure evidence mismatch/) }));
+    expect(fileVerdict(F, [both]).outcome).toBe("blocking");
+    // Absent evidence is a problem that blocks the attempt.
+    const absent = classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [], failureEvidence: undefined as unknown as [] });
+    expect(absent.problems).toContainEqual(expect.stringMatching(/^malformed failure evidence/));
+    // A suite (hook) failure is file-level and never exceptable, even when it is a timeout.
+    const hook = classifyAttempt({ report: { testResults: [{ name: F, status: "failed", message: "", assertionResults: [{ fullName: T1, status: "skipped", failureMessages: [] }] }] }, exitCode: 1, expectedFiles: [F], runnerErrors: [],
+      failureEvidence: [{ file: F, scope: "suite", test: "s", messages: ["Error: Hook timed out in 300ms."] }] });
+    expect(hook.failures).toEqual([{ file: F, test: null, kind: "blocking", signature: 'hook failure in "s" (timeout, never exceptable): Error: Hook timed out in Nms.' }]);
+    expect(applyExceptions(fileVerdict(F, [hook]), [entry()], ctx())).toMatchObject({ kind: "not-applicable" });
+  });
+
+  it("ruling (b): the evidence file is absent evidence when missing, truncated (no complete marker) or malformed", () => {
+    expect(readFailureEvidence(null)).toBeNull();
+    expect(readFailureEvidence('{"complete":true,"errors":[],"failures":[{"file":"f","scope":"test","test":"t","messages":["m"]}]')).toBeNull();
+    expect(readFailureEvidence('{"errors":[],"failures":[]}')).toBeNull();
+    expect(readFailureEvidence('{"complete":true,"errors":[]}')).toBeNull();
+    expect(readFailureEvidence('{"complete":true,"errors":[],"failures":[{"file":"f","scope":"test","test":null,"messages":[]}]}')).toBeNull();
+    expect(readFailureEvidence('{"complete":true,"errors":[],"failures":[{"file":"f","scope":"file","test":null,"messages":[1]}]}')).toBeNull();
+    expect(readFailureEvidence('{"complete":true,"errors":[],"failures":[]}')).toEqual([]);
+  });
+
   it("a malformed report is a problem (blocking), one status", () => {
     for (const report of [null, {}, { testResults: "x" }, { testResults: [{ name: F }] }, { testResults: [{ name: F, assertionResults: [null] }] }]) {
-      const a = classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [] });
+      const a = classify({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [] });
       expect(a.problems.length).toBeGreaterThan(0);
       expect(a.problems[0]).toMatch(/^malformed report/);
       expect(fileVerdict(F, [a]).outcome).toBe("blocking");
@@ -85,7 +125,7 @@ describe("classifyAttempt", () => {
   });
 
   it("incomplete discovery is a problem", () => {
-    const a = classifyAttempt({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, expectedFiles: [F, G], runnerErrors: [] });
+    const a = classify({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, expectedFiles: [F, G], runnerErrors: [] });
     expect(a.problems).toEqual(["incomplete discovery: 1 expected file(s) not reported"]);
     expect(fileVerdict(F, [a]).outcome).toBe("blocking");
   });
@@ -120,18 +160,18 @@ describe("review round 1 (V1 to V4)", () => {
   it("V1: absent or malformed runner-level error evidence is malformed (blocking)", () => {
     const base = { report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, expectedFiles: [F] };
     for (const runnerErrors of [undefined, null, "x", [1]]) {
-      const a = classifyAttempt({ ...base, runnerErrors } as never);
+      const a = classify({ ...base, runnerErrors } as never);
       expect(a.problems).toEqual(["malformed runner-level error evidence: absent or not a list of strings"]);
       expect(fileVerdict(F, [a]).outcome).toBe("blocking");
     }
   });
 
   it("V2: the file must appear on the first attempt too, and the expected set is required", () => {
-    const empty = classifyAttempt({ report: { testResults: [] }, exitCode: 0, expectedFiles: [], runnerErrors: [] });
+    const empty = classify({ report: { testResults: [] }, exitCode: 0, expectedFiles: [], runnerErrors: [] });
     expect(fileVerdict(F, [empty])).toMatchObject({ outcome: "blocking", reason: "attempt 1 did not report the file" });
     const onlyOther = attempt([fileResult(G, [{ name: T1, status: "passed" }])]);
     expect(fileVerdict(F, [onlyOther]).outcome).toBe("blocking");
-    const noExpected = classifyAttempt({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, runnerErrors: [] } as never);
+    const noExpected = classify({ report: { testResults: [fileResult(F, [{ name: T1, status: "passed" }])] }, exitCode: 0, runnerErrors: [] } as never);
     expect(noExpected.problems).toEqual(["malformed input: no expected file set"]);
     expect(fileVerdict(F, [noExpected]).outcome).toBe("blocking");
   });
@@ -146,7 +186,7 @@ describe("review round 1 (V1 to V4)", () => {
       { testResults: [{ name: F, status: "failed", assertionResults: [{ fullName: T1, status: "failed" }] }] },
     ];
     for (const report of cases) {
-      const a = classifyAttempt({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [] });
+      const a = classify({ report, exitCode: 1, expectedFiles: [F], runnerErrors: [] });
       expect(a.problems[0]).toMatch(/^malformed report/);
       expect(fileVerdict(F, [a]).outcome).toBe("blocking");
     }
@@ -222,7 +262,7 @@ describe("exceptions", () => {
   });
 
   it("no entry, another test's entry, or another signature is OWED", () => {
-    for (const list of [[], [entry({ test: T2 })], [entry({ signature: "Error: Hook timed out in Nms." })], [entry({ file: G })]]) {
+    for (const list of [[], [entry({ test: T2 })], [entry({ signature: "Error: Hook timed out in Nms." })], [entry({ file: "test/b.test.ts" })]]) {
       expect(applyExceptions(reclassified(), list, ctx()).kind).toBe("owed");
     }
   });

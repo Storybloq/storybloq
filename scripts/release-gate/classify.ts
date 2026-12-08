@@ -58,6 +58,15 @@ export interface AttemptInput {
    * an empty array means "captured, none". Absent or malformed blocks.
    */
   readonly runnerErrors: readonly string[];
+  /**
+   * T-570 ruling (b): the supplemental reporter's failed tests, suites and
+   * files with their TRUE messages. Required evidence; absent or malformed
+   * blocks. The JSON report is authoritative for the SET of tests and their
+   * statuses; this evidence decides each failure's kind and signature (the
+   * JSON failureMessages carry a placeholder stack for timeouts). The two are
+   * cross-checked: a failed test in one and not the other blocks.
+   */
+  readonly failureEvidence: readonly { readonly file: string; readonly scope: "test" | "suite" | "file"; readonly test: string | null; readonly messages: readonly string[] }[];
 }
 
 const TEST_STATUSES: ReadonlySet<string> = new Set(["passed", "failed", "pending", "skipped", "todo"]);
@@ -105,6 +114,14 @@ export function classifyAttempt(input: AttemptInput): AttemptResult {
     problems.push(`runner-level error(s): ${runnerErrors.map((e) => signatureOf(e)).join("; ")}`);
   }
   if (!Array.isArray((input as { expectedFiles?: unknown }).expectedFiles)) problems.push("malformed input: no expected file set");
+  const evidence = (input as { failureEvidence?: unknown }).failureEvidence;
+  const evidenceOk = Array.isArray(evidence);
+  if (!evidenceOk) problems.push("malformed failure evidence: absent or not a list (the supplemental reporter never finished)");
+  const ev = (evidenceOk ? evidence : []) as AttemptInput["failureEvidence"];
+  const evKey = (file: string, test: string) => `${file}\u0000${test}`;
+  const testEvidence = new Map<string, readonly string[]>();
+  const matched = new Set<string>();
+  for (const e of ev) if (e.scope === "test" && e.test !== null) testEvidence.set(evKey(e.file, e.test), e.messages);
   const report = input.report as { testResults?: unknown } | null;
   if (report === null || typeof report !== "object" || !Array.isArray(report.testResults)) {
     return { failures, problems: [...problems, "malformed report: no testResults array"], files: [], statuses: {} };
@@ -147,7 +164,14 @@ export function classifyAttempt(input: AttemptInput): AttemptResult {
       fileStatuses[name] = t.status;
       if (t.status !== "failed") continue;
       failedTests++;
-      const messages = t.failureMessages as string[];
+      const key = evKey(file, name);
+      const found = testEvidence.get(key);
+      if (evidenceOk && found === undefined) {
+        failures.push({ file, test: name, kind: "blocking", signature: "failure evidence missing: the JSON report has this failed test, the supplemental reporter does not" });
+        continue;
+      }
+      matched.add(key);
+      const messages = (found ?? []) as string[];
       const kind = kindOf(messages);
       const prereq = messages.some((m) => PREREQUISITE.test(m));
       failures.push({
@@ -159,10 +183,21 @@ export function classifyAttempt(input: AttemptInput): AttemptResult {
     }
     const fileMessage = typeof r.message === "string" ? r.message.trim() : "";
     // A failed file with no failed test (a worker crash, a collection error), or any file-level message: blocking.
-    if (fileMessage !== "" || (r.status === "failed" && failedTests === 0)) {
+    // A failed file with no failed test is a crash, unless the evidence names its hook or collection failure (reported below).
+    if (fileMessage !== "" || (r.status === "failed" && failedTests === 0 && !ev.some((e) => e.file === file && e.scope !== "test"))) {
       const prereq = PREREQUISITE.test(fileMessage);
       failures.push({ file, test: null, kind: "blocking", signature: (prereq ? "prerequisite: " : "") + signatureOf(fileMessage || "file failed with no failed test (crash or collection error)") });
     }
+  }
+  // The cross-check the other way, and hook or collection failures (suite and file scope): never exceptable.
+  for (const e of ev) {
+    if (e.scope === "test") {
+      if (e.test !== null && !matched.has(evKey(e.file, e.test))) failures.push({ file: e.file, test: e.test, kind: "blocking", signature: "failure evidence mismatch: the supplemental reporter has this failed test, the JSON report does not" });
+      continue;
+    }
+    const first = e.messages[0] ?? "no failure message";
+    const hook = TEST_TIMEOUT.test(first.trim()) || HOOK_TIMEOUT.test(first.trim());
+    failures.push({ file: e.file, test: null, kind: "blocking", signature: `${e.scope === "suite" ? `hook failure in "${e.test}"` : "file failure"}${hook ? " (timeout, never exceptable)" : ""}: ${signatureOf(first)}` });
   }
   if (Array.isArray(input.expectedFiles)) {
     const seen = new Set(files);

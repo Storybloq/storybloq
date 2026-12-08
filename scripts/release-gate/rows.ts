@@ -256,7 +256,7 @@ export function rowValidate(deps: Deps, bin: string): RowResult {
 // R6: the whole package, classified (change 1), with the supplemental reporter
 // ---------------------------------------------------------------------------
 
-import { classifyAttempt, fileVerdict, nextStep, rerunArgs, type AttemptResult, type FileVerdict } from "./classify.js";
+import { classifyAttempt, fileVerdict, nextStep, rerunArgs, type AttemptInput, type AttemptResult, type FileVerdict } from "./classify.js";
 import { packageRow } from "./contract.js";
 import type { ExceptionContext, ExceptionEntry } from "./exceptions.js";
 
@@ -265,6 +265,8 @@ export interface VitestRun {
   readonly exitCode: number;
   /** The supplemental reporter's list, or null when its file was absent or malformed (absent evidence, which blocks). */
   readonly runnerErrors: readonly string[] | null;
+  /** The supplemental reporter's failure evidence (true messages), or null when absent or malformed (which blocks). */
+  readonly failureEvidence: AttemptInput["failureEvidence"] | null;
 }
 
 export interface WholePackageDeps {
@@ -277,7 +279,7 @@ export interface WholePackageDeps {
 const COMPAT_ROW = /1\.16\.0/;
 
 const attemptOf = (run: VitestRun, expected: readonly string[]): AttemptResult =>
-  classifyAttempt({ report: run.report, exitCode: run.exitCode, expectedFiles: expected, runnerErrors: (run.runnerErrors ?? (undefined as unknown)) as readonly string[] });
+  classifyAttempt({ report: run.report, exitCode: run.exitCode, expectedFiles: expected, runnerErrors: (run.runnerErrors ?? (undefined as unknown)) as readonly string[], failureEvidence: (run.failureEvidence ?? (undefined as unknown)) as AttemptInput["failureEvidence"] });
 
 /**
  * R6. One whole run with both reporters, then for each file the reruns the

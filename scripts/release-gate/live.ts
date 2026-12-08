@@ -8,12 +8,12 @@
  * report and NO runner-error evidence, which the classifier blocks on.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import type { RowResult } from "./contract.js";
-import type { ExceptionContext } from "./exceptions.js";
+import { isPackageRelative, type ExceptionContext } from "./exceptions.js";
 import { runInScenario, type Scenario } from "./isolate.js";
-import { readRunnerErrors, RUNNER_ERRORS_ENV } from "./runner-errors-reporter.js";
+import { readFailureEvidence, readRunnerErrors, RUNNER_ERRORS_ENV } from "./runner-errors-reporter.js";
 import { didNotExit, exitProblem, type ExecResult, type VitestRun, type WholePackageDeps } from "./rows.js";
 
 export const LOCAL_VITEST = "node_modules/vitest/vitest.mjs";
@@ -53,14 +53,14 @@ export function liveWholePackage(s: Scenario, pkgDir: string, compat: { sb1160Cl
         cwd: pkgDir, timeoutMs, extraEnv: { ...extraEnv, [RUNNER_ERRORS_ENV]: errors },
       }));
       // A run that did not exit gives no evidence at all: no report, no runner-error list (both block).
-      if (didNotExit(r)) return { report: null, exitCode: 1, runnerErrors: null };
+      if (didNotExit(r)) return { report: null, exitCode: 1, runnerErrors: null, failureEvidence: null };
       let parsed: unknown = null;
       try {
         parsed = existsSync(report) ? JSON.parse(readFileSync(report, "utf-8")) : null;
       } catch {
         parsed = null;
       }
-      return { report: parsed, exitCode: r.status!, runnerErrors: readRunnerErrors(existsSync(errors) ? readFileSync(errors, "utf-8") : null) };
+      return { report: parsed, exitCode: r.status!, runnerErrors: readRunnerErrors(existsSync(errors) ? readFileSync(errors, "utf-8") : null), failureEvidence: readFailureEvidence(existsSync(errors) ? readFileSync(errors, "utf-8") : null) };
     },
   };
 }
@@ -69,8 +69,12 @@ export function liveWholePackage(s: Scenario, pkgDir: string, compat: { sb1160Cl
 export function liveExceptionContext(pkgDir: string, release: string, storyDir = join(pkgDir, "..", ".story")): ExceptionContext {
   return {
     release,
+    // Vitest names files by their real path (/tmp is /private/tmp on macOS), so the package directory is too.
+    packageDir: existsSync(pkgDir) ? realpathSync(pkgDir) : pkgDir,
+    // The entry's package-relative path only (exceptions.ts, File identity); anything else has no fingerprint.
     fingerprintOf: (file) => {
-      const p = isAbsolute(file) ? file : join(pkgDir, file);
+      if (!isPackageRelative(file)) return undefined;
+      const p = join(pkgDir, file);
       return existsSync(p) ? createHash("sha256").update(readFileSync(p)).digest("hex") : undefined;
     },
     issueStatus: (issue) => {

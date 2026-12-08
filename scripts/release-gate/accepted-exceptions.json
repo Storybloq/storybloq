@@ -1,4 +1,4 @@
 {
-  "note": "T-570 accepted exceptions (plan v5 section 1.4). Edited only by hand by the pen; each entry needs file, test, signature, issue, rationale, acceptedBy, release and fingerprint. Seed entries are added when the pen supplies their issue ids; an empty list is valid.",
+  "note": "T-570 accepted exceptions (plan v5 section 1.4). Edited only by hand by the pen; each entry needs file, test, signature, issue, rationale, acceptedBy, release and fingerprint. file is PACKAGE-RELATIVE with / separators (test/tooling/x.test.ts), never absolute; test is the full name, describe titles and the test title joined by single spaces; signature is the true message first line with digits as N (a test timeout reads Error: Test timed out in Nms.); fingerprint is the sha256 of that file. Seed entries are added when the pen supplies their issue ids; an empty list is valid.",
   "exceptions": []
 }

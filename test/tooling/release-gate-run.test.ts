@@ -229,7 +229,7 @@ describe("the accepted-exceptions file and R16's dependency", () => {
 
 describe("R13 and the live runners", () => {
   const ok: ExecResult = { status: 0, stdout: "", stderr: "" };
-  const passing: VitestRun = { report: { success: true, numTotalTests: 5, numPassedTests: 5 }, exitCode: 0, runnerErrors: [] };
+  const passing: VitestRun = { report: { success: true, numTotalTests: 5, numPassedTests: 5 }, exitCode: 0, runnerErrors: [], failureEvidence: [] };
 
   it("every T-577 commit an ancestor and the topology file passing alone: PASS; otherwise FAIL or INCOMPLETE", () => {
     expect(rowT577(() => ok, () => passing).status).toBe("PASS");
@@ -238,7 +238,7 @@ describe("R13 and the live runners", () => {
     expect(rowT577(() => ({ status: 128, stdout: "", stderr: "fatal: bad object" }), () => passing).status).toBe("INCOMPLETE");
     expect(rowT577(() => ok, () => ({ ...passing, runnerErrors: ["Error: x"] })).status).toBe("FAIL");
     expect(rowT577(() => ok, () => ({ ...passing, runnerErrors: null })).status).toBe("INCOMPLETE");
-    expect(rowT577(() => ok, () => ({ report: { success: true, numTotalTests: 0, numPassedTests: 0 }, exitCode: 0, runnerErrors: [] })).status).toBe("FAIL");
+    expect(rowT577(() => ok, () => ({ report: { success: true, numTotalTests: 0, numPassedTests: 0 }, exitCode: 0, runnerErrors: [], failureEvidence: [] })).status).toBe("FAIL");
     let ran = "";
     rowT577(() => ok, (f) => ((ran = f), passing));
     expect(ran).toBe(T577_TOPOLOGY_TEST);
@@ -259,13 +259,13 @@ describe("R13 and the live runners", () => {
     const fixture = ["--config", join(F, "vitest.config.mjs"), "--root", F];
     const w = liveWholePackage(s, PKG, { sb1160Cli: "/nonexistent" });
     const boom = w.runVitest(["boom"], fixture);
-    expect(boom).toMatchObject({ exitCode: 1, runnerErrors: ["Error: escaped outside any test"], report: { success: true, numPassedTests: 1 } });
-    expect(w.runVitest(["clean"], fixture)).toMatchObject({ exitCode: 0, runnerErrors: [] });
+    expect(boom).toMatchObject({ exitCode: 1, runnerErrors: ["Error: escaped outside any test"], report: { success: true, numPassedTests: 1 }, failureEvidence: [] });
+    expect(w.runVitest(["clean"], fixture)).toMatchObject({ exitCode: 0, runnerErrors: [], failureEvidence: [] });
     const killed = liveWholePackage(s, PKG, { sb1160Cli: "/nonexistent" }, 50).runVitest(["clean"], fixture);
-    expect(killed).toEqual({ report: null, exitCode: 1, runnerErrors: null });
+    expect(killed).toEqual({ report: null, exitCode: 1, runnerErrors: null, failureEvidence: null });
   }, 300_000);
 
-  it("the exception context: fingerprints by absolute or relative path, issue status from the ledger by id or display id", () => {
+  it("the exception context: fingerprints by package-relative path only, issue status from the ledger by id or display id", () => {
     const story = tmp("story");
     mkdirSync(join(story, "issues"));
     writeFileSync(join(story, "issues", "i-abc.json"), JSON.stringify({ id: "i-abc", displayId: "ISS-9001", status: "open" }));
@@ -276,7 +276,9 @@ describe("R13 and the live runners", () => {
     expect(c.issueStatus("ISS-1")).toBeUndefined();
     const rel = "scripts/release-gate/run.ts";
     expect(c.fingerprintOf(rel)).toBe(sha256(readFileSync(join(PKG, rel))));
-    expect(c.fingerprintOf(join(PKG, rel))).toBe(c.fingerprintOf(rel));
+    // Package-relative only (exceptions.ts, File identity): an absolute path has no fingerprint.
+    expect(c.fingerprintOf(join(PKG, rel))).toBeUndefined();
+    expect(c.fingerprintOf("../storybloq/scripts/release-gate/run.ts")).toBeUndefined();
     expect(c.fingerprintOf("nope.ts")).toBeUndefined();
   });
 });

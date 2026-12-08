@@ -57,6 +57,7 @@ describe("npm-registry fetch gating (ISS-777)", () => {
   let originalHome: string | undefined;
   let originalCI: string | undefined;
   let originalNoNotifier: string | undefined;
+  let originalGlobalDir: string | undefined;
   let originalFetch: typeof globalThis.fetch;
   let fetchSpy: ReturnType<typeof vi.fn>;
 
@@ -74,7 +75,10 @@ describe("npm-registry fetch gating (ISS-777)", () => {
     originalHome = process.env.HOME;
     originalCI = process.env.CI;
     originalNoNotifier = process.env.NO_UPDATE_NOTIFIER;
+    // The cache lives under STORYBLOQ_GLOBAL_DIR when that is set; these rows expect it under the temp HOME.
+    originalGlobalDir = process.env.STORYBLOQ_GLOBAL_DIR;
     process.env.HOME = tempHome;
+    delete process.env.STORYBLOQ_GLOBAL_DIR;
     delete process.env.CI;
     delete process.env.NO_UPDATE_NOTIFIER;
     originalFetch = globalThis.fetch;
@@ -90,6 +94,8 @@ describe("npm-registry fetch gating (ISS-777)", () => {
     else process.env.CI = originalCI;
     if (originalNoNotifier === undefined) delete process.env.NO_UPDATE_NOTIFIER;
     else process.env.NO_UPDATE_NOTIFIER = originalNoNotifier;
+    if (originalGlobalDir === undefined) delete process.env.STORYBLOQ_GLOBAL_DIR;
+    else process.env.STORYBLOQ_GLOBAL_DIR = originalGlobalDir;
     rmSync(tempHome, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
@@ -179,6 +185,7 @@ describe("refreshUpdateCache + the armed-through-body fetch cap (T-502)", () => 
   let originalHome: string | undefined;
   let originalCI: string | undefined;
   let originalNoNotifier: string | undefined;
+  let originalGlobalDir: string | undefined;
   let originalFetch: typeof globalThis.fetch;
 
   function writeCacheFile(fetchedAt: number, latestVersion = "1.0.0"): void {
@@ -192,7 +199,10 @@ describe("refreshUpdateCache + the armed-through-body fetch cap (T-502)", () => 
     originalHome = process.env.HOME;
     originalCI = process.env.CI;
     originalNoNotifier = process.env.NO_UPDATE_NOTIFIER;
+    // The cache lives under STORYBLOQ_GLOBAL_DIR when that is set; these rows expect it under the temp HOME.
+    originalGlobalDir = process.env.STORYBLOQ_GLOBAL_DIR;
     process.env.HOME = tempHome;
+    delete process.env.STORYBLOQ_GLOBAL_DIR;
     delete process.env.CI;
     delete process.env.NO_UPDATE_NOTIFIER;
     originalFetch = globalThis.fetch;
@@ -203,7 +213,7 @@ describe("refreshUpdateCache + the armed-through-body fetch cap (T-502)", () => 
   // network suppression checks in later tests sharing the worker.
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    for (const [key, value] of [["HOME", originalHome], ["CI", originalCI], ["NO_UPDATE_NOTIFIER", originalNoNotifier]] as const) {
+    for (const [key, value] of [["HOME", originalHome], ["CI", originalCI], ["NO_UPDATE_NOTIFIER", originalNoNotifier], ["STORYBLOQ_GLOBAL_DIR", originalGlobalDir]] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }

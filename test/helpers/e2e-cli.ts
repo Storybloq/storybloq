@@ -104,12 +104,19 @@ export class E2ECliFixture {
    * XDG_CONFIG_HOME plus the caller's `extra`; nothing is inherited from the parent process. For call sites that
    * must stay hermetic (no ambient GIT_CONFIG_COUNT/KEY_N/VALUE_N or GIT_CONFIG_PARAMETERS, no client identity
    * variables), so the caller names every variable the child sees, PATH included. `extra` cannot widen the
-   * isolation boundary: the protected keys are refused, as in env().
+   * isolation boundary: the protected keys and the git escape variables (GIT_DIR, GIT_WORK_TREE, ...) are refused.
    */
   minimalEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     for (const key of PROTECTED_ENV_VARS) {
       if (Object.prototype.hasOwnProperty.call(extra, key)) {
         throw new Error(`E2ECliFixture.minimalEnv(): overriding ${key} is not permitted -- it is isolation-critical.`);
+      }
+    }
+    // E2: env() removes the git escape variables; here they would come only from `extra`, so they are refused, or a
+    // GIT_DIR or GIT_WORK_TREE could point the child's git at a real checkout behind a form the scanner trusts.
+    for (const key of GIT_ESCAPE_VARS) {
+      if (Object.prototype.hasOwnProperty.call(extra, key)) {
+        throw new Error(`E2ECliFixture.minimalEnv(): ${key} is not permitted -- it would point git outside the fixture.`);
       }
     }
     return {

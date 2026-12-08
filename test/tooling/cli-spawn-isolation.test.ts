@@ -29,6 +29,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUnisolatedCliSpawner } from "../helpers/cli-spawn-scan.js";
 import { E2ECliFixture } from "../helpers/e2e-cli.js";
+import { GIT_ESCAPE_VARS } from "../helpers/git-fixture.js";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -118,6 +119,18 @@ describe("E2ECliFixture.minimalEnv (E1)", () => {
       expect(() => f.minimalEnv({ HOME: "/elsewhere" })).toThrow(/HOME is not permitted/);
     } finally {
       keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+      await f.cleanup();
+    }
+  });
+});
+
+describe("E2ECliFixture.minimalEnv refuses the git escape variables (E2)", () => {
+  it("an explicit GIT_DIR, GIT_WORK_TREE or any other git escape cannot get out through this form", async () => {
+    const f = await E2ECliFixture.create();
+    try {
+      expect(GIT_ESCAPE_VARS).toEqual(expect.arrayContaining(["GIT_DIR", "GIT_WORK_TREE"]));
+      for (const key of GIT_ESCAPE_VARS) expect(() => f.minimalEnv({ PATH: "/usr/bin", [key]: "/real/checkout/.git" }), key).toThrow(new RegExp(`${key} is not permitted`));
+    } finally {
       await f.cleanup();
     }
   });

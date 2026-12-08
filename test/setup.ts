@@ -81,6 +81,18 @@ clearAmbientProjectRoot();
 // that directory. Cleared once per file, not per test: a test that sets it on
 // purpose keeps it for its own duration.
 delete process.env.CLAUDE_CONFIG_DIR;
+/**
+ * Suite reliability: one real macrotask after every test. Vitest's runner moves from one synchronous test to the
+ * next on microtasks only, so the worker never reads its RPC replies during a chain of synchronous tests; a chain
+ * longer than vitest's 60 s RPC timeout ends in `[vitest-worker]: Timeout calling "onTaskUpdate"` (measured: one
+ * 160 s block across 67 tests in t538-s5a-variants, alone). With this yield only a single test over 60 s can.
+ * setImmediate is captured here, at load, before any test file runs: a test that leaves fake timers on (whose
+ * default set fakes setImmediate) must not turn the yield into a hook timeout. Registered first in this file, so
+ * under vitest's default "stack" hook order it runs after every other afterEach of the run.
+ */
+const realSetImmediate = globalThis.setImmediate;
+afterEach(() => new Promise<void>((done) => { realSetImmediate(done); }));
+
 beforeEach(clearAmbientClientIdentity);
 afterEach(clearAmbientClientIdentity);
 beforeEach(clearAmbientGitRepository);

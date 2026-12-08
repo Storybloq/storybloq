@@ -16,7 +16,7 @@
  */
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -176,6 +176,7 @@ export class E2ECliFixture {
    * a test builds there), never a real checkout: an absolute value with no ".." segment whose real path, resolved
    * through its longest existing prefix (symlinks followed, nothing created), is strictly inside the root's real path
    * by separator-aware containment. A relative value is refused because git would resolve it against the child's cwd.
+   * An existing target must also be plain (I1, below): checked when minimalEnv() is called, not again at the spawn.
    */
   private assertContainedGitPath(key: string, value: string): void {
     const refuse = (why: string): never => {
@@ -185,6 +186,23 @@ export class E2ECliFixture {
     if (value.split(/[\\/]/).includes("..")) refuse('a ".." segment');
     const rel = relative(realpathSync(this.root), realPrefix(value));
     if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) refuse("it would point git outside the fixture");
+    // I1: path containment is not repository containment. Git follows some FILE CONTENTS to other places, so an
+    // existing target must be a plain, self-contained one: a GIT_DIR or GIT_COMMON_DIR is a real directory (not a
+    // `gitdir:` file) with no `commondir` and no `objects` symlink; no object store (theirs or GIT_OBJECT_DIRECTORY)
+    // borrows through `info/alternates`. GIT_INDEX_FILE names a file whose content names no other repository, and
+    // GIT_WORK_TREE a directory git only checks files out to. A path that does not exist yet has no content.
+    const st = lstatSync(value, { throwIfNoEntry: false });
+    if (st === undefined) return;
+    const has = (...parts: string[]) => lstatSync(join(value, ...parts), { throwIfNoEntry: false }) !== undefined;
+    if (key === "GIT_DIR" || key === "GIT_COMMON_DIR") {
+      if (!st.isDirectory()) refuse("it is not a plain git directory (a gitfile can name a repository anywhere)");
+      if (has("commondir")) refuse("its commondir file can name a repository anywhere");
+      if (lstatSync(join(value, "objects"), { throwIfNoEntry: false })?.isSymbolicLink()) refuse("its objects directory is a symlink");
+      if (has("objects", "info", "alternates")) refuse("its object store borrows through info/alternates");
+    } else if (key === "GIT_OBJECT_DIRECTORY") {
+      if (!st.isDirectory()) refuse("it is not a directory");
+      if (has("info", "alternates")) refuse("its object store borrows through info/alternates");
+    }
   }
 
   /** Registers a captured child result with the F6 notice-pattern registry. */

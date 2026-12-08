@@ -24,7 +24,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -212,6 +212,30 @@ describe("E2ECliFixture.minimalEnv accepts a git escape variable only inside the
     }));
   it("a sibling path sharing the root's prefix throws", () =>
     withFixture((f) => expect(() => env(f, `${f.root}-sibling/.git`)).toThrow(/GIT_DIR is not permitted -- it would point git outside/)));
+  it("a contained gitfile naming a repository outside throws (I1)", () =>
+    withFixture((f, outside) => {
+      mkdirSync(join(outside, ".git"));
+      mkdirSync(join(f.root, "wt"));
+      writeFileSync(join(f.root, "wt", ".git"), `gitdir: ${join(outside, ".git")}\n`);
+      expect(() => env(f, join(f.root, "wt", ".git"))).toThrow(/GIT_DIR is not permitted -- it is not a plain git directory/);
+    }));
+  it("contained linked-worktree metadata whose commondir names a repository outside throws (I1)", () =>
+    withFixture((f, outside) => {
+      mkdirSync(join(f.root, "wtmeta"), { recursive: true });
+      writeFileSync(join(f.root, "wtmeta", "commondir"), `${join(outside, ".git")}\n`);
+      expect(() => env(f, join(f.root, "wtmeta"))).toThrow(/GIT_DIR is not permitted -- its commondir file/);
+      expect(() => f.minimalEnv({ GIT_COMMON_DIR: join(f.root, "wtmeta") })).toThrow(/GIT_COMMON_DIR is not permitted -- its commondir file/);
+    }));
+  it("an object store borrowing through info/alternates, or a symlinked objects directory, throws (I1)", () =>
+    withFixture((f, outside) => {
+      mkdirSync(join(f.root, "r", ".git", "objects", "info"), { recursive: true });
+      writeFileSync(join(f.root, "r", ".git", "objects", "info", "alternates"), `${outside}\n`);
+      expect(() => env(f, join(f.root, "r", ".git"))).toThrow(/GIT_DIR is not permitted -- its object store borrows/);
+      expect(() => f.minimalEnv({ GIT_OBJECT_DIRECTORY: join(f.root, "r", ".git", "objects") })).toThrow(/GIT_OBJECT_DIRECTORY is not permitted -- its object store borrows/);
+      mkdirSync(join(f.root, "s", ".git"), { recursive: true });
+      symlinkSync(outside, join(f.root, "s", ".git", "objects"));
+      expect(() => env(f, join(f.root, "s", ".git"))).toThrow(/GIT_DIR is not permitted -- its objects directory is a symlink/);
+    }));
   it("a relative value throws, even when the parent's cwd is the fixture root", () =>
     withFixture((f) => {
       vi.spyOn(process, "cwd").mockReturnValue(f.root);

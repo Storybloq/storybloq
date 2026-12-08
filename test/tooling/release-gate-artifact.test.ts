@@ -15,6 +15,7 @@ import {
   REQUIRED_PACK_PATHS, rowPacked, rowRegistry, runBoardPackage, runNpm, sha512Integrity, smokeBins, type Packument, type RegistryFetcher,
 } from "../../scripts/release-gate/artifact.js";
 import { liveDeps } from "../../scripts/release-gate/rows.js";
+import { runR11Child } from "../helpers/release-gate-r11-child.js";
 import { ROWS, rowsFor, type GateReport } from "../../scripts/release-gate/contract.js";
 
 /** A complete-PASS candidate report: every required candidate row once, PASS. */
@@ -209,27 +210,21 @@ describe("the installed-package probes", () => {
 });
 
 describe("R11 and R14 on this checkout's build", () => {
+  // The row runs in a child process (test/fixtures/release-gate-r11/child.ts): the gate's synchronous
+  // npm and copy helpers then block that child, not this test worker's event loop.
   it("R11 end to end: pack, install offline, bins, MCP inventory, skill payload, test:board-package; then R14 with an injected registry serving the same tarball", async () => {
-    const version = (JSON.parse(readFileSync(join(PKG, "package.json"), "utf-8")) as { version: string }).version;
-    const s = scenario();
-    const checkout = liveDeps(PKG, { ...s.env });
-    const r11 = await rowPacked(s, { pkgDir: PKG, name: "@storybloq/storybloq", version, checkout });
-    expect(r11.row.status, r11.row.detail.join("\n")).toBe("PASS");
-    expect(r11.row.detail.some((d) => /^test:board-package against the install: \d+ passed, 0 failed$/.test(d))).toBe(true);
-    expect(r11.row.detail.some((d) => /^MCP on the install: \d+ tools/.test(d))).toBe(true);
-    expect(verifyDecoys(s).failures).toEqual([]);
-    const tarball = readFileSync(join(s.root, "pack", `storybloq-storybloq-${version}.tgz`));
-    expect(sha512Integrity(tarball)).toBe(r11.digest);
-
-    const s2 = scenario();
-    const report = fullReport(r11.digest!);
-    const fetcher: RegistryFetcher = {
-      packument: async () => ({ "dist-tags": { latest: "1.16.0" }, versions: { [version]: { dist: { integrity: r11.digest!, tarball: "https://registry.npmjs.org/x.tgz" } } } }),
-      tarball: async () => tarball,
-    };
-    const r14 = await rowRegistry(s2, { fetcher, name: "@storybloq/storybloq", version, digest: r11.digest!, report, latestBeforePromotion: "1.16.0", pkgDir: PKG, checkout: liveDeps(PKG, { ...s2.env }) });
-    expect(r14.status, r14.detail.join("\n")).toBe("PASS");
-    expect(r14.detail).toContain("the fetched tarball's sha512 equals the candidate digest");
+    const out = await runR11Child(PKG);
+    const line = out.stdout.split("\n").find((l) => l.startsWith("R11CHILD "));
+    expect(line, out.stderr.slice(-2000)).toBeDefined();
+    expect(out.code).toBe(0);
+    const r = JSON.parse(line!.slice("R11CHILD ".length)) as { r11: { status: string; detail: string[] }; digest: string | null; decoys: string[]; tarballDigest: string | null; r14: { status: string; detail: string[] } | null };
+    expect(r.r11.status, r.r11.detail.join("\n")).toBe("PASS");
+    expect(r.r11.detail.some((d) => /^test:board-package against the install: \d+ passed, 0 failed$/.test(d))).toBe(true);
+    expect(r.r11.detail.some((d) => /^MCP on the install: \d+ tools/.test(d))).toBe(true);
+    expect(r.decoys).toEqual([]);
+    expect(r.tarballDigest).toBe(r.digest);
+    expect(r.r14?.status, r.r14?.detail.join("\n")).toBe("PASS");
+    expect(r.r14?.detail).toContain("the fetched tarball's sha512 equals the candidate digest");
   }, 600_000);
 });
 

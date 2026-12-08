@@ -199,13 +199,20 @@ export function checkExpectation(before: Inventory, after: Inventory, exp: Expec
   for (const [file, check] of Object.entries(exp.text ?? {})) {
     if (before.files[file] === undefined && after.files[file] !== undefined) {
       claimed.add(file);
+      // B3: only a regular file is ever read; a new symlink is refused before any read.
+      if (after.files[file]!.type !== "file") {
+        problems.push(`${file} is a new ${after.files[file]!.type}, and only a regular file is read`);
+        continue;
+      }
       const now = readText(file);
       const why = now === null ? `${file} is unreadable` : check(null, now);
       if (why !== null) problems.push(why);
     }
   }
   for (const f of added) {
-    if (after.files[f]!.type === "symlink") problems.push(`${f} is a new symlink`);
+    if (after.files[f]!.type === "symlink") {
+      if (!(exp.text && f in exp.text)) problems.push(`${f} is a new symlink`);
+    }
     else if (!claimed.has(f)) problems.push(`${f} was created, and no create there is expected`);
   }
   // Git merge config: unchanged except the listed keys.
@@ -348,4 +355,137 @@ export function teamConfigProblem(before: Record<string, unknown>, after: Record
   const want = expectedFence(before.minCliVersion, current);
   if (after.minCliVersion !== want) return `team.minCliVersion is ${JSON.stringify(after.minCliVersion)}, expected ${JSON.stringify(want)}`;
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// B1: a created ruling, compared by value
+
+export interface RulingWant {
+  readonly text: string;
+  readonly attribution: string;
+  readonly date: string;
+  /** The `--context` given, or undefined when none was (then no narrative key). */
+  readonly context?: string;
+  /** recordedBy: the client (STORYBLOQ_CLIENT is dropped by the scenario, so "claude": client-profile.ts:41-42) and the --client-task-id. */
+  readonly recordedBy: { readonly client: string; readonly id: string };
+  /** The accepted window for acceptance.createdAt (ms since epoch). */
+  readonly createdFrom: number;
+  readonly createdTo: number;
+}
+
+/** ruling-lifecycle.ts:73-82: sha256 of [text, attribution, sorted unique scopeTags, proposesToSupersede ?? null, sorted unique proposedFor]. */
+export function rulingPayloadDigest(r: { text: string; attribution: string; scopeTags?: readonly string[]; proposesToSupersede?: string | null; proposedFor?: readonly string[] }): string {
+  const su = (v: readonly string[] | undefined) => [...new Set(v ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify([r.text, r.attribution, su(r.scopeTags), r.proposesToSupersede ?? null, su(r.proposedFor)])).digest("hex");
+}
+
+/**
+ * Null when `j` at `file` is exactly the accepted ruling both releases write
+ * for a plain create (ruling.ts:585-617, makeAcceptance ruling-lifecycle.ts:217-228):
+ * every key and every value, nested objects included, except the fresh id
+ * (r- plus 16, equal to the filename) and acceptance.createdAt (within the window).
+ */
+export function rulingProblem(j: unknown, file: string, want: RulingWant): string | null {
+  if (!isObj(j)) return "not a JSON object";
+  const id = j.id;
+  if (typeof id !== "string" || !/^r-[0-9a-z]{16}$/.test(id) || file !== join(".story", "rulings", `${id}.json`)) return `id ${String(id)} does not match ${file}`;
+  const acc = j.acceptance;
+  if (!isObj(acc)) return "acceptance is not an object";
+  const at = Date.parse(String(acc.createdAt));
+  if (typeof acc.createdAt !== "string" || !Number.isFinite(at) || at < want.createdFrom || at > want.createdTo) return `acceptance.createdAt ${String(acc.createdAt)} is outside the write`;
+  const expected: Record<string, unknown> = {
+    acceptance: {
+      attribution: want.attribution,
+      createdAt: acc.createdAt,
+      date: want.date,
+      payloadDigest: rulingPayloadDigest({ text: want.text, attribution: want.attribution, scopeTags: [], proposesToSupersede: null }),
+      recordedBy: { client: want.recordedBy.client, id: want.recordedBy.id },
+    },
+    attribution: want.attribution,
+    date: want.date,
+    id,
+    ...(want.context !== undefined ? { narrative: { context: want.context } } : {}),
+    proposesToSupersede: null,
+    recordedBy: { client: want.recordedBy.client, id: want.recordedBy.id },
+    scopeTags: [],
+    status: "accepted",
+    supersedes: null,
+    text: want.text,
+  };
+  const got = JSON.stringify(canon(j));
+  const exp = JSON.stringify(canon(expected));
+  if (got === exp) return null;
+  const diff = [...new Set([...Object.keys(j), ...Object.keys(expected)])].sort().filter((k) => JSON.stringify(canon(j[k])) !== JSON.stringify(canon(expected[k])));
+  return `differs from the expected ruling at ${diff.join(", ")}`;
+}
+
+/**
+ * B2: null when the merged journey is the shared-base record with exactly
+ * `notes` and `children` replaced by the expected values, every other field
+ * equal by value.
+ */
+export function journeyMergeProblem(base: unknown, merged: unknown, want: { notes: string; children: readonly string[] }): string | null {
+  if (!isObj(base) || !isObj(merged)) return "the base or merged journey is not a JSON object";
+  const expected: Record<string, unknown> = { ...base, notes: want.notes, children: [...want.children] };
+  const keys = [...new Set([...Object.keys(expected), ...Object.keys(merged)])].sort();
+  const bad = keys.filter((k) => JSON.stringify(canon(expected[k])) !== JSON.stringify(canon(merged[k])));
+  return bad.length === 0 ? null : `the merged journey differs from the base plus both edits at ${bad.join(", ")}`;
+}
+
+// ---------------------------------------------------------------------------
+// The exact tracked .story/.gitattributes the candidate's team setup leaves
+// (src/core/team-setup.ts:474-479): the managed block rewritten (:350-380),
+// then the journey block last (:151-156), then, when the file mentions a
+// checkpoint marker (:192-197), the checkpoint block last (:173-177). Each
+// block moves with withBlockLast (:123-131).
+
+const MANAGED_BEGIN = "# storybloq-merge-begin";
+const MANAGED_END = "# storybloq-merge-end";
+/** team-setup.ts:98-110. */
+const MANAGED_PATTERNS = [
+  "tickets/*.json merge=storybloq-json",
+  "issues/*.json merge=storybloq-json",
+  "notes/*.json merge=storybloq-json",
+  "lessons/*.json merge=storybloq-json",
+  "arrangements/*.json merge=storybloq-json",
+  "rulings/*.json merge=storybloq-json",
+  "config.json merge=storybloq-json",
+  "roadmap.json merge=storybloq-json",
+  "capabilities.json merge=storybloq-json",
+  "glossary.json merge=storybloq-json",
+];
+const escapeRe = (m: string) => m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function withBlockLast(existing: string, begin: string, end: string, lines: readonly string[]): string {
+  const marker = (m: string) => `^[^\\S\\n]*${escapeRe(m)}[^\\S\\n]*(?:\\n|$)`;
+  let cleaned = existing
+    .replace(new RegExp(`${marker(begin)}[\\s\\S]*?${marker(end)}`, "gm"), "")
+    .replace(new RegExp(marker(begin), "gm"), "")
+    .replace(new RegExp(marker(end), "gm"), "");
+  if (cleaned.length > 0 && !cleaned.endsWith("\n")) cleaned += "\n";
+  return cleaned + [begin, ...lines, end].join("\n") + "\n";
+}
+
+function withManagedBlock(existing: string): string {
+  const block = [MANAGED_BEGIN, ...MANAGED_PATTERNS, MANAGED_END].join("\n");
+  const b = existing.indexOf(MANAGED_BEGIN);
+  const e = existing.indexOf(MANAGED_END);
+  if (b !== -1 && e !== -1 && b < e) return existing.substring(0, b) + block + existing.substring(e + MANAGED_END.length);
+  let cleaned = existing;
+  if (b !== -1 || e !== -1) {
+    cleaned = cleaned.replace(new RegExp(`^[^\\S\\n]*${escapeRe(MANAGED_BEGIN)}[^\\S\\n]*\\n?`, "gm"), "");
+    cleaned = cleaned.replace(new RegExp(`^[^\\S\\n]*${escapeRe(MANAGED_END)}[^\\S\\n]*\\n?`, "gm"), "");
+  }
+  if (cleaned.length > 0 && !cleaned.endsWith("\n")) cleaned += "\n";
+  return cleaned + block + "\n";
+}
+
+/** The tracked .gitattributes after the candidate's team setup, from the text before it (null: no file). */
+export function expectedTeamSetupGitattributes(before: string | null): string {
+  let t = withManagedBlock(before ?? "");
+  t = withBlockLast(t, "# storybloq-journey-begin", "# storybloq-journey-end", ["journeys/*.json merge=binary"]);
+  if (t.includes("# storybloq-checkpoint-begin") || t.includes("# storybloq-checkpoint-end")) {
+    t = withBlockLast(t, "# storybloq-checkpoint-begin", "# storybloq-checkpoint-end", MANAGED_PATTERNS.map((l) => `${l.slice(0, l.indexOf(" "))} -merge`));
+  }
+  return t;
 }

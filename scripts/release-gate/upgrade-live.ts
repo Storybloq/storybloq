@@ -25,10 +25,10 @@
  * so journey refusals are CLI only; MCP is exercised by note create and reads.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  checkExpectation, cliRefusal, teamConfigProblem, inventoryDiff, mcpRefusal, outcomeOf, parseGitMergeConfig, sb1160Identity, takeInventory,
+  checkExpectation, cliRefusal, expectedTeamSetupGitattributes, journeyMergeProblem, rulingProblem, teamConfigProblem, inventoryDiff, mcpRefusal, outcomeOf, parseGitMergeConfig, sb1160Identity, takeInventory,
   type Expectation, type Inventory, type McpOutcome, type Step, type StepOutcome,
 } from "./upgrade.js";
 import { runInScenarioEnv, scenarioEnv, writeShim, type Scenario } from "./isolate.js";
@@ -91,7 +91,14 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
     if (m === null) throw new Error("git merge config unreadable");
     return m;
   }, DERIVED_CACHES);
-  const text = (board: string) => (rel: string) => (existsSync(join(board, rel)) ? readFileSync(join(board, rel), "utf-8") : null);
+  // B3: a text read never follows a link: only a regular file is read.
+  const text = (board: string) => (rel: string) => {
+    try {
+      return lstatSync(join(board, rel)).isFile() ? readFileSync(join(board, rel), "utf-8") : null;
+    } catch {
+      return null;
+    }
+  };
   const must = (what: string, r: ExecResult): void => {
     const p = exitProblem(what, r);
     if (p !== null) throw Object.assign(new Error(`${p.reason}: ${(r.stderr || r.stdout).trim().split("\n").slice(0, 2).join(" | ")}`), { gateStatus: p.status });
@@ -244,7 +251,7 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         if (p !== null) return { ok: false, status: p.status, detail: `${p.reason}: ${(g.stderr || g.stdout).trim().split("\n")[0] ?? ""}` };
         if (!g.stdout.includes(want)) return { ok: false, status: "FAIL", detail: `candidate ${args.join(" ")} does not show ${JSON.stringify(want)}` };
       }
-      for (const [tool, args, want] of [["storybloq_status", {}, ""], ["storybloq_ticket_get", { id: "T-002" }, "Second"]] as const) {
+      for (const [tool, args, want] of [["storybloq_status", {}, `gate-${k}`], ["storybloq_ticket_get", { id: "T-002" }, "Second"]] as const) {
         const rr = mcp(a, tool, args);
         if (rr.kind === "transport") return { ok: false, status: "INCOMPLETE", detail: `MCP ${tool}: ${rr.reason}` };
         if (rr.isError) return { ok: false, status: "FAIL", detail: `MCP ${tool} errored: ${rr.text.split("\n")[0]}` };
@@ -256,7 +263,7 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
       for (const o of [
         await write(a, "ticket update T-002 --status inprogress", () => cand(a, "ticket", "update", "T-002", "--status", "inprogress"), { changes: [{ file: t2, fields: { status: "inprogress", updatedDate: today(), displayId: legacyDisplayId("T-002") } }] }),
         await write(a, "ruling create", () => cand(a, "ruling", "create", "--text", "Candidate ruling: the release gate records this ruling to prove ordinary writes still land on an upgraded board", "--context", "Does the candidate still write rulings on a 1.16.0 board?", "--attribution", "owner-direct", "--date", "2026-12-08", "--client-task-id", "release-gate-fixture"), {
-          creates: [{ dir: ".story/rulings", count: 1, check: rulingCheck("Candidate ruling: the release gate records this ruling to prove ordinary writes still land on an upgraded board", "2026-12-08", true) }],
+          creates: [{ dir: ".story/rulings", count: 1, check: rulingCheck("Candidate ruling: the release gate records this ruling to prove ordinary writes still land on an upgraded board", "2026-12-08", "Does the candidate still write rulings on a 1.16.0 board?") }],
         }),
         await write(a, "note create (CLI)", () => cand(a, "note", "create", "--content", "candidate note", "--tags", "gate"), { creates: [{ dir: ".story/notes", count: 1, check: noteCheck("candidate note", ["gate"], nextNoteId(inv(a)), k === "team") }] }),
         await write(a, "note create (MCP)", () => mcp(a, "storybloq_note_create", { content: "mcp note" }), { creates: [{ dir: ".story/notes", count: 1, check: noteCheck("mcp note", [], nextNoteId(inv(a)), k === "team") }] }),
@@ -296,22 +303,9 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
     const nums = Object.values(i.files).flatMap((e) => [(e.json as { id?: string } | undefined)?.id, (e.json as { displayId?: string } | undefined)?.displayId]).filter((x): x is string => typeof x === "string" && /^N-\d+$/.test(x)).map((x) => Number(x.slice(2)));
     return `N-${String(Math.max(0, ...nums) + 1).padStart(3, "0")}`;
   };
-  /**
-   * A4: a created ruling has exactly the record fields both releases write
-   * (acceptance, attribution, date, id, proposesToSupersede, recordedBy,
-   * scopeTags, status, supersedes, text, plus narrative when context is given),
-   * a canonical r- id equal to its filename, status accepted, and the requested
-   * text, attribution and date.
-   */
-  const rulingCheck = (text: string, date: string, narrative: boolean) => (j: unknown, file: string) => {
-    const o = (j ?? {}) as Record<string, unknown>;
-    const want = ["acceptance", "attribution", "date", "id", ...(narrative ? ["narrative"] : []), "proposesToSupersede", "recordedBy", "scopeTags", "status", "supersedes", "text"].join(",");
-    const keys = Object.keys(o).sort().join(",");
-    if (keys !== want) return `fields ${keys}, expected ${want}`;
-    if (!/^r-[0-9a-z]{16}$/.test(String(o.id)) || file !== join(".story", "rulings", `${String(o.id)}.json`)) return `id ${String(o.id)} does not match ${file}`;
-    if (o.text !== text || o.attribution !== "owner-direct" || o.date !== date || o.status !== "accepted") return `text, attribution, date or status differ (${String(o.status)})`;
-    return null;
-  };
+  /** B1: a created ruling compared by value against the expected record (upgrade.ts rulingProblem). */
+  const rulingCheck = (text: string, date: string, context?: string) => (j: unknown, file: string) =>
+    rulingProblem(j, file, { text, attribution: "owner-direct", date, context, recordedBy: { client: "claude", id: "release-gate-fixture" }, createdFrom: Date.now() - 600_000, createdTo: Date.now() + 1_000 });
   const journeyCreate = (cwd: string, title: string) => () => cand(cwd, "journey", "create", "--title", title, "--scope", "release");
   const journeyCheck = (title: string) => (j: unknown) => {
     const o = j as Record<string, unknown>;
@@ -376,10 +370,12 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         if (!n.ok) return n;
         commitAll(a, "A: notes");
         must("git push A", git(a, ["push", "-q", "origin", "HEAD:main"]));
+        const base = inv(b).files[jf]?.json;
         const t1 = idOf(inv(b), fileOf(inv(b), "T-001"));
         const ch = await write(b, "journey update --add-child (B)", () => cand(b, "journey", "update", jid, "--add-child", "T-001"), { changes: [{ file: jf, fields: { children: [t1] } }] });
         if (!ch.ok) return ch;
         commitAll(b, "B: child");
+        const preMerge = inv(b);
         const logBefore = existsSync(log) ? readFileSync(log, "utf-8").split("\n").length : 0;
         must("git fetch B", git(b, ["fetch", "-q", "origin"]));
         const m = git(b, [...ID, "merge", "--no-edit", "origin/main"]);
@@ -387,8 +383,12 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         const calls = readFileSync(log, "utf-8").split("\n").slice(logBefore - 1).filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as { target: string; argv: string[] });
         const v6 = calls.filter((x) => x.target === c.candidate && x.argv[0] === "merge-driver" && x.argv[1] === "--protocol" && x.argv[2] === "6" && x.argv.at(-1) === jf);
         if (v6.length === 0) return { ok: false, status: "FAIL", detail: `no candidate merge-driver --protocol 6 call for ${jf} (calls: ${calls.map((x) => x.argv.slice(0, 3).join(" ")).join(", ")})` };
-        const merged = JSON.parse(readFileSync(join(b, jf), "utf-8")) as { notes?: string; children?: string[] };
-        if (merged.notes !== "from A" || JSON.stringify(merged.children) !== JSON.stringify([t1])) return { ok: false, status: "FAIL", detail: `the merged journey lost an edit: ${JSON.stringify(merged)}` };
+        // B2: the merged record is the shared base with exactly both edits; every other ledger byte is as before the merge.
+        const postMerge = inv(b);
+        const mp = journeyMergeProblem(base, postMerge.files[jf]?.json, { notes: "from A", children: [t1] });
+        if (mp !== null) return { ok: false, status: "FAIL", detail: mp };
+        const around = checkExpectation(preMerge, postMerge, { changes: [{ file: jf, fields: { notes: "from A" } }] }, text(b));
+        if (around.length > 0) return { ok: false, status: "FAIL", detail: `the merge changed more than A's edit: ${around.join("; ")}` };
         const conflicts = cand(b, "conflicts", "list", "--format", "json");
         let items: unknown = null;
         try {
@@ -401,6 +401,8 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         if (exitProblem("conflicts list", conflicts) !== null || cl?.ok !== true || cl.data?.hasConflicts !== false || cl.data.items?.length !== 0 || cl.journeyScanComplete !== true) return { ok: false, status: "FAIL", detail: `conflicts list after the merge: ${(conflicts.stderr || conflicts.stdout).trim().split("\n")[0]}` };
         const v = cand(b, "validate");
         if (exitProblem("validate", v) !== null) return { ok: false, status: "FAIL", detail: `validate after the merge: ${(v.stderr || v.stdout).trim().split("\n")[0]}` };
+        const readsAfter = inventoryDiff(postMerge, inv(b));
+        if (readsAfter.length > 0) return { ok: false, status: "FAIL", detail: `conflicts list or validate changed the board: ${readsAfter.join("; ")}` };
         return { ok: true, detail: `merged through the candidate protocol 6 driver (${v6.length} call), both edits present, no conflicts, validate clean` };
       }),
     },
@@ -443,16 +445,8 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         if (why !== null) setupWhy.push(why);
         return why === null;
       } } }],
-      text: { ".story/.gitattributes": (b, after) => {
-        for (const l of (b ?? "").split("\n").filter((x) => x.trim() !== "")) if (!after.includes(l)) return `.gitattributes lost the line ${JSON.stringify(l)}`;
-        const jb = after.indexOf("# storybloq-journey-begin");
-        const je = after.indexOf("# storybloq-journey-end");
-        const cb = after.indexOf("# storybloq-checkpoint-begin");
-        if (jb < 0 || je < jb) return ".gitattributes has no complete journey block";
-        if (cb < 0) return ".gitattributes lost the checkpoint block";
-        if (jb > cb) return "the journey block is not before the checkpoint block";
-        return null;
-      } },
+      // The exact bytes team setup writes from the text before it (upgrade.ts expectedTeamSetupGitattributes).
+      text: { ".story/.gitattributes": (b, after) => (after === expectedTeamSetupGitattributes(b) ? null : `.gitattributes is not exactly what team setup writes: ${JSON.stringify(after)}`) },
       gitConfig: v6Expect(before),
     };
   }
@@ -479,7 +473,7 @@ export function liveUpgrade(c: UpgradeContext): { prereq: () => string | null; s
         const u = await write(a, "1.16.0 ticket update T-004 --status inprogress", () => old(a, "ticket", "update", "T-004", "--status", "inprogress"), { changes: [{ file: t4, fields: { status: "inprogress", updatedDate: today(), displayId: legacyDisplayId("T-004") } }] });
         if (!u.ok) return u;
         const r = await write(a, "1.16.0 ruling create", () => old(a, "ruling", "create", "--text", "Old client ruling", "--attribution", "owner-direct", "--date", "2026-12-08", "--client-task-id", "release-gate-fixture"), {
-          creates: [{ dir: ".story/rulings", count: 1, check: rulingCheck("Old client ruling", "2026-12-08", false) }],
+          creates: [{ dir: ".story/rulings", count: 1, check: rulingCheck("Old client ruling", "2026-12-08") }],
         });
         if (!r.ok) return r;
         select(c.candidate);

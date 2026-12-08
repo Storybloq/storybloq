@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createScenario, disposeScenario, runInScenarioEnv, scenarioEnv, writeShim, type Scenario } from "../../scripts/release-gate/isolate.js";
 import {
-  checkExpectation, cliRefusal, expectedFence, inventoryDiff, mcpRefusal, MERGE_DRIVER_VERSION, parseGitMergeConfig, rowUpgradeSteps, sb1160Identity, takeInventory, teamConfigProblem, type Inventory, type Step,
+  checkExpectation, cliRefusal, expectedFence, expectedTeamSetupGitattributes, journeyMergeProblem, rulingPayloadDigest, rulingProblem, inventoryDiff, mcpRefusal, MERGE_DRIVER_VERSION, parseGitMergeConfig, rowUpgradeSteps, sb1160Identity, takeInventory, teamConfigProblem, type Inventory, type Step,
 } from "../../scripts/release-gate/upgrade.js";
 
 const dirs: string[] = [];
@@ -299,6 +299,96 @@ describe("change A review (A1, A3, A7, A8, A2)", () => {
     symlinkSync(outside, join(sc.root, "escape"));
     expect(() => writeShim(sc, join(sc.root, "escape", "d"), "x", t, log)).toThrow(/not inside the scenario/);
     expect(existsSync(join(outside, "d"))).toBe(false);
+  });
+});
+
+describe("change A review round 2 (B1, B2, B3)", () => {
+  const want = { text: "T", attribution: "owner-direct", date: "2026-12-08", context: "Q?", recordedBy: { client: "claude", id: "release-gate-fixture" }, createdFrom: 1_000, createdTo: Date.parse("2100-01-01") };
+  const good = () => ({
+    acceptance: { attribution: "owner-direct", createdAt: "2026-12-08T02:47:36.232Z", date: "2026-12-08", payloadDigest: rulingPayloadDigest({ text: "T", attribution: "owner-direct" }), recordedBy: { client: "claude", id: "release-gate-fixture" } },
+    attribution: "owner-direct", date: "2026-12-08", id: "r-w049z3erh0psmqvb", narrative: { context: "Q?" },
+    proposesToSupersede: null, recordedBy: { client: "claude", id: "release-gate-fixture" }, scopeTags: [], status: "accepted", supersedes: null, text: "T",
+  });
+  const file = ".story/rulings/r-w049z3erh0psmqvb.json";
+
+  it("B1: the exact ruling passes; the digest is the real one (1.16.0's create, captured)", () => {
+    expect(rulingProblem(good(), file, want)).toBeNull();
+    expect(rulingPayloadDigest({ text: "Old text", attribution: "owner-direct" })).toBe("7d2e4ecab9b98d819aea92337218f0b15b826fa5304626e51311dc35e89c454e");
+  });
+
+  it("B1: every value corrupted with the key set kept is a problem", () => {
+    const cases: [string, (r: ReturnType<typeof good>) => void][] = [
+      ["acceptance", (r) => ((r as Record<string, unknown>).acceptance = null)],
+      ["acceptance", (r) => (r.acceptance.payloadDigest = "0".repeat(64))],
+      ["acceptance", (r) => (r.acceptance.recordedBy.id = "other")],
+      ["acceptance", (r) => (r.acceptance.date = "2026-12-07")],
+      ["acceptance.createdAt", (r) => (r.acceptance.createdAt = "1970-01-01T00:00:00.000Z")],
+      ["recordedBy", (r) => (r.recordedBy.client = "codex")],
+      ["recordedBy", (r) => (r.recordedBy.id = "someone-else")],
+      ["narrative", (r) => (r.narrative.context = "not asked")],
+      ["narrative", (r) => ((r as Record<string, unknown>).narrative = {})],
+      ["scopeTags", (r) => ((r as Record<string, unknown>).scopeTags = ["x"])],
+      ["supersedes", (r) => ((r as Record<string, unknown>).supersedes = "r-aaaaaaaaaaaaaaaa")],
+      ["proposesToSupersede", (r) => ((r as Record<string, unknown>).proposesToSupersede = "r-aaaaaaaaaaaaaaaa")],
+      ["status", (r) => (r.status = "proposed")],
+      ["attribution", (r) => (r.attribution = "agent")],
+      ["text", (r) => (r.text = "U")],
+    ];
+    for (const [field, corrupt] of cases) {
+      const r = good();
+      corrupt(r);
+      expect(rulingProblem(r, file, want), field).toMatch(new RegExp(field.split(".")[0]!));
+    }
+    expect(rulingProblem(good(), ".story/rulings/r-0000000000000000.json", want)).toMatch(/does not match/);
+    const { narrative: _n, ...noNarrative } = good();
+    expect(rulingProblem(noNarrative, file, want)).toMatch(/narrative/);
+    expect(rulingProblem(good(), file, { ...want, context: undefined })).toMatch(/narrative/);
+  });
+
+  it("B2: the merged journey must be the base plus both edits, every other field by value", () => {
+    const base = { id: "j-0000000000000001", title: "Gate", scope: "release", children: [], createdDate: "2026-12-08" };
+    const w = { notes: "from A", children: ["t-1"] };
+    expect(journeyMergeProblem(base, { ...base, notes: "from A", children: ["t-1"] }, w)).toBeNull();
+    expect(journeyMergeProblem(base, { ...base, title: "Changed", notes: "from A", children: ["t-1"] }, w)).toMatch(/at title$/);
+    expect(journeyMergeProblem(base, { ...base, scope: "after", notes: "from A", children: ["t-1"] }, w)).toMatch(/at scope$/);
+    expect(journeyMergeProblem(base, { ...base, createdDate: "2026-01-01", notes: "from A", children: ["t-1"] }, w)).toMatch(/at createdDate$/);
+    expect(journeyMergeProblem(base, { ...base, notes: "from A", children: ["t-1"], extra: 1 }, w)).toMatch(/at extra$/);
+    expect(journeyMergeProblem(base, { ...base, children: ["t-1"] }, w)).toMatch(/at notes$/);
+    expect(journeyMergeProblem(base, { ...base, notes: "from A" }, w)).toMatch(/at children$/);
+  });
+
+  it("the tracked .gitattributes team setup writes, exactly: managed block in place, journey block, checkpoint block last", () => {
+    const managed = ["# storybloq-merge-begin", "tickets/*.json merge=storybloq-json", "# storybloq-merge-end"].join("\n");
+    const ckpt = ["# storybloq-checkpoint-begin", "tickets/*.json -merge", "# storybloq-checkpoint-end"].join("\n");
+    const before = `user-line\n${managed}\n${ckpt}\n`;
+    const after = expectedTeamSetupGitattributes(before);
+    const lines = after.split("\n");
+    expect(lines[0]).toBe("user-line");
+    expect(lines[1]).toBe("# storybloq-merge-begin");
+    expect(lines.filter((l) => l.endsWith("merge=storybloq-json"))).toHaveLength(10);
+    const jb = lines.indexOf("# storybloq-journey-begin");
+    expect(lines.slice(jb, jb + 3)).toEqual(["# storybloq-journey-begin", "journeys/*.json merge=binary", "# storybloq-journey-end"]);
+    const cb = lines.indexOf("# storybloq-checkpoint-begin");
+    expect(cb).toBeGreaterThan(jb);
+    expect(lines.slice(cb + 1, cb + 11).every((l) => l.endsWith(" -merge"))).toBe(true);
+    expect(lines.at(-2)).toBe("# storybloq-checkpoint-end");
+    expect(expectedTeamSetupGitattributes(after)).toBe(after);
+    expect(expectedTeamSetupGitattributes(null)).not.toContain("checkpoint");
+  });
+
+  it("B3: a new expected text path that is a symlink is refused and readText is never called", () => {
+    const b = board();
+    const before = takeInventory(b, noGit);
+    const outside = tmp();
+    writeFileSync(join(outside, "attrs"), "secret\n");
+    symlinkSync(join(outside, "attrs"), join(b, ".gitignore"));
+    let reads = 0;
+    const problems = checkExpectation(before, takeInventory(b, noGit), { text: { ".gitignore": () => null } }, () => {
+      reads++;
+      return "secret\n";
+    });
+    expect(reads).toBe(0);
+    expect(problems).toEqual([".gitignore is a new symlink, and only a regular file is read"]);
   });
 });
 

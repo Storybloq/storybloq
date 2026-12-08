@@ -4,17 +4,18 @@
  * Standalone temp repositories only (ISS-1220): fixture git config writes in a
  * linked worktree reach the shared `.git/config`.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   confirmHead,
   DIVERGED_MESSAGE,
-  realKnowledgeGit,
+  realKnowledgeGit as productKnowledgeGit,
   verifyKnowledgeRebase,
   verifyKnowledgeReport,
+  type KnowledgeGit,
   type KnowledgeReviewRef,
 } from "../../src/autonomous/knowledge-verify.js";
 import { KnowledgeImpactSchema, type KnowledgeImpact } from "../../src/autonomous/session-types.js";
@@ -25,6 +26,35 @@ const roots: string[] = [];
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+});
+
+/**
+ * The verifier's git calls, counted through its KnowledgeGit seam (suite reliability). Measured 2026-12-07: 1,262 in
+ * the file; per row a median of 17, p90 34, and a maximum of 68 ("keeps every pending-evidence check when the same
+ * commit also resolves...", ISS-1340). The ceilings below are about 1.5x those: a regression that multiplies the
+ * verifier's git work trips one of them, while an ordinary added call does not need a number edited.
+ */
+const VERIFIER_CALLS_PER_ROW_CEILING = 100;
+const VERIFIER_CALLS_PER_FILE_CEILING = 1900;
+let rowCalls = 0;
+let fileCalls = 0;
+function realKnowledgeGit(root: string): KnowledgeGit {
+  const g = productKnowledgeGit(root);
+  return new Proxy(g, {
+    get: (o, k) => {
+      const v = (o as unknown as Record<PropertyKey, unknown>)[k];
+      return typeof v === "function" ? (...a: unknown[]) => { rowCalls++; fileCalls++; return (v as (...x: unknown[]) => unknown).apply(o, a); } : v;
+    },
+  });
+}
+afterEach((ctx) => {
+  const n = rowCalls;
+  rowCalls = 0;
+  expect(n, `verifier git calls in "${ctx.task.name}"`).toBeLessThanOrEqual(VERIFIER_CALLS_PER_ROW_CEILING);
+});
+afterAll(() => {
+  expect(fileCalls, "verifier git calls in the file").toBeLessThanOrEqual(VERIFIER_CALLS_PER_FILE_CEILING);
+  expect(fileCalls, "the verifier's calls were counted").toBeGreaterThan(0);
 });
 
 function git(root: string, args: string[]): string {
@@ -117,8 +147,40 @@ function issue(impact: string, overrides: Record<string, unknown> = {}): string 
 const CAPS = ".story/capabilities.json";
 const TERMS = ".story/glossary.json";
 
-/** A repo with a ledger, then the implementation commit (code only). `seed` adds base records. */
-function setup(seed: (root: string) => void = () => {}): { root: string; base: string; impl: string } {
+/**
+ * The unseeded repository is built once, as a template, and every unseeded row gets a copy (suite reliability: the
+ * build is about ten git spawns). It is built with the same git() and GIT_ENV as every row. A copy shares the
+ * template's commits; no row depends on SHAs unique across rows (no module-level cache in the verifier or here).
+ * Per copy: no file names the template, the status is clean, HEAD is the implementation commit.
+ */
+let template: { readonly root: string; readonly base: string; readonly impl: string } | null = null;
+beforeAll(() => {
+  const built = buildRepo(() => {});
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "knowledge-verify-template-")));
+  cpSync(built.root, root, { recursive: true });
+  template = { root, base: built.base, impl: built.impl };
+});
+afterAll(() => {
+  if (template !== null) rmSync(template.root, { recursive: true, force: true });
+});
+function copyTemplate(): { root: string; base: string; impl: string } {
+  if (template === null) throw new Error("no template: its beforeAll failed");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "knowledge-verify-")));
+  roots.push(root);
+  cpSync(template.root, root, { recursive: true });
+  const naming = readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name)).filter((f) => readFileSync(f, "latin1").includes(template!.root));
+  expect(naming, "a copied repository names its template").toEqual([]);
+  expect(git(root, ["status", "--porcelain"]), "a copied repository shows changes").toBe("");
+  expect(git(root, ["rev-parse", "HEAD"]).trim()).toBe(template.impl);
+  return { root, base: template.base, impl: template.impl };
+}
+
+/** A repo with a ledger, then the implementation commit (code only). `seed` adds base records; unseeded is a copy. */
+function setup(seed?: (root: string) => void): { root: string; base: string; impl: string } {
+  return seed === undefined ? copyTemplate() : buildRepo(seed);
+}
+function buildRepo(seed: (root: string) => void): { root: string; base: string; impl: string } {
   const root = mkdtempSync(join(tmpdir(), "knowledge-verify-"));
   roots.push(root);
   git(root, ["init", "-q", "-b", "main"]);
@@ -168,6 +230,25 @@ async function refusal(run: ReturnType<typeof verify>): Promise<string> {
 function stamped(sha: string, overrides: Record<string, unknown> = {}): Capability {
   return cap({ checkedAt: { sha, date: DATE }, ...overrides });
 }
+
+
+describe("the template (suite reliability)", () => {
+  it("was built under the file's git isolation: every commit carries the file's own identity", () => {
+    const ids = new Set(git(template!.root, ["log", "--all", "--format=%an <%ae> %cn <%ce>"]).trim().split("\n"));
+    expect([...ids]).toEqual(["t <t@t.t> t <t@t.t>"]);
+  });
+  it("a copy is its template: refs, hooks, config, the base and implementation commits", () => {
+    const { root, base, impl } = copyTemplate();
+    const shape = (r: string) => ({
+      refs: git(r, ["for-each-ref", "--format=%(refname) %(objectname)"]),
+      hooks: readdirSync(join(r, ".git", "hooks")).sort(),
+      config: git(r, ["config", "--local", "--list"]),
+    });
+    expect(shape(root)).toEqual(shape(template!.root));
+    expect(git(root, ["rev-parse", "HEAD~1"]).trim()).toBe(base);
+    expect(git(root, ["rev-parse", "HEAD"]).trim()).toBe(impl);
+  });
+});
 
 describe("preflight", () => {
   it("is knowledge_diverged when the implementation commit left HEAD's history (branch reset)", async () => {

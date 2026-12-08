@@ -15,6 +15,7 @@ import {
   REQUIRED_PACK_PATHS, rowPacked, rowRegistry, runBoardPackage, runNpm, sha512Integrity, smokeBins, type Packument, type RegistryFetcher,
 } from "../../scripts/release-gate/artifact.js";
 import { liveDeps } from "../../scripts/release-gate/rows.js";
+import { installerStep, systemCodex } from "../../scripts/release-gate/installer.js";
 import { startGateChild, type ChildHandle } from "../helpers/release-gate-r11-child.js";
 import { ROWS, rowsFor, type GateReport } from "../../scripts/release-gate/contract.js";
 
@@ -254,6 +255,50 @@ describe("the gate child lifecycle (stand-in scripts, never the real rows)", () 
   });
 });
 
+describe("part C: the Codex installer row (stand-in installers; the real codex is never run)", () => {
+  /** A fake installed package whose dist/codex-plugin.js runs `codex` with the given argument lists, then prints the success line. */
+  const fakeInstall = (s: Scenario, calls: string[][], success = true) => {
+    const root = join(s.root, "fake-install");
+    mkdirSync(join(root, "dist"), { recursive: true });
+    mkdirSync(join(root, "skills", "storybloq"), { recursive: true });
+    writeFileSync(join(root, "skills", "storybloq", "SKILL.md"), "skill");
+    writeFileSync(join(root, "dist", "codex-plugin.js"), readFileSync(join(PKG, "test", "fixtures", "release-gate-installer", "fake-codex-plugin.cjs")));
+    writeFileSync(join(root, "dist", "calls.json"), JSON.stringify({ calls, success }));
+    return root;
+  };
+
+  it("/usr/bin and /bin carry no codex (a missing stub cannot fall through)", () => {
+    expect(systemCodex()).toEqual([]);
+  });
+
+  it("a wrong order, a missing --json or an extra call is refused by the stub, and the row FAILs", () => {
+    for (const calls of [
+      [["plugin", "add", "storybloq@storybloq-local", "--json"]],
+      [["plugin", "marketplace", "list"]],
+      [["plugin", "marketplace", "list", "--json"], ["plugin", "marketplace", "add", "/elsewhere", "--json"]],
+    ]) {
+      const s = scenario();
+      const o = installerStep(s, fakeInstall(s, calls), "1.20.0");
+      // The STUB refuses (exit 64), so the installer stops with exit 1: never reaching the call-count check.
+      expect(o.failures, JSON.stringify(calls)).toEqual([expect.stringMatching(/^installer: exit 1: Storybloq plugin: /)]);
+      expect(verifyDecoys(s).failures).toEqual([]);
+    }
+  });
+
+  it("a success line with fewer than three calls FAILs on the call log", () => {
+    const s = scenario();
+    const o = installerStep(s, fakeInstall(s, [["plugin", "marketplace", "list", "--json"]]), "1.20.0");
+    expect(o.failures).toEqual([expect.stringMatching(/^installer: the codex calls were not exactly the three expected/)]);
+  });
+
+  it("the fall-through row: with no stub the install must fail with the could-not-finish error; a success there FAILs", () => {
+    const s = scenario();
+    expect(installerStep(s, fakeInstall(s, [["plugin", "marketplace", "list", "--json"]]), "1.20.0", { stub: false })).toMatchObject({ failures: [], detail: [expect.stringMatching(/^installer fall-through/)] });
+    const s2 = scenario();
+    expect(installerStep(s2, fakeInstall(s2, [], true), "1.20.0", { stub: false }).failures).toEqual(["installer fall-through: install succeeded with no codex on the PATH"]);
+  });
+});
+
 describe("R11 and R14 on this checkout's build", () => {
   // The row runs in a child process (test/fixtures/release-gate-r11/child.ts): the gate's synchronous
   // npm and copy helpers then block that child, not this test worker's event loop.
@@ -268,6 +313,8 @@ describe("R11 and R14 on this checkout's build", () => {
     expect(r.r11.status, r.r11.detail.join("\n")).toBe("PASS");
     expect(r.r11.detail.some((d) => /^test:board-package against the install: \d+ passed, 0 failed$/.test(d))).toBe(true);
     expect(r.r11.detail.some((d) => /^MCP on the install: \d+ tools/.test(d))).toBe(true);
+    expect(r.r11.detail.some((d) => /^installer: storybloq-codex install through the scenario's codex stub, exactly 3 calls/.test(d)), r.r11.detail.join("\n")).toBe(true);
+    expect(r.r11.detail.some((d) => /^installer fall-through: no codex on/.test(d))).toBe(true);
     expect(r.decoys).toEqual([]);
     expect(r.tarballDigest).toBe(r.digest);
     expect(r.r14?.status, r.r14?.detail.join("\n")).toBe("PASS");

@@ -33,6 +33,7 @@
  * subprocess runs in the scenario's allowlisted environment with an explicit
  * binary (this node, npm's own npm-cli.js, /bin/cp); no npx.
  */
+import { installerStep } from "./installer.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
@@ -318,6 +319,16 @@ export async function probeInstalled(s: Scenario, tarball: string, ctx: { name: 
   if (payload.length > 0) failures.push(...payload);
   else detail.push(`skill payload (${SKILL_PAYLOAD_DIRS.join(", ")}) byte-identical to the candidate`);
   if (ctx.boardPackage !== false) take(runBoardPackage(s, ctx.pkgDir, inst.root));
+  // Part C: the Codex installer's isolated sub-step (R11 only; R14 runs no board package and no installer).
+  if (ctx.boardPackage !== false) {
+    const c = installerStep(s, inst.root, ctx.version);
+    const f = installerStep(s, inst.root, ctx.version, { stub: false });
+    for (const o of [c, f]) {
+      failures.push(...o.failures);
+      incomplete.push(...o.incomplete);
+      detail.push(...o.detail);
+    }
+  }
   return { failures, incomplete, detail, install };
 }
 

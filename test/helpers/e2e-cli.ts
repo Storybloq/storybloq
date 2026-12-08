@@ -130,6 +130,10 @@ export class E2ECliFixture {
       // and a fixture's global dir never holds a fresh cache: so by default no child contacts the registry. An
       // explicit override (NO_UPDATE_NOTIFIER: "" to re-enable) still wins.
       NO_UPDATE_NOTIFIER: "1",
+      // npm's own notifier is separate: every npm command (an `npm root -g` behind housekeeping's ownership check,
+      // an `npm test` baseline) starts an npm@latest check when the HOME's npm cache has no fresh stamp, and a
+      // fixture HOME never has one. Off by default; an explicit override still wins.
+      npm_config_update_notifier: "false",
       ...overrides,
       HOME: this.home,
       USERPROFILE: this.home,
@@ -168,6 +172,7 @@ export class E2ECliFixture {
     return {
       // As in env(): no child contacts the npm registry unless the caller says so (NO_UPDATE_NOTIFIER: "").
       NO_UPDATE_NOTIFIER: "1",
+      npm_config_update_notifier: "false",
       ...extra,
       HOME: this.home,
       USERPROFILE: this.home,

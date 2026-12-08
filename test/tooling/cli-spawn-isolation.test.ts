@@ -108,7 +108,7 @@ describe("CLI spawn isolation (T-577 B)", () => {
   });
 });
 
-describe("the fixture keeps every child off the npm registry (NO_UPDATE_NOTIFIER)", () => {
+describe("the fixture keeps every child off the npm registry (NO_UPDATE_NOTIFIER, npm_config_update_notifier)", () => {
   it("env() and minimalEnv() set NO_UPDATE_NOTIFIER=1 by default, whatever the parent has, and an explicit override wins", async () => {
     const f = await E2ECliFixture.create();
     const saved = process.env.NO_UPDATE_NOTIFIER;
@@ -126,6 +126,21 @@ describe("the fixture keeps every child off the npm registry (NO_UPDATE_NOTIFIER
       await f.cleanup();
     }
   });
+  it("env() and minimalEnv() turn npm's own update notifier off by default, whatever the parent has, and an explicit override wins", async () => {
+    const f = await E2ECliFixture.create();
+    const saved = process.env.npm_config_update_notifier;
+    process.env.npm_config_update_notifier = "true";
+    try {
+      expect(f.env().npm_config_update_notifier).toBe("false");
+      expect(f.minimalEnv({ PATH: "/usr/bin" }).npm_config_update_notifier).toBe("false");
+      expect(f.env({ npm_config_update_notifier: "true" }).npm_config_update_notifier).toBe("true");
+      expect(f.minimalEnv({ npm_config_update_notifier: "true" }).npm_config_update_notifier).toBe("true");
+    } finally {
+      if (saved === undefined) delete process.env.npm_config_update_notifier;
+      else process.env.npm_config_update_notifier = saved;
+      await f.cleanup();
+    }
+  });
 });
 
 describe("E2ECliFixture.minimalEnv (E1)", () => {
@@ -136,7 +151,7 @@ describe("E2ECliFixture.minimalEnv (E1)", () => {
     Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'" });
     try {
       expect(f.minimalEnv({ PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1" })).toEqual({
-        PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1", NO_UPDATE_NOTIFIER: "1",
+        PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1", NO_UPDATE_NOTIFIER: "1", npm_config_update_notifier: "false",
         HOME: f.home, USERPROFILE: f.home, CODEX_HOME: f.codexHome, STORYBLOQ_GLOBAL_DIR: f.globalDir, XDG_CONFIG_HOME: f.xdgConfigHome,
       });
       expect(() => f.minimalEnv({ HOME: "/elsewhere" })).toThrow(/HOME is not permitted/);

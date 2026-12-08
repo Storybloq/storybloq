@@ -919,7 +919,7 @@ describe("ISS-1486 D2 and D3 against the built server", () => {
     // G1 pin: the advertised set minus the withheld map equals the file, and every withheld name is one the server has.
     const plain = tmp("c1486-plain-"); cpSync(join(FIXTURE, "core"), plain, { recursive: true });
     const direct = new Client({ name: "iss1486-direct", version: "0" });
-    await direct.connect(new StdioClientTransport({ command: process.execPath, args: [join(PKG, "dist", "mcp.js")], cwd: plain, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmp("c1486-dh-"), STORYBLOQ_PROJECT_ROOT: plain }, stderr: "ignore" }));
+    await direct.connect(new StdioClientTransport({ command: process.execPath, args: [join(PKG, "dist", "mcp.js")], cwd: plain, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NO_UPDATE_NOTIFIER: "1", HOME: tmp("c1486-dh-"), STORYBLOQ_PROJECT_ROOT: plain }, stderr: "ignore" }));
     let advertised: string[];
     try { advertised = (await direct.listTools()).tools.map((x) => x.name); } finally { await direct.close(); }
     const withheld = Object.keys(withheldTools());
@@ -978,7 +978,7 @@ describe("ISS-1486 G1 and G2: the server runs through the shared launcher with o
     // Control: the unrestricted server reaches the canary (the hazard is real).
     const ctl = setUp();
     const open = new Client({ name: "iss1486-open", version: "0" });
-    await open.connect(new StdioClientTransport({ command: process.execPath, args: [join(PKG, "dist", "mcp.js")], cwd: ctl.work, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmp("c1486-oh-"), STORYBLOQ_PROJECT_ROOT: ctl.work }, stderr: "ignore" }));
+    await open.connect(new StdioClientTransport({ command: process.execPath, args: [join(PKG, "dist", "mcp.js")], cwd: ctl.work, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NO_UPDATE_NOTIFIER: "1", HOME: tmp("c1486-oh-"), STORYBLOQ_PROJECT_ROOT: ctl.work }, stderr: "ignore" }));
     try { await open.callTool({ name: "storybloq_node_init", arguments: { node: "canary" } }); } finally { await open.close(); }
     expect(existsSync(join(ctl.canary, ".story"))).toBe(true);
     // The launched server: the tool is not registered, so neither call reaches the canary.

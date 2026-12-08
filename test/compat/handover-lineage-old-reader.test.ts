@@ -32,7 +32,7 @@ afterAll(() => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-const env = () => ({ HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig") });
+const env = () => ({ HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"), NO_UPDATE_NOTIFIER: "1" });
 
 function old(root: string, args: readonly string[]): unknown {
   const out = execFileSync(bin, [...args], { cwd: root, encoding: "utf8", env: env(), timeout: 60_000 });

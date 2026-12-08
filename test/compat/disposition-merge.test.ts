@@ -38,7 +38,7 @@ function run(bin: string, cwd: string, home: string, ...args: string[]) {
     cwd,
     encoding: "utf-8",
     timeout: 60_000,
-    env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" },
+    env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", NO_UPDATE_NOTIFIER: "1" },
   });
 }
 

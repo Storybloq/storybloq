@@ -242,7 +242,7 @@ describe("ISS-1448 (X1): the published 1.16.0 reads a board after resolve, compa
   const bin = dists[0] ? dirname(dists[0].bin) : "";
   function old(...args: string[]) {
     const home = join(root, ".old-home");
-    const r = spawnSync(join(bin, "storybloq"), args, { cwd: root, encoding: "utf-8", timeout: 60_000, env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home } });
+    const r = spawnSync(join(bin, "storybloq"), args, { cwd: root, encoding: "utf-8", timeout: 60_000, env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, NO_UPDATE_NOTIFIER: "1" } });
     if (r.error) throw r.error;
     return r;
   }

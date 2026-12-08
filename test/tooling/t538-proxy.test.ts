@@ -702,7 +702,18 @@ describe("staging the build context", { timeout: 90_000 }, () => {
     writeFileSync(join(root, "package-lock.json"), "{}");
     return root;
   };
-  const stage = (root: string, dest: string, cwd: string): number | null => spawnSync(process.execPath, [join(root, "scripts", "eval-container", "stage-context.mjs"), dest], { cwd, encoding: "utf8", timeout: 80_000 }).status;
+  /**
+   * The script runs `npm pack`: its npm keeps its cache, config and logs in a temp folder, offline and with npm's own
+   * update notifier off, so the child neither contacts the registry nor writes to the developer's ~/.npm.
+   */
+  const sealedNpm = (): Record<string, string> => {
+    const d = temp();
+    return {
+      npm_config_cache: join(d, "cache"), npm_config_userconfig: join(d, "npmrc"), npm_config_globalconfig: join(d, "npmrc-global"),
+      npm_config_logs_dir: join(d, "logs"), npm_config_offline: "true", npm_config_update_notifier: "false",
+    };
+  };
+  const stage = (root: string, dest: string, cwd: string): number | null => spawnSync(process.execPath, [join(root, "scripts", "eval-container", "stage-context.mjs"), dest], { cwd, encoding: "utf8", timeout: 80_000, env: { ...process.env, ...sealedNpm() } }).status;
   const expectStaged = (ctx: string): void => {
     expect(readdirSync(ctx).sort()).toEqual([...NAMES, "pkg"].sort());
     expect(readFileSync(join(ctx, "pkg", "package-lock.json"), "utf8")).toBe("{}");

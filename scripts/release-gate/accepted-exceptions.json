@@ -1,0 +1,4 @@
+{
+  "note": "T-570 accepted exceptions (plan v5 section 1.4). Edited only by hand by the pen; each entry needs file, test, signature, issue, rationale, acceptedBy, release and fingerprint. Seed entries are added when the pen supplies their issue ids; an empty list is valid.",
+  "exceptions": []
+}

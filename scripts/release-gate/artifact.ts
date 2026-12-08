@@ -35,7 +35,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { rowsFor, type GateReport, type RowResult } from "./contract.js";
@@ -327,13 +327,13 @@ const verdict = (id: string, r: { failures: string[]; incomplete: string[]; deta
 });
 
 /** R11: pack, check, install, probe. Returns the row and the digest the report records. */
-export async function rowPacked(s: Scenario, ctx: { pkgDir: string; name: string; version: string; checkout: Deps; cacheSource?: string }): Promise<{ row: RowResult; digest: string | null }> {
+export async function rowPacked(s: Scenario, ctx: { pkgDir: string; name: string; version: string; checkout: Deps; cacheSource?: string }): Promise<{ row: RowResult; digest: string | null; tarball?: string }> {
   const seed = seedNpmCache(s, ctx.cacheSource);
   if (!seed.ok) return { row: { id: "R11", status: seed.status, detail: seed.detail }, digest: null };
   const pack = packCandidate(s, ctx.pkgDir, { name: ctx.name, version: ctx.version });
   if (!pack.ok || !pack.tarball) return { row: { id: "R11", status: pack.ok ? "INCOMPLETE" : pack.status, detail: pack.detail }, digest: null };
   const probed = await probeInstalled(s, pack.tarball, ctx);
-  return { row: verdict("R11", { ...probed, detail: [...pack.detail, ...seed.detail, ...probed.detail] }), digest: pack.digest ?? null };
+  return { row: verdict("R11", { ...probed, detail: [...pack.detail, ...seed.detail, ...probed.detail] }), digest: pack.digest ?? null, tarball: pack.tarball };
 }
 
 // ---------------------------------------------------------------------------
@@ -376,6 +376,9 @@ export function candidateEvidence(report: GateReport | null, digest: string): st
   if (report.phase !== "candidate") return `the report is for phase ${report.phase}`;
   if (report.exitCode !== 0) return `the candidate report is not a complete PASS (exit ${report.exitCode})`;
   if (report.digest !== digest) return `the candidate report names digest ${String(report.digest).slice(0, 27)}..., not this one`;
+  // N4: the isolation result is required evidence, and must be clean.
+  if (!Array.isArray(report.isolation)) return "the candidate report records no isolation result";
+  if (report.isolation.length > 0) return `the candidate run changed a protected decoy: ${report.isolation.join("; ")}`;
   // L1: the exit code is a summary, not evidence. Every required candidate row of the
   // canonical contract must appear exactly once, and PASS.
   const rows = Array.isArray(report.rows) ? report.rows : [];
@@ -429,4 +432,17 @@ export async function rowRegistry(s: Scenario, ctx: {
   writeFileSync(file, bytes);
   const probed = await (ctx.probe ?? probeInstalled)(s, file, { name: ctx.name, version: ctx.version, pkgDir: ctx.pkgDir, checkout: ctx.checkout, boardPackage: false });
   return verdict("R14", { ...probed, detail: [...detail, ...probed.detail] });
+}
+
+/**
+ * N3: keeps the checked tarball OUTSIDE the scenario (which is disposed) in
+ * the report directory, and verifies the COPY's bytes against the digest. The
+ * owner's upload publishes exactly this file.
+ */
+export function keepTarball(tarball: string, reportDir: string, digest: string, commit: string): { path: string } | { error: string } {
+  mkdirSync(reportDir, { recursive: true });
+  const dest = join(reportDir, `${commit.slice(0, 10)}-${basename(tarball)}`);
+  copyFileSync(tarball, dest);
+  const got = sha512Integrity(readFileSync(dest));
+  return got === digest ? { path: dest } : { error: `the kept copy ${dest} does not match the digest` };
 }

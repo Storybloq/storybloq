@@ -19,7 +19,7 @@ import { ROWS, rowsFor, type GateReport } from "../../scripts/release-gate/contr
 
 /** A complete-PASS candidate report: every required candidate row once, PASS. */
 const fullReport = (digest: string, over: Partial<GateReport> = {}): GateReport => ({
-  phase: "candidate", commit: "c", digest, longTimeout: [], exitCode: 0, summary: "",
+  phase: "candidate", commit: "c", digest, longTimeout: [], exitCode: 0, summary: "", isolation: [],
   rows: rowsFor("candidate").filter((x) => x.required).map((x) => ({ ...x, status: "PASS" as const, detail: [] })),
   ...over,
 });

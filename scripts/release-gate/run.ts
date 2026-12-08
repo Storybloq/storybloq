@@ -24,14 +24,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { candidateEvidence, liveRegistryFetcher, rowPacked, rowRegistry } from "./artifact.js";
+import { candidateEvidence, keepTarball, liveRegistryFetcher, probeInstalled, rowPacked, rowRegistry } from "./artifact.js";
 import { buildReport, renderMarkdown, rowsFor, type GateReport, type Phase, type RowResult } from "./contract.js";
 import { ACCEPTED_EXCEPTIONS_FILE, isInside, readAcceptedExceptions, rowOwnerEvidence, rowUpgrade } from "./evidence.js";
 import { createScenario, disposeScenario, runInScenario, verifyDecoys, type Scenario } from "./isolate.js";
 import { liveExceptionContext, liveWholePackage, rowT577 } from "./live.js";
 import {
   liveDeps, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, rowIdentity, rowMcp, rowQuiet, rowReference,
-  rowSkillMirror, rowTypecheck, rowValidate, rowVersions, rowWholePackage, type ExecResult,
+  exitProblem, rowSkillMirror, rowTypecheck, rowValidate, rowVersions, rowWholePackage, type ExecResult, type McpProbe,
 } from "./rows.js";
 
 /** The previous release: its version and the commit that released it (there is no v1.16.0 tag). */
@@ -98,7 +98,7 @@ export const NEEDS_BUILD = new Set(["R5", "R9", "R10", "R11", "R12"]);
  * build dependency, and builds the report. Any runner that throws is
  * INCOMPLETE with its message (never a crash that loses the report).
  */
-export async function runGate(phase: Phase, runners: Readonly<Record<string, () => Promise<RowResult> | RowResult>>, meta: { commit: string; digest: () => string | null }): Promise<GateReport> {
+export async function runGate(phase: Phase, runners: Readonly<Record<string, () => Promise<RowResult> | RowResult>>, meta: { commit: string; digest: () => string | null; isolation: () => readonly string[] }): Promise<GateReport> {
   const results: RowResult[] = [];
   let built = phase === "registry";
   for (const spec of rowsFor(phase)) {
@@ -117,7 +117,8 @@ export async function runGate(phase: Phase, runners: Readonly<Record<string, () 
     if (spec.id === "R4") built = r.status === "PASS";
     results.push(r);
   }
-  return buildReport({ phase, commit: meta.commit, digest: meta.digest(), results });
+  // N4: the protected decoys are checked AFTER every row; a violation is a required FAIL.
+  return buildReport({ phase, commit: meta.commit, digest: meta.digest(), results, isolation: meta.isolation() });
 }
 
 /** The previous release's copy of a file (null when it did not exist then). */
@@ -126,19 +127,64 @@ function previousText(git: (args: readonly string[]) => ExecResult, file: string
   return r.status === 0 && !r.error ? r.stdout : null;
 }
 
+type ProbeResult = Awaited<ReturnType<typeof probeInstalled>>;
+const MCP_PREFIX = "MCP on the install: ";
+
+/** The MCP part of a probe of the REGISTRY install, as R9 (null: the probe never ran). */
+export function mcpFromProbe(p: ProbeResult | null): RowResult {
+  if (p === null) return { id: "R9", status: "INCOMPLETE", detail: ["the registry install was never probed (R14 stopped before the probe)"] };
+  const pick = (xs: readonly string[]) => xs.filter((d) => d.startsWith(MCP_PREFIX));
+  const [failures, incomplete, detail] = [pick(p.failures), pick(p.incomplete), pick(p.detail)];
+  if (failures.length > 0) return { id: "R9", status: "FAIL", detail: failures };
+  if (incomplete.length > 0) return { id: "R9", status: "INCOMPLETE", detail: incomplete };
+  if (detail.length === 0) return { id: "R9", status: "INCOMPLETE", detail: ["the registry probe reported nothing about MCP"] };
+  return { id: "R9", status: "PASS", detail };
+}
+
+/**
+ * N2: the registry phase's R9 and R14 from ONE registry run. Whichever row
+ * runs first starts it; the probe of the registry install is captured
+ * structurally and R9 is derived from it, R14 is the run's own row.
+ */
+export function registryRows(runRegistry: (probe: typeof probeInstalled) => Promise<RowResult>, probe: typeof probeInstalled = probeInstalled): { R9: () => Promise<RowResult>; R14: () => Promise<RowResult> } {
+  let once: Promise<{ r14: RowResult; r9: RowResult }> | null = null;
+  const go = () =>
+    (once ??= (async () => {
+      let captured: ProbeResult | null = null;
+      const r14 = await runRegistry(async (...a: Parameters<typeof probeInstalled>) => (captured = await probe(...a)));
+      return { r14, r9: mcpFromProbe(captured) };
+    })());
+  return { R9: async () => (await go()).r9, R14: async () => (await go()).r14 };
+}
+
+/**
+ * N5: R9 on a fresh board only when `init` exited 0 (the shared exit rule);
+ * otherwise R9 is FAIL or INCOMPLETE and the probe never starts.
+ */
+export async function rowMcpOnBoard(init: () => ExecResult, probe: () => Promise<RowResult> | RowResult): Promise<RowResult> {
+  const bad = exitProblem("storybloq init on the probe board", init());
+  if (bad !== null) return { id: "R9", status: bad.status, detail: [`${bad.reason}; the MCP probe did not start`] };
+  return probe();
+}
+
 /** The live runners for a phase, all inside scenario `s`. */
-export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string | null; longTimeout: string[] }): Record<string, () => Promise<RowResult> | RowResult> {
+export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string | null; longTimeout: string[]; artifact: { path: string; digest: string } | null }): Record<string, () => Promise<RowResult> | RowResult> {
   const deps = liveDeps(o.pkgDir, { ...s.env });
   const cli = join(o.pkgDir, "dist", "cli.js");
   const git = (args: readonly string[]) => deps.exec("git", args, { timeoutMs: 60_000 });
   const exceptions = readAcceptedExceptions(deps.readText(ACCEPTED_EXCEPTIONS_FILE));
-  const board = () => {
-    const dir = join(s.root, `board-${Math.random().toString(36).slice(2, 8)}`);
-    mkdirSync(dir, { recursive: true });
-    runInScenario(s, cli, ["init", "--name", "release-gate"], { cwd: dir, timeoutMs: 120_000 });
-    return dir;
+  const boardDir = join(s.root, `board-${Math.random().toString(36).slice(2, 8)}`);
+  const initBoard = (): ExecResult => {
+    mkdirSync(boardDir, { recursive: true });
+    const r = runInScenario(s, cli, ["init", "--name", "release-gate"], { cwd: boardDir, timeoutMs: 120_000 });
+    return { status: r.status, stdout: String(r.stdout ?? ""), stderr: String(r.stderr ?? ""), ...(r.error ? { error: `${(r.error as NodeJS.ErrnoException).code ?? r.error.name}: ${r.error.message}` } : {}) };
   };
-  let r14: RowResult | null = null;
+  const registry = registryRows((probe) => {
+    // parseGateArgs already refused unless --allow-registry and a complete passing candidate report.
+    const report = o.candidateReport!;
+    state.digest = report.digest;
+    return rowRegistry(s, { fetcher: liveRegistryFetcher({ allowNetwork: "registry" }), name: PACKAGE_NAME, version: o.version, digest: report.digest!, report, latestBeforePromotion: PREVIOUS_RELEASE.version, pkgDir: o.pkgDir, checkout: deps, probe });
+  });
   return {
     R1: () => rowQuiet(deps, { forceLoad: o.forceLoad }),
     R2: () => rowIdentity(deps, { phase: o.phase, version: o.phase === "pre-bump" ? undefined : o.version }),
@@ -154,20 +200,18 @@ export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string
     },
     R7: () => rowReference(deps),
     R8: () => rowSkillMirror(deps),
-    R9: async () => {
-      if (o.phase === "registry") {
-        // In the registry phase R9 is the MCP probe R14 runs on the REGISTRY install.
-        const line = r14?.detail.find((d) => d.includes("MCP on the install"));
-        if (!r14 || !line) return { id: "R9", status: "INCOMPLETE", detail: ["R14 did not reach the MCP probe on the registry install"] };
-        return { id: "R9", status: line.startsWith("FAIL") ? "FAIL" : line.startsWith("INCOMPLETE") ? "INCOMPLETE" : "PASS", detail: [line] };
-      }
-      return rowMcp(deps, liveMcpProbe(cli, board(), { ...s.env }));
-    },
+    // Registry phase: R9 is the MCP probe of the REGISTRY install, from the one registry run (N2).
+    R9: () => (o.phase === "registry" ? registry.R9() : rowMcpOnBoard(initBoard, () => rowMcp(deps, liveMcpProbe(cli, boardDir, { ...s.env }) as McpProbe))),
     R10: () => rowValidate(deps, cli),
     R11: async () => {
       const r = await rowPacked(s, { pkgDir: o.pkgDir, name: PACKAGE_NAME, version: o.version, checkout: deps });
       state.digest = r.digest;
-      return r.row;
+      if (r.row.status !== "PASS" || !r.digest || !r.tarball) return r.row;
+      // N3: the checked tarball outlives the scenario: kept in the report directory, its COPY verified against the digest.
+      const kept = keepTarball(r.tarball, o.reportDir, r.digest, git(["rev-parse", "HEAD"]).stdout.trim());
+      if ("error" in kept) return { id: "R11", status: "FAIL", detail: [...r.row.detail, kept.error] };
+      state.artifact = { path: kept.path, digest: r.digest };
+      return { ...r.row, detail: [...r.row.detail, `the checked tarball is kept at ${kept.path} (its bytes match ${r.digest.slice(0, 20)}...); upload exactly this file`] };
     },
     R12: () => rowVersions(deps, {
       version: o.version,
@@ -177,13 +221,7 @@ export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string
       skillMarker: liveSkillMarker(s, cli, o.version),
     }),
     R13: () => rowT577(git, (file) => liveWholePackage(s, o.pkgDir, { sb1160Cli: o.sb1160Cli ?? "" }).runVitest([file], [])),
-    R14: async () => {
-      // parseGateArgs already refused unless --allow-registry and a complete passing candidate report.
-      const report = o.candidateReport!;
-      r14 = await rowRegistry(s, { fetcher: liveRegistryFetcher({ allowNetwork: "registry" }), name: PACKAGE_NAME, version: o.version, digest: report.digest!, report, latestBeforePromotion: PREVIOUS_RELEASE.version, pkgDir: o.pkgDir, checkout: deps });
-      state.digest = report.digest;
-      return r14;
-    },
+    R14: () => registry.R14(),
     R15: () => rowOwnerEvidence(o.evidenceDir, { checkout: resolve(o.pkgDir, ".."), commit: git(["rev-parse", "HEAD"]).stdout.trim(), digest: state.digest, exceptions }),
     R16: () => rowUpgrade(),
   };
@@ -207,11 +245,11 @@ export async function main(argv: readonly string[], pkgDir: string): Promise<num
   }
   const s = createScenario(`gate-${o.phase}`);
   try {
-    const state = { digest: null as string | null, longTimeout: [] as string[] };
+    const state = { digest: null as string | null, longTimeout: [] as string[], artifact: null as { path: string; digest: string } | null };
     const deps = liveDeps(pkgDir, { ...s.env });
     const commit = deps.exec("git", ["rev-parse", "HEAD"]).stdout.trim();
-    const report = await runGate(o.phase, liveRunners(o, s, state), { commit, digest: () => state.digest });
-    const full: GateReport = { ...report, longTimeout: [...state.longTimeout] };
+    const report = await runGate(o.phase, liveRunners(o, s, state), { commit, digest: () => state.digest, isolation: () => verifyDecoys(s).failures });
+    const full: GateReport = { ...report, longTimeout: [...state.longTimeout], artifact: state.artifact };
     const npm = deps.exec(process.execPath, [join(process.execPath, "..", "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"), "--version"]);
     const path = writeReport(o.reportDir, full, { decoys: verifyDecoys(s), npmVersion: npm.status === 0 ? npm.stdout.trim() : null });
     process.stdout.write(renderMarkdown(full) + `\nreport: ${path}\n${full.summary}\n`);

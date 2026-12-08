@@ -5,7 +5,7 @@
  * a fixture. No whole package runs here; the registry is never contacted.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,9 @@ import {
   CLIENT_CHECK_KINDS, EXCEPTIONS_KIND, readAcceptedExceptions, REAL_BOARD_KIND, rowOwnerEvidence, rowUpgrade, sha256,
 } from "../../scripts/release-gate/evidence.js";
 import { liveExceptionContext, liveWholePackage, rowT577, T577_COMMITS, T577_TOPOLOGY_TEST } from "../../scripts/release-gate/live.js";
-import { parseGateArgs, runGate, NEEDS_BUILD, type GateOptions } from "../../scripts/release-gate/run.js";
+import { mcpFromProbe, parseGateArgs, registryRows, rowMcpOnBoard, runGate, NEEDS_BUILD, type GateOptions } from "../../scripts/release-gate/run.js";
+import { candidateEvidence, keepTarball, sha512Integrity } from "../../scripts/release-gate/artifact.js";
+import { isInside } from "../../scripts/release-gate/evidence.js";
 import type { ExecResult, VitestRun } from "../../scripts/release-gate/rows.js";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
@@ -37,9 +39,10 @@ const tmp = (label: string) => {
   return d;
 };
 const D = "sha512-candidate";
+const clean = () => [] as string[];
 const C = "a".repeat(40);
 const fullReport = (over: Partial<GateReport> = {}): GateReport => ({
-  phase: "candidate", commit: C, digest: D, longTimeout: [], exitCode: 0, summary: "",
+  phase: "candidate", commit: C, digest: D, longTimeout: [], exitCode: 0, summary: "", isolation: [],
   rows: rowsFor("candidate").filter((x) => x.required).map((x) => ({ ...x, status: "PASS" as const, detail: [] })),
   ...over,
 });
@@ -96,7 +99,7 @@ describe("runGate", () => {
 
   it("every row PASS: exit 0, and the success line says phase success is not release approval", async () => {
     const { runners } = all("candidate");
-    const r = await runGate("candidate", runners, { commit: C, digest: () => D });
+    const r = await runGate("candidate", runners, { commit: C, digest: () => D, isolation: clean });
     expect(r.exitCode).toBe(0);
     expect(r.summary).toBe("phase candidate: every required row passed (phase success, not release approval)");
     expect(r.digest).toBe(D);
@@ -104,19 +107,19 @@ describe("runGate", () => {
 
   it("the phases carry their contract rows; registry is R1, R2, R9, R14", async () => {
     expect(rowsFor("registry").map((r) => r.id)).toEqual(["R1", "R2", "R9", "R14"]);
-    expect((await runGate("pre-bump", all("pre-bump").runners, { commit: C, digest: () => null })).rows.map((r) => r.id)).toEqual(["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R13"]);
+    expect((await runGate("pre-bump", all("pre-bump").runners, { commit: C, digest: () => null, isolation: clean })).rows.map((r) => r.id)).toEqual(["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R13"]);
   });
 
   it("the registry phase has no build row, so R9 (which reads an install) still runs there", async () => {
     const { runners, called } = all("registry");
-    const r = await runGate("registry", runners, { commit: C, digest: () => D });
+    const r = await runGate("registry", runners, { commit: C, digest: () => D, isolation: clean });
     expect(called).toEqual(["R1", "R2", "R9", "R14"]);
     expect(r.exitCode).toBe(0);
   });
 
   it("R4 not passing: every row that reads the build is INCOMPLETE and never run", async () => {
     const { runners, called } = all("candidate", { R4: () => ({ id: "R4", status: "FAIL", detail: ["x"] }) });
-    const r = await runGate("candidate", runners, { commit: C, digest: () => null });
+    const r = await runGate("candidate", runners, { commit: C, digest: () => null, isolation: clean });
     for (const id of NEEDS_BUILD) {
       expect(r.rows.find((x) => x.id === id)).toMatchObject({ status: "INCOMPLETE", detail: ["not run: R4 (build) did not pass"] });
       expect(called).not.toContain(id);
@@ -125,14 +128,14 @@ describe("runGate", () => {
   });
 
   it("a row that throws, a missing runner, or one answering for another row is INCOMPLETE; OWED gives 2, INCOMPLETE alone gives 3", async () => {
-    const throws = await runGate("pre-bump", all("pre-bump", { R7: () => { throw new Error("boom"); } }).runners, { commit: C, digest: () => null });
+    const throws = await runGate("pre-bump", all("pre-bump", { R7: () => { throw new Error("boom"); } }).runners, { commit: C, digest: () => null, isolation: clean });
     expect(throws.rows.find((x) => x.id === "R7")).toMatchObject({ status: "INCOMPLETE", detail: ["the row threw: boom"] });
     expect(throws.exitCode).toBe(3);
     const { runners } = all("pre-bump");
     delete (runners as Record<string, unknown>).R8;
-    expect((await runGate("pre-bump", runners, { commit: C, digest: () => null })).rows.find((x) => x.id === "R8")).toMatchObject({ status: "INCOMPLETE", detail: ["no runner for this row"] });
-    expect((await runGate("pre-bump", all("pre-bump", { R7: () => pass("R8") }).runners, { commit: C, digest: () => null })).rows.find((x) => x.id === "R7")?.status).toBe("INCOMPLETE");
-    const owed = await runGate("candidate", all("candidate", { R15: () => ({ id: "R15", status: "OWED", detail: [] }) }).runners, { commit: C, digest: () => D });
+    expect((await runGate("pre-bump", runners, { commit: C, digest: () => null, isolation: clean })).rows.find((x) => x.id === "R8")).toMatchObject({ status: "INCOMPLETE", detail: ["no runner for this row"] });
+    expect((await runGate("pre-bump", all("pre-bump", { R7: () => pass("R8") }).runners, { commit: C, digest: () => null, isolation: clean })).rows.find((x) => x.id === "R7")?.status).toBe("INCOMPLETE");
+    const owed = await runGate("candidate", all("candidate", { R15: () => ({ id: "R15", status: "OWED", detail: [] }) }).runners, { commit: C, digest: () => D, isolation: clean });
     expect(owed.exitCode).toBe(2);
     expect(owed.summary).not.toMatch(/passed/);
   });
@@ -278,5 +281,110 @@ describe("the entry's own boundaries (source)", () => {
       expect(code, f).not.toMatch(/["'`](publish|dist-tag|npx)["'`]/);
       expect(code, f).not.toMatch(/["'`]mcp["'`]\s*,\s*["'`]add["'`]/);
     }
+  });
+});
+
+describe("change 4 review (N1 to N5)", () => {
+  const item = (kind: string) => JSON.stringify({ kind, commit: C, digest: D, outcome: "pass", recordedBy: "owner", recordedAt: "2026-12-08" });
+  const fillAll = (dir: string) => {
+    for (const k of [...CLIENT_CHECK_KINDS, REAL_BOARD_KIND]) writeFileSync(join(dir, `${k}.json`), item(k));
+  };
+  const none = { entries: [], sha256: "e" };
+
+  it("N1: containment is by real path; '..' and '../x' are outside, a child named '..evidence' is inside", () => {
+    const checkout = tmp("checkout");
+    expect(isInside(join(checkout, "..evidence"), checkout)).toBe(true);
+    expect(isInside(join(checkout, ".."), checkout)).toBe(false);
+    expect(isInside(join(checkout, "..", "x"), checkout)).toBe(false);
+    expect(isInside(join(checkout, "a", "not-yet", "deeper"), checkout)).toBe(true);
+    const outside = tmp("outside");
+    symlinkSync(checkout, join(outside, "link"));
+    expect(isInside(join(outside, "link", "ev"), checkout)).toBe(true);
+  });
+
+  it("N1: an evidence directory that is a symlink into the checkout FAILs", () => {
+    const checkout = tmp("checkout");
+    mkdirSync(join(checkout, "ev"));
+    fillAll(join(checkout, "ev"));
+    const link = join(tmp("outside"), "evidence");
+    symlinkSync(join(checkout, "ev"), link);
+    expect(rowOwnerEvidence(link, { checkout, commit: C, digest: D, exceptions: none })).toMatchObject({ status: "FAIL", detail: [expect.stringMatching(/inside the candidate checkout/)] });
+  });
+
+  it("N1: a single evidence file that is a symlink into the checkout FAILs", () => {
+    const checkout = tmp("checkout");
+    const dir = tmp("evidence");
+    fillAll(dir);
+    writeFileSync(join(checkout, "planted.json"), item(REAL_BOARD_KIND));
+    rmSync(join(dir, `${REAL_BOARD_KIND}.json`));
+    symlinkSync(join(checkout, "planted.json"), join(dir, `${REAL_BOARD_KIND}.json`));
+    expect(rowOwnerEvidence(dir, { checkout, commit: C, digest: D, exceptions: none })).toMatchObject({ status: "FAIL", detail: [expect.stringMatching(/real-board-upgrade\.json resolves inside the candidate checkout/)] });
+  });
+
+  it("N1: an evidence directory named '..evidence' inside the checkout FAILs", () => {
+    const checkout = tmp("checkout");
+    mkdirSync(join(checkout, "..evidence"));
+    fillAll(join(checkout, "..evidence"));
+    expect(rowOwnerEvidence(join(checkout, "..evidence"), { checkout, commit: C, digest: D, exceptions: none }).status).toBe("FAIL");
+    expect(parseGateArgs(["--phase", "pre-bump", "--evidence", join(PKG, "..", "..evidence")], PKG, tmp("home"))).toMatchObject({ refused: expect.stringMatching(/evidence directory .* inside the candidate checkout/) });
+  });
+
+  const probeOf = (over: Partial<{ failures: string[]; incomplete: string[]; detail: string[] }> = {}) => ({ failures: [], incomplete: [], detail: ["MCP on the install: 140 tools"], ...over });
+  const pass = (id: string): RowResult => ({ id, status: "PASS", detail: [] });
+
+  it("N2: a successful registry phase exits 0, with ONE registry run feeding R9 and R14", async () => {
+    let runs = 0;
+    const rows = registryRows(async (probe) => {
+      runs++;
+      await probe(undefined as never, "x.tgz", undefined as never);
+      return pass("R14");
+    }, (async () => probeOf()) as never);
+    const r = await runGate("registry", { R1: () => pass("R1"), R2: () => pass("R2"), R9: rows.R9, R14: rows.R14 }, { commit: C, digest: () => D, isolation: clean });
+    expect(r.rows.find((x) => x.id === "R9")).toMatchObject({ status: "PASS", detail: ["MCP on the install: 140 tools"] });
+    expect(r.exitCode).toBe(0);
+    expect(runs).toBe(1);
+  });
+
+  it("N2: R9 from the registry probe: MCP failure FAILs, MCP incomplete is INCOMPLETE, a probe that never ran is INCOMPLETE", () => {
+    expect(mcpFromProbe(probeOf({ failures: ["MCP on the install: tools/list failed"] })).status).toBe("FAIL");
+    expect(mcpFromProbe(probeOf({ failures: ["bins: missing"] })).status).toBe("PASS");
+    expect(mcpFromProbe(probeOf({ incomplete: ["MCP on the install: did not exit"] })).status).toBe("INCOMPLETE");
+    expect(mcpFromProbe(probeOf({ detail: [] })).status).toBe("INCOMPLETE");
+    expect(mcpFromProbe(null).status).toBe("INCOMPLETE");
+  });
+
+  it("N3: the checked tarball is kept outside the scenario and its copy verified against the digest", () => {
+    const src = join(tmp("scenario"), "storybloq-storybloq-1.20.0.tgz");
+    writeFileSync(src, "tarball bytes");
+    const dir = join(tmp("reports"), "r");
+    const kept = keepTarball(src, dir, sha512Integrity(Buffer.from("tarball bytes")), C) as { path: string };
+    expect(kept.path).toBe(join(dir, `${C.slice(0, 10)}-storybloq-storybloq-1.20.0.tgz`));
+    expect(readFileSync(kept.path, "utf-8")).toBe("tarball bytes");
+    rmSync(src);
+    expect(existsSync(kept.path)).toBe(true);
+    writeFileSync(src, "other");
+    expect(keepTarball(src, dir, sha512Integrity(Buffer.from("tarball bytes")), C)).toMatchObject({ error: expect.stringMatching(/does not match the digest/) });
+  });
+
+  it("N4: a protected-decoy violation is a required FAIL, and such a report (or one with no isolation result) is not candidate evidence", async () => {
+    const runners = Object.fromEntries(rowsFor("candidate").map((x) => [x.id, () => pass(x.id)]));
+    const r = await runGate("candidate", runners, { commit: C, digest: () => D, isolation: () => ["isolation: the protected decoy .claude.json changed"] });
+    expect(r.exitCode).toBe(1);
+    expect(r.summary).toMatch(/^phase candidate: FAILED isolation \(1 protected decoy\(s\) changed\)/);
+    expect(candidateEvidence({ ...r, exitCode: 0 }, D)).toMatch(/changed a protected decoy/);
+    const { isolation: _drop, ...noIsolation } = fullReport();
+    expect(candidateEvidence(noIsolation as GateReport, D)).toBe("the candidate report records no isolation result");
+    expect(candidateEvidence(fullReport(), D)).toBeNull();
+  });
+
+  it("N5: R9 starts the MCP probe only after init exited 0", async () => {
+    let probed = 0;
+    const probe = () => (probed++, pass("R9"));
+    expect(await rowMcpOnBoard(() => ({ status: 1, stdout: "", stderr: "x" }), probe)).toMatchObject({ status: "FAIL", detail: [expect.stringMatching(/init on the probe board exited 1; the MCP probe did not start/)] });
+    expect(await rowMcpOnBoard(() => ({ status: null, stdout: "", stderr: "", error: "ETIMEDOUT: x" }), probe)).toMatchObject({ status: "INCOMPLETE" });
+    expect(await rowMcpOnBoard(() => ({ status: 143, stdout: "", stderr: "", error: "ETIMEDOUT: x" }), probe)).toMatchObject({ status: "INCOMPLETE" });
+    expect(probed).toBe(0);
+    expect(await rowMcpOnBoard(() => ({ status: 0, stdout: "", stderr: "" }), probe)).toMatchObject({ status: "PASS" });
+    expect(probed).toBe(1);
   });
 });

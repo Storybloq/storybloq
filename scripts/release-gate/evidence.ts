@@ -19,8 +19,8 @@
  * outcome "fail": FAIL.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve, isAbsolute } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, isAbsolute, sep } from "node:path";
 import type { RowResult } from "./contract.js";
 import { parseExceptions, type ExceptionEntry } from "./exceptions.js";
 
@@ -31,10 +31,29 @@ export const EXCEPTIONS_KIND = "exception-acceptances";
 
 export const ACCEPTED_EXCEPTIONS_FILE = "scripts/release-gate/accepted-exceptions.json";
 
-/** True when `inner` is `outer` or inside it (both resolved). */
+/** The real path of `p`: symlinks resolved for the longest existing prefix, the rest appended. */
+export function realish(p: string): string {
+  let head = resolve(p);
+  const rest: string[] = [];
+  while (!existsSync(head)) {
+    const parent = dirname(head);
+    if (parent === head) break;
+    rest.unshift(basename(head));
+    head = parent;
+  }
+  return join(existsSync(head) ? realpathSync(head) : head, ...rest);
+}
+
+/**
+ * True when `inner` is `outer` or inside it, by REAL path (N1): symlinks are
+ * resolved on both sides, and only "..", or ".." followed by a separator, is
+ * outside (a child named "..evidence" is inside).
+ */
 export function isInside(inner: string, outer: string): boolean {
-  const rel = relative(resolve(outer), resolve(inner));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  const rel = relative(realish(outer), realish(inner));
+  if (rel === "") return true;
+  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) return false;
+  return true;
 }
 
 export const sha256 = (text: string | Buffer): string => createHash("sha256").update(text).digest("hex");
@@ -101,6 +120,8 @@ export function rowOwnerEvidence(dir: string, ctx: { checkout: string; commit: s
       owed.push(`${kind}: no evidence`);
       continue;
     }
+    // N1: each evidence FILE is checked by its real path too; a link into the checkout is refused.
+    if (isInside(join(dir, `${kind}.json`), ctx.checkout)) return { id: "R15", status: "FAIL", detail: [`the evidence file ${kind}.json resolves inside the candidate checkout; owner evidence must live outside it`] };
     const item = parseItem(readFileSync(join(dir, `${kind}.json`), "utf-8"), kind);
     if (typeof item === "string") malformed.push(`${kind}: malformed (${item})`);
     else if (item.commit !== ctx.commit || item.digest !== ctx.digest) owed.push(`${kind}: invalidated (recorded for ${item.commit.slice(0, 10)} / ${item.digest.slice(0, 20)}..., the candidate is ${ctx.commit.slice(0, 10)} / ${ctx.digest.slice(0, 20)}...)`);

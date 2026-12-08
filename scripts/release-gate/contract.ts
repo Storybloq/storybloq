@@ -40,6 +40,10 @@ export interface GateReport {
   readonly longTimeout: readonly string[];
   readonly exitCode: 0 | 1 | 2 | 3;
   readonly summary: string;
+  /** N4: protected-decoy violations seen in the run's scenario; any makes the report a FAIL and unacceptable as evidence. */
+  readonly isolation?: readonly string[];
+  /** N3: the checked tarball kept outside the checkout, by path, with its digest. */
+  readonly artifact?: { readonly path: string; readonly digest: string } | null;
 }
 
 /** The rows of plan v5 II.2; R16 stays INCOMPLETE until the upgrade rows (slice 2) land. */
@@ -80,6 +84,7 @@ export function buildReport(input: {
   results: readonly RowResult[];
   longTimeout?: readonly string[];
   rows?: readonly RowSpec[];
+  isolation?: readonly string[];
 }): GateReport {
   const specs = rowsFor(input.phase, input.rows);
   const byId = new Map<string, RowResult>();
@@ -89,13 +94,17 @@ export function buildReport(input: {
     byId.set(r.id, r);
   }
   const rows = specs.map((s) => ({ ...s, ...(byId.get(s.id) ?? { id: s.id, status: "INCOMPLETE" as const, detail: ["no result recorded"] }) }));
-  const exitCode = exitCodeOf(rows.filter((r) => r.required).map((r) => r.status));
+  const isolation = [...(input.isolation ?? [])];
+  // N4: an isolation violation is a required FAIL whatever the rows say.
+  const exitCode = isolation.length > 0 ? 1 : exitCodeOf(rows.filter((r) => r.required).map((r) => r.status));
   const count = (st: RowStatus) => rows.filter((r) => r.required && r.status === st).length;
   const summary =
-    exitCode === 0
+    isolation.length > 0
+      ? `phase ${input.phase}: FAILED isolation (${isolation.length} protected decoy(s) changed): ${isolation.join("; ")}`
+      : exitCode === 0
       ? `phase ${input.phase}: every required row passed (phase success, not release approval)`
       : `phase ${input.phase}: NOT PASSED (${count("FAIL")} fail, ${count("OWED")} owed, ${count("INCOMPLETE")} incomplete)`;
-  return { phase: input.phase, commit: input.commit, digest: input.digest ?? null, rows, longTimeout: [...(input.longTimeout ?? [])], exitCode, summary };
+  return { phase: input.phase, commit: input.commit, digest: input.digest ?? null, rows, longTimeout: [...(input.longTimeout ?? [])], exitCode, summary, isolation };
 }
 
 /**

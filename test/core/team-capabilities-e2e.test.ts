@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, symlinkSync, chmodSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -195,57 +195,47 @@ describe("ISS-753/ISS-758: CLI error paths propagate a nonzero process exit code
 });
 
 describe("ISS-736: update banner stays out of non-interactive stderr", () => {
-  function warmCacheHome(): string {
-    const home = mkdtempSync(join(tmpdir(), "banner-home-"));
-    const cacheDir = join(home, ".claude", "storybloq");
-    mkdirSync(cacheDir, { recursive: true });
-    const cacheFile = join(cacheDir, "update-check.json");
+  // T-577 B: each row has its own E2ECliFixture, and the warmed stale cache is seeded where the CLI reads it: the
+  // fixture's STORYBLOQ_GLOBAL_DIR (ISS-1492: updateCacheDir() prefers it over HOME). A cache under a separate HOME
+  // was never read while the fixture's STORYBLOQ_GLOBAL_DIR was set, so these rows proved nothing about the banner.
+  let bannerFx: E2ECliFixture;
+  beforeEach(async () => { bannerFx = await E2ECliFixture.create(); });
+  afterEach(async () => { await bannerFx.cleanup(); });
+
+  function warmCache(): void {
+    mkdirSync(bannerFx.globalDir, { recursive: true });
+    const cacheFile = join(bannerFx.globalDir, "update-check.json");
     // latestVersion far above the baked version; fetchedAt fresh (24h TTL).
     writeFileSync(cacheFile, JSON.stringify({ latestVersion: "99.0.0", fetchedAt: Date.now() }) + "\n");
     // Housekeeping's unawaited background registry fetch overwrites this file
     // within a single run when online (observed live); writeCache is
     // best-effort, so a read-only file keeps the fixture authoritative.
     chmodSync(cacheFile, 0o444);
-    return home;
   }
 
   // spawnSync (NOT execFileSync): stderr must be observable on exit-0 paths
   // too; execFileSync exposes it only via the thrown error object, which made
   // the first version of these assertions vacuously pass on any build.
-  //
-  // ISS-1091: DELIBERATE EXCEPTION TO F12, not a bypass -- these tests exist
-  // specifically to seed a controlled, non-fixture HOME with a pre-warmed
-  // stale update-check cache; the update-banner assertions below depend on
-  // that exact HOME, so fixture.env({HOME: home}) (which correctly keeps
-  // REJECTING a HOME override, per F12) cannot be used here. Instead this
-  // takes the fixture's isolated CODEX_HOME/STORYBLOQ_GLOBAL_DIR/
-  // XDG_CONFIG_HOME (via fixture.env()) and
-  // overrides only HOME/USERPROFILE on the resulting object, rather than
-  // going through fixture.env()'s own override parameter (which rejects a
-  // HOME override outright, by design, to stop a call site from silently
-  // widening its OWN isolation boundary -- not applicable here, since this
-  // reuses the fixture's other isolated paths and only swaps in a second,
-  // equally-scratch HOME of its own).
-  function runWithHome(home: string, cwd: string, ...args: string[]): { status: number | null; stderr: string } {
+  function runBanner(cwd: string, ...args: string[]): { status: number | null; stderr: string } {
     const r = spawnSync("node", [cliPath, ...args], {
       cwd,
       encoding: "utf-8",
-      env: { ...fixture.env(), HOME: home, USERPROFILE: home },
+      env: bannerFx.env(),
     });
-    fixture.recordResult({ stdout: r.stdout ?? "", stderr: r.stderr ?? "" });
+    bannerFx.recordResult({ stdout: r.stdout ?? "", stderr: r.stderr ?? "" });
     return { status: r.status, stderr: r.stderr ?? "" };
   }
 
   it("piped status emits no banner despite a warmed stale cache", () => {
-    const home = warmCacheHome();
+    warmCache();
     const dir = createTeamProject(bakedVersion);
-    const r = runWithHome(home, dir, "status");
+    const r = runBanner(dir, "status");
     expect(r.status).toBe(0);
     expect(r.stderr).not.toMatch(/is available|99\.0\.0/i);
   });
 
   it("merge-driver invocation emits no banner despite a warmed stale cache", () => {
-    const home = warmCacheHome();
+    warmCache();
     const stage = mkdtempSync(join(tmpdir(), "banner-md-"));
     const ticket = JSON.stringify({ id: "T-001", title: "t", description: "", type: "task", status: "open", phase: "p0", order: 10, createdDate: "2026-01-01", completedDate: null, blockedBy: [], parentTicket: null }) + "\n";
     const mk = (name: string, content: string) => {
@@ -256,7 +246,7 @@ describe("ISS-736: update banner stays out of non-interactive stderr", () => {
     const base = mk("base.json", ticket);
     const ours = mk("ours.json", ticket);
     const theirs = mk("theirs.json", ticket);
-    const r = runWithHome(home, stage, "merge-driver", base, ours, theirs, "tickets/T-001.json");
+    const r = runBanner(stage, "merge-driver", base, ours, theirs, "tickets/T-001.json");
     expect(r.stderr).not.toMatch(/is available|99\.0\.0/i);
   });
 });

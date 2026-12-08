@@ -40,7 +40,6 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/core/iss1492-update-cache-dir.test.ts",
   "test/core/process-identity-env.test.ts",
   "test/core/skill-version-marker.test.ts",
-  "test/core/team-capabilities-e2e.test.ts",
   "test/tooling/continuity-run.test.ts",
   "test/tooling/continuity-signed-in.test.ts",
   "test/tooling/iss1486-continuity-launch.test.ts",
@@ -48,8 +47,8 @@ const FROZEN_UNISOLATED: readonly string[] = [
   "test/tooling/t538-s5a-fault-entry.test.ts",
 ];
 /** The second pin (Y4): the count and the sha256 of the sorted list joined by newlines. */
-const FROZEN_COUNT = 11;
-const FROZEN_DIGEST = "7918f2a850d7a082286570c6034b30e26c6d418a8e0f21f48381a8b14622bd2f";
+const FROZEN_COUNT = 10;
+const FROZEN_DIGEST = "cdc3ea6830d3e9f3cf2fa6a29770de0e54c4a471d488f1d1f0775c6153e53510";
 
 function testFiles(dir: string): string[] {
   const out: string[] = [];

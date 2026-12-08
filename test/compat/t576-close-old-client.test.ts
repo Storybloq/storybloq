@@ -25,6 +25,7 @@ import { MERGE_DRIVER_CMD } from "../../src/core/team-setup.js";
 import { loadProject } from "../../src/core/project-loader.js";
 import { commit, fixture, g, otherClone, remoteTip, runLand, type Fx } from "../core/land-fixtures.js";
 import { requireOldDists } from "./old-dists.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const NEWEST = "1.16.0";
 const { dists, skip } = requireOldDists([NEWEST]);
@@ -63,11 +64,16 @@ const record = (c: Closed): Record<string, unknown> => JSON.parse(readFileSync(j
 describe.skipIf(skip !== null)(`T-576: ${NEWEST} on a board a close published${skip ? ` (${skip})` : ""}`, () => {
   let home: string;
   beforeEach(() => { home = tempDir("t576-old-home"); });
-  const env = () => ({ PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" });
-  const old = (cwd: string, ...args: string[]) => spawnSync(join(bin, "storybloq"), args, { cwd, encoding: "utf-8", timeout: 60_000, env: env() });
+  // T-577 B: the old client and its shell commands run under this row's own E2ECliFixture through minimalEnv(): its
+  // HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus the variables in env(); `home` keeps only the git config.
+  let e2e: E2ECliFixture;
+  beforeEach(async () => { e2e = await E2ECliFixture.create(); });
+  afterEach(async () => { await e2e.cleanup(); });
+  const env = (): Record<string, string> => ({ PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" });
+  const old = (cwd: string, ...args: string[]) => spawnSync(join(bin, "storybloq"), args, { cwd, encoding: "utf-8", timeout: 60_000, env: e2e.minimalEnv(env()) });
 
   it("X0: is the pinned version", () => {
-    expect(execFileSync(join(bin, "storybloq"), ["--version"], { encoding: "utf-8", env: env() }).trim()).toBe(NEWEST);
+    expect(execFileSync(join(bin, "storybloq"), ["--version"], { encoding: "utf-8", env: e2e.minimalEnv(env()) }).trim()).toBe(NEWEST);
   });
 
   it("X1: reads the closed board; the item reads complete", async () => {
@@ -124,7 +130,7 @@ describe.skipIf(skip !== null)(`T-576: ${NEWEST} on a board a close published${s
     const [pb, po, pt] = [side("base", base), side("ours", ours), side("theirs", theirs)];
     const q = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
     const cmd = MERGE_DRIVER_CMD.replace("%O", q(pb)).replace("%A", q(po)).replace("%B", q(pt)).replace("%P", q(c.rel));
-    const r = spawnSync("sh", ["-c", cmd], { cwd: c.dir, encoding: "utf-8", timeout: 60_000, env: env() });
+    const r = spawnSync("sh", ["-c", cmd], { cwd: c.dir, encoding: "utf-8", timeout: 60_000, env: e2e.minimalEnv(env()) });
     // Characterization: 1.16.0 does not know `landings` is append-only. It merges
     // nothing: the field keeps the base value, both sides are kept whole in a
     // _conflicts entry, and the driver exits 1 so git records a conflict.

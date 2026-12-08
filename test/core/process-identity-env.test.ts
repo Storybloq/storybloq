@@ -6,7 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { inspectProcessIdentity } from "../../src/bus/lock.js";
 import { initProject } from "../../src/core/init.js";
 import {
@@ -25,6 +25,7 @@ import {
 } from "../../src/core/process-identity.js";
 import { acquireProjectLockAsync, releaseProjectLock } from "../../src/core/project-lock.js";
 import { parseLstart } from "../../src/core/session-intel/process-era.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const OTHER_ENV: Record<string, string | undefined> = {
   LANG: "en_CA.UTF-8",
@@ -137,13 +138,16 @@ describe.runIf(process.platform === "darwin")("a different environment on Darwin
   });
 
   it("a different-environment CLI does not write inside a project lock hold", async () => {
+    // T-577 B: both CLI children run under this row's own E2ECliFixture through minimalEnv(), nothing inherited.
+    const e2e = await E2ECliFixture.create();
+    onTestFinished(() => e2e.cleanup());
     const cli = resolve(process.cwd(), "dist/cli.js");
     expect(existsSync(cli), "dist/cli.js is built before this suite").toBe(true);
     const root = tempDir();
     await initProject(root, { name: "iss1421" });
-    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root };
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
     const created = spawnSync(process.execPath, [cli, "ticket", "create", "--title", "a", "--type", "task"], {
-      cwd: root, env, encoding: "utf-8",
+      cwd: root, env: e2e.minimalEnv(env), encoding: "utf-8",
     });
     expect(created.status, created.stderr).toBe(0);
     const tickets = join(root, ".story", "tickets");
@@ -155,7 +159,7 @@ describe.runIf(process.platform === "darwin")("a different environment on Darwin
     let released = false;
     const child = spawn(process.execPath, [cli, "ticket", "update", id, "--title", "b"], {
       cwd: root,
-      env: { ...env, LANG: "en_CA.UTF-8", TZ: "Asia/Tokyo" },
+      env: e2e.minimalEnv({ ...env, LANG: "en_CA.UTF-8", TZ: "Asia/Tokyo" }),
       stdio: "ignore",
     });
     children.push(child);

@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MERGE_DRIVER_CMD, MERGE_DRIVER_V4_CMD, MERGE_DRIVER_V5_CMD } from "../../src/core/team-setup.js";
 import { PRE_CAPABILITY, requireOldDists } from "./old-dists.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const { dists, skip } = requireOldDists([PRE_CAPABILITY]);
 const bin = dists[0] ? dirname(dists[0].bin) : "";
@@ -23,14 +24,19 @@ const bin = dists[0] ? dirname(dists[0].bin) : "";
 let scratch: string;
 let home: string;
 
-beforeAll(() => {
+// T-577 B: the old client and its shell drivers run under one file-level E2ECliFixture through minimalEnv(): its
+// HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus the variables in env(); `home` keeps only the git config.
+let e2e: E2ECliFixture;
+beforeAll(async () => {
+  e2e = await E2ECliFixture.create();
   scratch = mkdtempSync(join(tmpdir(), "t537-oldcli-"));
   home = join(scratch, "home");
   mkdirSync(home);
 });
 
-afterAll(() => {
+afterAll(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
+  await e2e?.cleanup();
 });
 
 /** Valid tickets a pre-checkpoint CLI reads: ours retitles, theirs edits the description, so they merge cleanly. */
@@ -40,7 +46,7 @@ const TICKET = {
 };
 
 describe.skipIf(skip !== null)(`a pre-checkpoint CLI behind the checkpoint drivers${skip ? ` (${skip})` : ""}`, () => {
-  const env = () => ({ PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" });
+  const env = (): Record<string, string> => ({ PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" });
 
   function merge(repo: string, template: string, label: string) {
     const quote = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
@@ -56,7 +62,7 @@ describe.skipIf(skip !== null)(`a pre-checkpoint CLI behind the checkpoint drive
     // Git substitutes %O %A %B %P and runs the string through the shell.
     const command = template
       .replace("%O", quote(base)).replace("%A", quote(ours)).replace("%B", quote(theirs)).replace("%P", quote(".story/tickets/T-001.json"));
-    const run = spawnSync("sh", ["-c", command], { cwd: repo, encoding: "utf-8", timeout: 60_000, env: env() });
+    const run = spawnSync("sh", ["-c", command], { cwd: repo, encoding: "utf-8", timeout: 60_000, env: e2e.minimalEnv(env()) });
     return { run, ours, before };
   }
 
@@ -69,7 +75,7 @@ describe.skipIf(skip !== null)(`a pre-checkpoint CLI behind the checkpoint drive
   }
 
   it("is the pinned version", () => {
-    expect(execFileSync(join(bin, "storybloq"), ["--version"], { encoding: "utf-8", env: env() }).trim()).toBe(PRE_CAPABILITY);
+    expect(execFileSync(join(bin, "storybloq"), ["--version"], { encoding: "utf-8", env: e2e.minimalEnv(env()) }).trim()).toBe(PRE_CAPABILITY);
   });
 
   it("merges valid tickets through the v3 command", () => {

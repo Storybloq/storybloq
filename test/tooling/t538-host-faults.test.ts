@@ -26,6 +26,7 @@ const byAttempt = (log: { readonly attempts: readonly { readonly attempt: string
 import { editedSnapshotFindings, parseTreeSnap, treeSnapshot, type TreeSnap, END_RAW, killedPids, killedTemp, killRaw, keyedItems, lockPaths, preservationFindings, progressNote, protectedPathsOf, WIRE_FIELDS } from "../../scripts/onboarding-eval-preserve.js";
 // Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
 import { evalEntryPath } from "../../scripts/build-eval.mjs";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 300_000 });
 
@@ -35,14 +36,21 @@ const FIXTURE = join(PKG, "test", "fixtures", "onboarding", "empty-idea", "proje
 const SID = "SS-0123abcd";
 
 let scratch: string;
+// T-577 B: the eval bundle's CLI sessions and the checkout's CLI run under one file-level E2ECliFixture through
+// minimalEnv(): its HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG config plus each call's named variables, as the
+// one shared scratch HOME was before.
+let e2e: E2ECliFixture;
 beforeAll(async () => {
+  e2e = await E2ECliFixture.create();
   if (!existsSync(join(PKG, "dist", "cli.js"))) throw new Error("dist/ is not built: run npm run build first");
   const { buildEval } = (await import("../../scripts/build-eval.mjs")) as { buildEval: (root: string) => Promise<unknown> };
   await buildEval(PKG);
   scratch = realpathSync(mkdtempSync(join(tmpdir(), "t538-faults-")));
-  mkdirSync(join(scratch, "home"));
 });
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+afterAll(async () => {
+  rmSync(scratch, { recursive: true, force: true });
+  await e2e?.cleanup();
+});
 
 let n = 0;
 /** A fresh copy of the empty-idea project and its own events log. */
@@ -83,12 +91,12 @@ interface Ran { status: number | null; signal: NodeJS.Signals | null; stdout: st
 /** One session: the eval bundle's setup-apply (or its resume), armed with the session's schedule entry if any. */
 function session(p: { root: string; events: string }, entry: ScheduleEntry | null, body: Record<string, unknown> | null): Promise<Ran> {
   const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "", HOME: join(scratch, "home"), GIT_CONFIG_NOSYSTEM: "1",
+    PATH: process.env.PATH ?? "", GIT_CONFIG_NOSYSTEM: "1",
     STORYBLOQ_SETUP_REVIEW_DIR: join(scratch, "review-store"), STORYBLOQ_EVAL_EVENTS: p.events,
     ...(entry === null ? {} : { STORYBLOQ_EVAL_FAULT: entry.selector, STORYBLOQ_EVAL_FAULT_ID: entry.id }),
   };
   const args = body === null ? ["setup-apply", "--resume", "--setup", SID] : ["setup-apply"];
-  const child = spawn(process.execPath, [EVAL_CLI, "--entry", "cli", ...args], { cwd: p.root, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [EVAL_CLI, "--entry", "cli", ...args], { cwd: p.root, env: e2e.minimalEnv(env), stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "";
   child.stdout.on("data", (d) => { stdout += String(d); });
   child.stderr.on("data", () => {});
@@ -301,7 +309,7 @@ describe("6.1: one row per write class", () => {
     const tickets = Object.keys(kill.files).filter((f) => f.startsWith(".story/tickets/")).map((f) => json(kill.files as Record<string, string>, f));
     const edits = ownerEdits(tickets);
     expect(edits).not.toBeNull();
-    const cli = (args: string[]) => spawnSync(process.execPath, [join(PKG, "dist", "cli.js"), ...args], { cwd: p.root, env: { PATH: process.env.PATH ?? "", HOME: join(scratch, "home"), GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf-8" });
+    const cli = (args: string[]) => spawnSync(process.execPath, [join(PKG, "dist", "cli.js"), ...args], { cwd: p.root, env: e2e.minimalEnv({ PATH: process.env.PATH ?? "", GIT_CONFIG_NOSYSTEM: "1" }), encoding: "utf-8" });
     expect(cli(["ticket", "update", edits!.edgeTicket, "--add-blocked-by", edits!.blocker]).status).toBe(0);
     expect(cli(["ticket", "update", edits!.describedTicket, "--description", edits!.description]).status).toBe(0);
     const edited = parseTreeSnap(treeSnapshot(p.root));

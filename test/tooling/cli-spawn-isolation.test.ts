@@ -28,7 +28,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUnisolatedCliSpawner } from "../helpers/cli-spawn-scan.js";
-import { E2ECliFixture } from "../helpers/e2e-cli.js";
+import { E2ECliFixture, INHERITED_SCRUB } from "../helpers/e2e-cli.js";
 import { GIT_ESCAPE_VARS } from "../helpers/git-fixture.js";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
@@ -122,6 +122,50 @@ describe("E2ECliFixture.minimalEnv (E1)", () => {
       await f.cleanup();
     }
   });
+});
+
+describe("E2ECliFixture.env drops the redirecting variables from the inherited environment (INHERITED_SCRUB)", () => {
+  const ambient: Record<string, string> = {
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_CONFIG_KEY_12: "a.b", GIT_CONFIG_VALUE_12: "c",
+    GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'", GIT_CONFIG_GLOBAL: "/real/.gitconfig", GIT_CONFIG_SYSTEM: "/etc/gitconfig", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CEILING_DIRECTORIES: "/real", GIT_NAMESPACE: "ns", GIT_ALTERNATE_OBJECT_DIRECTORIES: "/real/objects", GIT_EXEC_PATH: "/real/libexec", GIT_TEMPLATE_DIR: "/real/templates",
+    npm_config_cache: "/real/.npm", npm_config_userconfig: "/real/.npmrc", npm_config_globalconfig: "/real/etc/npmrc", npm_config_prefix: "/real/prefix", NPM_CONFIG_CACHE: "/real/.npm2",
+    XDG_STATE_HOME: "/real/state", XDG_DATA_HOME: "/real/data", XDG_CACHE_HOME: "/real/cache",
+    // Not scrubbed, on purpose: git and session identity, and an unrelated npm setting.
+    GIT_AUTHOR_NAME: "inherited author", CLAUDE_CODE_SESSION_ID: "inherited-session", npm_config_loglevel: "warn",
+  };
+  const kept = ["GIT_AUTHOR_NAME", "CLAUDE_CODE_SESSION_ID", "npm_config_loglevel"];
+  async function withAmbient(body: (f: E2ECliFixture) => void): Promise<void> {
+    const f = await E2ECliFixture.create();
+    const saved = Object.keys(ambient).map((k) => [k, process.env[k]] as const);
+    Object.assign(process.env, ambient);
+    try {
+      body(f);
+    } finally {
+      for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      await f.cleanup();
+    }
+  }
+
+  it("an inherited value of every listed variable, GIT_CONFIG_KEY_n / VALUE_n and npm_config_* in any case, does not reach the child", () =>
+    withAmbient((f) => {
+      const env = f.env();
+      const leaked = Object.keys(ambient).filter((k) => !kept.includes(k) && k in env);
+      expect(leaked).toEqual([]);
+      for (const k of INHERITED_SCRUB) expect(k in env, k).toBe(false);
+    }));
+
+  it("an explicit override of a listed variable still reaches the child", () =>
+    withAmbient((f) => {
+      const env = f.env({ npm_config_prefix: "/fixture/prefix", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "x.y", GIT_CONFIG_VALUE_0: "z", XDG_STATE_HOME: "/fixture/state" });
+      expect([env.npm_config_prefix, env.GIT_CONFIG_COUNT, env.GIT_CONFIG_KEY_0, env.GIT_CONFIG_VALUE_0, env.XDG_STATE_HOME]).toEqual(["/fixture/prefix", "1", "x.y", "z", "/fixture/state"]);
+    }));
+
+  it("git and session identity variables and unlisted npm settings are inherited unchanged", () =>
+    withAmbient((f) => {
+      const env = f.env();
+      expect(kept.map((k) => env[k])).toEqual(["inherited author", "inherited-session", "warn"]);
+    }));
 });
 
 describe("E2ECliFixture.minimalEnv refuses the git escape variables (E2)", () => {

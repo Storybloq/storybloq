@@ -26,6 +26,41 @@ export const CLI_PATH = join(pkgRoot, "dist", "cli.js");
 
 const PROTECTED_ENV_VARS = ["HOME", "USERPROFILE", "CODEX_HOME", "STORYBLOQ_GLOBAL_DIR", "XDG_CONFIG_HOME"] as const;
 
+/**
+ * Variables dropped from the INHERITED environment in env() (an explicit override still reaches the child). Each
+ * one redirects git, npm or a state directory away from the fixture: git configuration injected or relocated past
+ * GIT_CONFIG_GLOBAL (core.hooksPath, merge drivers), git repository and exec redirection the escape list does not
+ * cover, npm's config, cache and prefix (exported by `npm test` and pointing at the real ~/.npm and ~/.npmrc), and
+ * the XDG state, data and cache directories. Git and session identity variables are deliberately NOT listed.
+ * npm reads its config variables case-insensitively, so npm_config_* is matched in any case.
+ */
+export const INHERITED_SCRUB = [
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_EXEC_PATH",
+  "GIT_TEMPLATE_DIR",
+  "npm_config_cache",
+  "npm_config_userconfig",
+  "npm_config_globalconfig",
+  "npm_config_prefix",
+  "XDG_STATE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+] as const;
+const SCRUB_NAMES = new Set(INHERITED_SCRUB.map((k) => (k.startsWith("npm_config_") ? k.toLowerCase() : k)));
+/** True for an inherited variable env() drops: a listed name, npm_config_* in any case, or GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n. */
+export function isInheritedScrub(key: string): boolean {
+  if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) return true;
+  if (key.toLowerCase().startsWith("npm_config_")) return SCRUB_NAMES.has(key.toLowerCase());
+  return SCRUB_NAMES.has(key);
+}
+
 export interface E2ECapturedResult {
   stdout: string;
   stderr: string;
@@ -82,6 +117,8 @@ export class E2ECliFixture {
     // Claude's config dir. Dropped from the inherited env only, so an explicit
     // override still reaches the child.
     const { CLAUDE_CONFIG_DIR: _ambientClaudeConfigDir, ...inherited } = process.env;
+    // INHERITED_SCRUB: dropped from the inherited environment only, before the overrides are applied.
+    for (const key of Object.keys(inherited)) if (isInheritedScrub(key)) delete inherited[key];
     const env: NodeJS.ProcessEnv = {
       ...inherited,
       ...overrides,

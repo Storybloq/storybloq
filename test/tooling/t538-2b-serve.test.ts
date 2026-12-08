@@ -405,10 +405,13 @@ describe("the review server (5.5)", () => {
 });
 
 describe("one turn's review side: the collector worker polled and its entries served (5.5, 5.8)", () => {
-  const rig = (worker?: { command: string; args: string[] }) => {
+  /** `before` runs once the folders exist and BEFORE the turn (and so its worker) starts: requests written there are all present at the first poll. */
+  const rig = (worker?: { command: string; args: string[] }, before?: (put: (id: string, text: string) => void) => void) => {
     const d = scratch();
     const p = { requests: join(d, "eval-events", "review-requests"), responses: join(d, "review-responses"), store: join(d, "store") };
     for (const x of Object.values(p)) mkdirSync(x, { recursive: true });
+    const put = (id: string, text: string): void => writeFileSync(join(p.requests, `${id}.json`), text);
+    before?.(put);
     const served: string[] = [];
     const server = new ReviewServer({ ...p, project: "/w/project", budget: new ReviewBudget(), secrets: [], deadlineMs: () => 1000, log: () => {},
       serve: async (args, stdin) => { served.push(args[0]!); return { exit: 0, stdout: Buffer.from("ok"), stderr: Buffer.alloc(0), cleanup: "confirmed", timedOut: false }; } });
@@ -417,8 +420,16 @@ describe("one turn's review side: the collector worker polled and its entries se
       server, timeoutMs: 120_000, pollMs: 50, answerMs: 1500, onFailure: (f) => failures.push(f),
       worker: { ...(worker ?? { command: process.execPath, args: [TSX, COLLECT, "requests", p.requests] }), cwd: d, env: { PATH: process.env.PATH ?? "", HOME: d, TMPDIR: d } },
     });
-    const until = async (ok: () => boolean, ms = 20_000): Promise<void> => { const t = Date.now(); while (!ok() && Date.now() - t < ms) await new Promise((r) => setTimeout(r, 25)); };
-    return { d, p, server, served, failures, turn, until, put: (id: string, text: string) => writeFileSync(join(p.requests, `${id}.json`), text) };
+    // The deadline reads performance.now(), not Date.now(): one row fakes Date, which would freeze a Date deadline.
+    // It throws when the condition never held, naming it, instead of returning to fail the next assertion.
+    const until = async (ok: () => boolean, ms = 20_000): Promise<void> => {
+      const t = performance.now();
+      while (!ok()) {
+        if (performance.now() - t >= ms) throw new Error(`wait ran out after ${ms} ms: ${ok.toString()}`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    };
+    return { d, p, server, served, failures, turn, until, put };
   };
 
   it("serves a request through the real worker, and keeps serving after the clock passes five minutes into the turn", async () => {
@@ -441,8 +452,8 @@ describe("one turn's review side: the collector worker polled and its entries se
   }, 60_000);
 
   it("a folder-wide failure from the worker ends the turn under its own name", async () => {
-    const r = rig();
-    for (let i = 1; i <= 65; i++) r.put(`9-${i}`, body(`9-${i}`, ["gate"]));
+    // All 65 are written before the worker starts: a poll can never see part of them and claim it.
+    const r = rig(undefined, (put) => { for (let i = 1; i <= 65; i++) put(`9-${i}`, body(`9-${i}`, ["gate"])); });
     await r.until(() => r.failures.length > 0);
     expect(r.failures).toEqual(["review requests: more than 64 unclaimed requests are present"]);
     expect((await r.turn.end()).failure).toBe("review requests: more than 64 unclaimed requests are present");

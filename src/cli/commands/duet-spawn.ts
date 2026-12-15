@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   prepareWorkerArtifacts, launchWorker, prepareSpawnDir, WORKER_LINE_ADVICE, writeSpawnJournal, readSpawnJournal, mintWorkerTaskId, resolveWorkerDir, resolvePermissionMode,
-  permissionModeReason, buildWorkerCommand, defaultWorkerRole, validateWorkerName, detectPenPermissionMode, osLauncher, PERMISSION_MODES, shellQuote,
+  permissionModeReason, buildWorkerCommand, defaultWorkerRole, validateWorkerName, validatePenName, detectPenPermissionMode, osLauncher, PERMISSION_MODES, shellQuote,
   handshakeSection, ledgerParagraph, SPAWN_STAGES, validateWorkerTaskId, resolveWorkerModel, workerModelReason, launchProjectRoot, launchEnvPrefix,
   type Launcher, type PenModeDetector, type SpawnHandshake, type SpawnStage, type SpawnWorkerResult,
 } from "../../core/duet-spawn.js";
@@ -106,7 +106,7 @@ async function validate(args: DuetSpawnArgs, root: string, penTaskId: string | n
   const pen = args.pen ?? "";
   try {
     validateWorkerName(name);
-    validateWorkerName(pen);
+    validatePenName(pen);
   } catch (error) {
     refuse(error instanceof Error ? error.message : String(error));
   }
@@ -474,7 +474,7 @@ async function replayOpening(root: string, format: OutputFormat, id: string): Pr
   if (decoded.plan.mode === "none") refuse(`This spawn did not ask for a handover line (journal ${path}); nothing was written.`);
   const e = entry as Record<string, unknown>;
   const pen = typeof e.pen === "string" ? e.pen : "";
-  try { validateWorkerName(pen); } catch { bad("its pen name is not valid"); }
+  try { validatePenName(pen); } catch { bad("its pen name is not valid"); }
   const penTaskId = e.penTaskId === null || e.penTaskId === undefined ? null : typeof e.penTaskId === "string" && CLIENT_TASK_ID_PATTERN.test(e.penTaskId) ? e.penTaskId : bad("its pen task id is not valid");
   const arrangementId = e.arrangementId === null || e.arrangementId === undefined ? null : ArrangementIdSchema.safeParse(e.arrangementId).success ? e.arrangementId as string : bad("its arrangement id is not valid");
   const bounds = Array.isArray(e.bounds) && e.bounds.every((b) => BOUND_REF.safeParse(b).success) ? e.bounds as string[] : bad("its bounds are not valid");

@@ -247,6 +247,21 @@ export function validateWorkerName(name: string): void {
   }
 }
 
+/**
+ * ISS-1535: the pen's own session name, checked as the pen's. The rule is the
+ * worker's: the generated launch script embeds the name unquoted in its
+ * comment (and the CLI reads it back from there), the role quotes it in
+ * backticks, and the spawn journal re-checks it on --recover --open-line. A
+ * session that still has its client's default title usually fails it, and
+ * only the user can rename a session, so the message names that step.
+ * Uniqueness is the caller's: a subprocess cannot see the client's session list.
+ */
+export function validatePenName(name: string): void {
+  if (!NAME_RE.test(name)) {
+    throw new Error(`Invalid pen name "${name}": --pen is your own session's name. The generated launch script and the worker's role embed it, so it must start with an ASCII letter or digit and use only ASCII letters, digits, dot, underscore and dash, at most 64 characters. The worker replies to the pen by this name, so it must also be unique among the sessions on this machine. In Claude Code, run /rename <name> in this session, then pass that same name to --pen.`);
+  }
+}
+
 /** POSIX single-quote so the value survives any shell verbatim. */
 export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -552,7 +567,7 @@ export interface PreparedWorker {
 
 export function prepareWorkerArtifacts(root: string, opts: SpawnWorkerOptions, detect: PenModeDetector = detectPenPermissionMode): PreparedWorker {
   validateWorkerName(opts.name);
-  validateWorkerName(opts.pen);
+  validatePenName(opts.pen);
   if (opts.name === opts.pen) throw new Error("The worker name must differ from the pen name.");
   validateWorkerTaskId(opts.workerTaskId);
   const autoLoad = opts.autoLoad ?? true;

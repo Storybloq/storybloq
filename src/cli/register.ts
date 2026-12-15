@@ -3994,7 +3994,7 @@ export function registerDuetCommand(yargs: Argv): Argv {
           (y2) => arrayOption(
             addFormatOption(y2
               .option("name", { type: "string", describe: "Worker session name; the address the pen messages (required unless --recover)" })
-              .option("pen", { type: "string", describe: "The pen's own session name, written into the worker's role (required unless --recover)" })
+              .option("pen", { type: "string", describe: "This session's own name, which the worker replies to (required unless --recover). Starts with an ASCII letter or digit; ASCII letters, digits, . _ - only; at most 64 characters; unique among the sessions on this machine. In Claude Code, run /rename <name> first, then pass that name." })
               .option("arrangement", { type: "string", choices: ["auto", "none"], describe: "auto (default for a Claude pen with a task id): create the arrangement, start coordination and put the nonce in the role; none: manual handshake" })
               .option("model", { type: "string", describe: "Model id or alias for `claude --model`; omitted: opus, the hands tier, and the output says it was the default" })
               .option("dir", { type: "string", describe: "Directory the worker starts in (default: this project); a federation node checkout, or a worktree with no .story, whose /story then loads this board" })
@@ -4009,7 +4009,8 @@ export function registerDuetCommand(yargs: Argv): Argv {
               .option("open-line", { type: "string", describe: "With --recover: finish the worker's handover line for this worker task id; launches nothing" })
               .check((argv) => {
                 if (argv.recover) return true;
-                if (!argv.name || !argv.pen) throw new CliValidationError("invalid_input", "--name and --pen are required (or pass --recover to list interrupted spawns)");
+                // ISS-1535: an explicit `--pen ""` is a value, so it reaches the pen-name check and its rename step.
+                if (!argv.name || argv.pen === undefined) throw new CliValidationError("invalid_input", "--name and --pen are required (or pass --recover to list interrupted spawns)");
                 return true;
               })),
             "bounds",

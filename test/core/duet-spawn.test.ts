@@ -237,6 +237,34 @@ describe("N-131 / T-530: storybloq duet spawn", () => {
     expect(buildWorkerCommand({ name: "n", workerTaskId: id, model: "", rolePath: "/r", autoLoad: false })).toBe(`claude -n 'n' --session-id '${id}' --model 'opus' --append-system-prompt-file '/r'`);
   });
 
+  // ISS-1535: the pen's name is checked as the pen's name. An un-renamed
+  // session title used to be refused as an "Invalid worker name", which sent
+  // the reader to a --name that was fine and named no way forward.
+  it("an invalid pen name is refused as the pen's, with the rename step; an invalid worker name keeps the worker message", () => {
+    const root = project();
+    const p = prep(root, "w");
+    const thrown = (fn: () => unknown): string => {
+      try { fn(); } catch (error) { return error instanceof Error ? error.message : String(error); }
+      throw new Error("expected a refusal");
+    };
+    const pen = thrown(() => spawnWorker(root, { name: "w", pen: "Story project tracking", ...p }, () => null, noPen));
+    expect(pen).toMatch(/^Invalid pen name "Story project tracking"/);
+    expect(pen).toMatch(/run \/rename <name>/);
+    expect(pen).toMatch(/unique among the sessions on this machine/);
+    expect(pen).not.toMatch(/Invalid worker name/);
+    const worker = thrown(() => spawnWorker(root, { name: "bad name", pen: "p", ...p }, () => null, noPen));
+    expect(worker).toMatch(/^Invalid worker name "bad name"/);
+    expect(worker).not.toMatch(/pen name/);
+  });
+
+  it("the pen name keeps the worker-name character rule (ISS-1535: not loosened)", () => {
+    const root = project();
+    const p = prep(root, "w");
+    for (const bad of ["", "a\nb", ".pen", "a b"]) {
+      expect(() => spawnWorker(root, { name: "w", pen: bad, ...p }, () => null, noPen), JSON.stringify(bad)).toThrow(/^Invalid pen name /);
+    }
+  });
+
   // ISS-1289: the spawn dir used to live under .story/sessions/, where the
   // session scanner read it as a state-less session and the guard went
   // unverifiable for an hour. It now lives beside sessions/, protected by its

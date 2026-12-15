@@ -11,6 +11,8 @@ import { coordinateDuet, readDuetCoordination } from "../../../src/core/duet-coo
 import { readSpawnJournal, writeSpawnJournal, type Launcher } from "../../../src/core/duet-spawn.js";
 import { CliValidationError } from "../../../src/cli/helpers.js";
 import { COMMANDS } from "../../../src/cli/commands/reference.js";
+import yargs from "yargs";
+import { registerDuetCommand } from "../../../src/cli/register.js";
 
 const PEN = "11111111-2222-4333-8444-555555555555";
 const dirs: string[] = [];
@@ -181,6 +183,35 @@ describe("T-530: storybloq duet spawn creates the arrangement, starts coordinati
     const res = await handleDuetSpawn({ name: "w", pen: "p", dir: other, arrangement: "none", penTaskId: PEN }, "md", dir, deps());
     expect(res.exitCode).toBe(0);
     expect(role(res.output)).toContain("which carries no ledger");
+  });
+
+  // ISS-1535: the pen's name is refused as the pen's, naming the rename step,
+  // before any ledger write, on the launch path and on the --print path alike.
+  it("an invalid --pen is refused as the pen's name with the rename step, before any write, with or without --print", async () => {
+    const dir = await newProject();
+    for (const print of [false, true]) {
+      const err = await handleDuetSpawn({ name: "w", pen: "Story project tracking", bounds: ["T-001"], penTaskId: PEN, print }, "md", dir, deps({ launcher: () => { throw new Error("must not launch"); } })).then(() => null, (e: unknown) => e);
+      expect(err, `print=${print}`).toBeInstanceOf(CliValidationError);
+      const message = (err as Error).message;
+      expect(message, `print=${print}`).toMatch(/^Invalid pen name "Story project tracking"/);
+      expect(message, `print=${print}`).toMatch(/run \/rename <name>/);
+      expect(message, `print=${print}`).not.toMatch(/Invalid worker name/);
+    }
+    expect(arrangements(dir)).toEqual([]);
+    expect(journals(dir)).toEqual([]);
+  });
+
+  it("duet spawn --help states the whole --pen naming rule and the rename step (ISS-1535)", async () => {
+    const parser = registerDuetCommand(yargs([])).exitProcess(false).wrap(null);
+    const help = await new Promise<string>((resolve, reject) => {
+      parser.parse(["duet", "spawn", "--help"], (err: Error | undefined, _argv: unknown, output: string) => (err ? reject(err) : resolve(output)));
+    });
+    const pen = help.split("\n").find((l) => /^\s*--pen\s/.test(l)) ?? "";
+    expect(pen).toMatch(/Starts with an ASCII letter or digit/);
+    expect(pen).toMatch(/ASCII letters, digits, \. _ - only/);
+    expect(pen).toMatch(/at most 64 characters/);
+    expect(pen).toMatch(/unique/);
+    expect(pen).toMatch(/\/rename <name>/);
   });
 
   it("--print mutates nothing and writes nothing: it shows the command and the role it would write", async () => {

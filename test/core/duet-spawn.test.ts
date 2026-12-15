@@ -253,8 +253,7 @@ describe("N-131 / T-530: storybloq duet spawn", () => {
     expect(pen).toMatch(/unique among the sessions on this machine/);
     expect(pen).not.toMatch(/Invalid worker name/);
     const worker = thrown(() => spawnWorker(root, { name: "bad name", pen: "p", ...p }, () => null, noPen));
-    expect(worker).toMatch(/^Invalid worker name "bad name"/);
-    expect(worker).not.toMatch(/pen name/);
+    expect(worker).toBe('Invalid worker name "bad name": letters, digits, dot, underscore and dash only, up to 64 characters, starting with a letter or digit.');
   });
 
   it("the pen name keeps the worker-name character rule (ISS-1535: not loosened)", () => {

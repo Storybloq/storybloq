@@ -43,7 +43,7 @@ describe("duet spawn parser (T-530)", () => {
   // ISS-1535: an explicitly empty --pen is a value, not a missing option, so it
   // reaches the pen-name check and gets the rename step, not the generic error.
   it("an explicitly empty --pen reaches the pen-name check (exit non-zero, rename step)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "duet-recover-e2e-"));
+    const dir = mkdtempSync(join(fixture.root, "duet-recover-e2e-"));
     expect(run(dir, "init", "--name", "r").code).toBe(0);
     const res = run(dir, "duet", "spawn", "--name", "w", "--pen", "", "--print");
     expect(res.code, res.out).not.toBe(0);

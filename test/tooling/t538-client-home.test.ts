@@ -31,7 +31,8 @@ interface Arm { readonly skill: string; readonly dir: string; readonly folders: 
 
 /** A client home as the runner provisions it: Claude's config folder with the skill and settings, or a Codex home. */
 function arm(client: "claude" | "codex"): Arm {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "t538ch-")));
+  // A short name: the marker writer runs under tsx, which opens a socket at <dir>/tmp/tsx-<uid>/<pid>.pipe, and macOS cuts a socket path at 104 bytes.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ch-")));
   const home = join(dir, "client-home");
   mkdirSync(home);
   const cfg = join(dir, "claude-config");

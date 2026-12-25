@@ -56,7 +56,8 @@ const rigs: string[] = [];
 afterEach(() => { for (const d of rigs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 function rig(scenario: Record<string, unknown> = {}): Rig {
-  const root = mkdtempSync(join(tmpdir(), "judge-runner-"));
+  // A short name: the runner under tsx opens a socket at <root>/tmp/tsx-<uid>/<pid>.pipe, and macOS cuts a socket path at 104 bytes.
+  const root = mkdtempSync(join(tmpdir(), "jr-"));
   rigs.push(root);
   const r: Rig = { root, fake: join(root, "fake"), bin: join(root, "bin"), wrapper: join(root, "bin", "codex"), record: join(root, "record"), auth: join(root, "real-codex-home"), home: join(root, "home"), tmp: join(root, "tmp") };
   for (const d of [r.fake, r.bin, r.auth, r.home, r.tmp]) mkdirSync(d, { recursive: true });

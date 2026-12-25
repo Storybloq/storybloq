@@ -385,7 +385,8 @@ describe("S0 G4: the probe turn", () => {
 describe("S0: the direct runner's real entry, as a child", { timeout: 180_000 }, () => {
   /** The runner as a child: recording stand-ins are the only executables on its PATH; a preloaded spy records content reads under its fake home. */
   async function runChild(o: { entry?: string; client?: string; extra?: string[]; env?: Record<string, string> } = {}): Promise<{ status: number | null; stderr: string; log: string; reads: string; result: Record<string, unknown> | null; dir: string; homeSame: boolean }> {
-    const dir = tmp("t538s0-run-");
+    // A short name: a tsx child's socket is $TMPDIR/tsx-<uid>/<pid>.pipe, and macOS cuts a socket path at 104 bytes.
+    const dir = tmp("s0r-");
     const home = fakeRealHome();
     homeSeam.home = null;
     const before = treeHash(home);
@@ -459,7 +460,7 @@ describe("S0: the direct runner's real entry, as a child", { timeout: 180_000 },
   });
 
   it("the child's real-home resolver answers the fake home, and a credential read through it is recorded and refused (the spy's control)", async () => {
-    const dir = tmp("t538s0-spy-");
+    const dir = tmp("s0s-");
     const home = fakeRealHome();
     homeSeam.home = null;
     const before = treeHash(home);

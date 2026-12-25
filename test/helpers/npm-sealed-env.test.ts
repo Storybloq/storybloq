@@ -7,16 +7,17 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
-import { callText, stripComments } from "./cli-spawn-scan.js";
+import ts from "typescript";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { npmSealedEnv } from "./npm-sealed-env.js";
 
 const TEST_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const inherited = mkdtempSync(join(tmpdir(), "npm-inherited-"));
-afterAll(() => rmSync(inherited, { recursive: true, force: true }));
+let inherited = "";
+beforeAll(() => { inherited = mkdtempSync(join(tmpdir(), "npm-inherited-")); });
+afterAll(() => { if (inherited !== "") rmSync(inherited, { recursive: true, force: true }); });
 
 /** Both spellings of the settings that keep a child off ~/.npm and the registry; the lower-case one comes first, as npm itself leaves them for its children. */
-const conflicting = {
+const conflicting = () => ({
   npm_config_cache: join(inherited, "lower"),
   NPM_CONFIG_CACHE: join(inherited, "upper"),
   npm_config_offline: "false",
@@ -25,12 +26,28 @@ const conflicting = {
   NPM_CONFIG_USERCONFIG: join(inherited, "NPMRC"),
   NPM_CONFIG_UPDATE_NOTIFIER: "true",
   NPM_CONFIG_REGISTRY: "http://127.0.0.1:9/",
-};
+});
 const SEALED = ["npm_config_cache", "npm_config_globalconfig", "npm_config_logs_dir", "npm_config_offline", "npm_config_update_notifier", "npm_config_userconfig"];
+
+/** The environment that each start of npm or npx by name has in the end: undefined when it is given none, or when something after it could replace it. */
+function npmStarts(file: string, code: string): (string | undefined)[] {
+  const found: (string | undefined)[] = [];
+  const visit = (n: ts.Node): void => {
+    ts.forEachChild(n, visit);
+    if (!ts.isCallExpression(n) || !/(?:^|\.)(?:spawn|execFile)(?:Sync)?$/.test(n.expression.getText())) return;
+    const command = n.arguments[0];
+    if (command === undefined || !ts.isStringLiteralLike(command) || !/^np[mx]$/.test(command.text)) return;
+    const members = n.arguments.find(ts.isObjectLiteralExpression)?.properties ?? [];
+    const last = [...members].reverse().find((p) => ts.isSpreadAssignment(p) || ts.isComputedPropertyName(p.name!) || /^["']?env["']?$/.test(p.name!.getText()));
+    found.push(last !== undefined && ts.isPropertyAssignment(last) && !ts.isComputedPropertyName(last.name) ? last.initializer.getText() : undefined);
+  };
+  visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+  return found;
+}
 
 describe("npmSealedEnv", () => {
   it("drops every inherited npm_config_ variable in any letter case, from the parent and from the extras, and keeps the rest", () => {
-    const npm = npmSealedEnv({ CI: "1", NPM_CONFIG_PREFIX: "/extra" }, { ...conflicting, PATH: "/bin", npm_lifecycle_event: "test" });
+    const npm = npmSealedEnv({ CI: "1", NPM_CONFIG_PREFIX: "/extra" }, { ...conflicting(), PATH: "/bin", npm_lifecycle_event: "test" });
     try {
       const config = Object.keys(npm.env).filter((k) => /^npm_config_/i.test(k));
       expect(config.sort()).toEqual(SEALED);
@@ -43,7 +60,7 @@ describe("npmSealedEnv", () => {
   });
 
   it("npm itself reads the sealed values when the parent has conflicting ones", () => {
-    const npm = npmSealedEnv({}, { ...process.env, ...conflicting });
+    const npm = npmSealedEnv({}, { ...process.env, ...conflicting() });
     try {
       const out = execFileSync("npm", ["config", "get", "cache", "userconfig", "offline"], { cwd: inherited, encoding: "utf-8", env: npm.env });
       expect(out.trim().split("\n")).toEqual([`cache=${npm.env.npm_config_cache}`, `userconfig=${npm.env.npm_config_userconfig}`, "offline=true"]);
@@ -57,15 +74,41 @@ describe("npmSealedEnv", () => {
     const others: string[] = [];
     for (const file of readdirSync(TEST_DIR, { recursive: true, encoding: "utf-8" })) {
       if (!file.endsWith(".ts") || file.startsWith("fixtures")) continue;
-      const src = stripComments(readFileSync(join(TEST_DIR, file), "utf-8"));
-      for (const m of src.matchAll(/\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*["'`]np[mx]["'`]/g)) {
-        const env = /\benv:\s*([\w.]+(?:\(\))?)\s*[,}]/.exec(callText(src, src.indexOf("(", m.index)))?.[1];
+      const src = readFileSync(join(TEST_DIR, file), "utf-8");
+      if (!/["'`]np[mx]["'`]/.test(src)) continue;
+      for (const env of npmStarts(file, src)) {
         if (env === "npm.env" && src.includes("const npm = npmSealedEnv(")) sealed.add(file);
-        else others.push(`${file}: ${env ?? "no environment of its own"}`);
+        else others.push(`${file}: ${env ?? "no environment that stays its own"}`);
       }
     }
     expect([...sealed]).toEqual(expect.arrayContaining(["helpers/git-config-tripwire-wiring.test.ts", "helpers/project-root-env-scrub.test.ts", "tooling/continuity-run.test.ts"]));
     // npmEnv() there is a minimal environment: nothing is inherited.
     expect(others).toEqual(["tooling/t538-s5a-fault-entry.test.ts: npmEnv()", "tooling/t538-s5a-fault-entry.test.ts: npmEnv()"]);
   });
+
+  it.each([
+    ["{ cwd, env: npm.env }", "npm.env"],
+    ["{ ...options, env: npm.env }", "npm.env"],
+    ["{ env: npm.env, ...options }", undefined],
+    ["{ env: npm.env, [name]: value }", undefined],
+    ['{ env: npm.env, "env": process.env }', "process.env"],
+    ["{ nested: { env: npm.env } }", undefined],
+    ["options", undefined],
+  ])("a start with the options %s ends up with the environment %s", (options, env) => {
+    expect(npmStarts("a.ts", `execFileSync("npm", ["test"], ${options}); // spawn("npm", [], { env: npm.env })`)).toEqual([env]);
+  });
+
+  it("listing this file makes nothing in TMPDIR", () => {
+    const own = mkdtempSync(join(tmpdir(), "npm-list-"));
+    const npm = npmSealedEnv({ TMPDIR: own });
+    try {
+      const file = "test/helpers/npm-sealed-env.test.ts";
+      const listed = execFileSync("npx", ["vitest", "list", file], { cwd: join(TEST_DIR, ".."), encoding: "utf-8", env: npm.env });
+      expect(listed).toContain(`${file} > npmSealedEnv > `);
+      expect(readdirSync(own).filter((name) => name.startsWith("npm-"))).toEqual([]);
+    } finally {
+      npm.cleanup();
+      rmSync(own, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

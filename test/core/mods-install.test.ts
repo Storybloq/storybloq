@@ -133,7 +133,7 @@ describe("the scratch homes of this file", () => {
     expect(changedSince(before)).toEqual([]);
   });
 
-  it("a setup that fails still gets its own environment back, in every describe", async ({ task }) => {
+  it("a setup has every config root below its directory before it makes it, and one that fails gets its own environment back, in every describe", async ({ task }) => {
     const before = { ...process.env };
     const aFile = fileURLToPath(import.meta.url);
     const checked: string[] = [];
@@ -142,9 +142,10 @@ describe("the scratch homes of this file", () => {
         const hooks = suite.type === "suite" ? getHooks(suite) : undefined;
         if (!hooks?.beforeEach?.length) continue;
         // Values no earlier test had, so a snapshot left over from one shows; and no directory can be made in a file.
-        Object.assign(process.env, { HOME: `/home-${checked.length}`, PATH: `/path-${checked.length}`, TMPDIR: aFile, TMP: aFile, TEMP: aFile });
+        Object.assign(process.env, { HOME: `/home-${checked.length}`, PATH: `/path-${checked.length}`, CLAUDE_CONFIG_DIR: `/claude-${checked.length}`, TMPDIR: aFile, TMP: aFile, TEMP: aFile });
         const found = { ...process.env };
         await expect(Promise.resolve().then(() => hooks.beforeEach[0]!(undefined as never, undefined as never)), suite.name).rejects.toMatchObject({ code: "ENOTDIR" });
+        expect(PROTECTED_ENV_VARS.filter((key) => !process.env[key]?.startsWith(aFile)), suite.name).toEqual([]);
         // The teardown's rm answers ENOTDIR as well, there; nothing before it may fail.
         await expect(Promise.resolve().then(() => hooks.afterEach[0]!(undefined as never, undefined as never)), suite.name).rejects.toMatchObject({ code: "ENOTDIR" });
         expect(changedSince(found), suite.name).toEqual([]);
@@ -955,22 +956,21 @@ describe("setup-skill wires the Mods copy (T-507 D)", () => {
 
 describe("modsDir follows CLAUDE_CONFIG_DIR (ISS-1270)", () => {
   let home: string;
-  let saved: { HOME?: string; USERPROFILE?: string; CLAUDE_CONFIG_DIR?: string };
+  let saved: SavedConfig;
+  let override: string | undefined;
 
   beforeEach(async () => {
     home = join(tmpdir(), `storybloq-mods-1270-${randomUUID()}`);
-    saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
-    await mkdir(home, { recursive: true });
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
+    saved = pointConfigAt(home);
+    override = process.env.CLAUDE_CONFIG_DIR;
     delete process.env.CLAUDE_CONFIG_DIR;
+    await mkdir(home, { recursive: true });
   });
 
   afterEach(async () => {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
+    restoreConfig(saved);
+    if (override === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = override;
     await rm(home, { recursive: true, force: true });
   });
 

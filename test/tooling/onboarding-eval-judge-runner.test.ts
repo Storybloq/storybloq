@@ -78,15 +78,15 @@ function allPass(r: Rig): JudgeRuling[] {
 const scenario = (r: Rig, s: Record<string, unknown>): void => writeFileSync(join(r.fake, "scenario.json"), JSON.stringify(s));
 
 const envFor = (r: Rig, extra: Record<string, string> = {}): Record<string, string> => ({
-  HOME: r.home, PATH: `${r.bin}:/usr/bin:/bin`, CODEX_HOME: r.auth, TMPDIR: tsxTmpdir(import.meta.url, r.tmp), OPENAI_API_KEY: "sk-dummy-not-real", CODEX_API_KEY: "dummy-not-real", ...extra,
+  HOME: r.home, PATH: `${r.bin}:/usr/bin:/bin`, CODEX_HOME: r.auth, TMPDIR: r.tmp, OPENAI_API_KEY: "sk-dummy-not-real", CODEX_API_KEY: "dummy-not-real", ...extra,
 });
 function run(r: Rig, extra: Record<string, string> = {}, args: string[] = ["--record", r.record]): { code: number | null; stdout: string; stderr: string } {
-  const p = spawnSync(process.execPath, [TSX, SCRIPT, ...args], { env: envFor(r, extra), encoding: "utf-8", timeout: 120_000 });
+  const p = spawnSync(process.execPath, [TSX, SCRIPT, ...args], { env: { ...envFor(r, extra), TMPDIR: tsxTmpdir(import.meta.url, r.tmp) }, encoding: "utf-8", timeout: 120_000 });
   return { code: p.status, stdout: p.stdout, stderr: p.stderr };
 }
 function runAsync(r: Rig): Promise<{ code: number | null; stderr: string }> {
   return new Promise((res) => {
-    const p = spawn(process.execPath, [TSX, SCRIPT, "--record", r.record], { env: envFor(r) });
+    const p = spawn(process.execPath, [TSX, SCRIPT, "--record", r.record], { env: { ...envFor(r), TMPDIR: tsxTmpdir(import.meta.url, r.tmp) } });
     let stderr = "";
     p.stderr.on("data", (d: Buffer) => { stderr += d.toString(); });
     p.on("close", (code) => res({ code, stderr }));
@@ -234,12 +234,20 @@ describe("ISS-1348 judge runner, fake codex", { timeout: 180_000 }, () => {
     const env = envFor(r);
     if (value === null) delete env.CODEX_HOME;
     else env.CODEX_HOME = value;
-    const p = spawnSync(process.execPath, [TSX, SCRIPT, "--record", r.record], { env, cwd: r.root, encoding: "utf-8", timeout: 120_000 });
+    const p = spawnSync(process.execPath, [TSX, SCRIPT, "--record", r.record], { env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, r.tmp) }, cwd: r.root, encoding: "utf-8", timeout: 120_000 });
     const res = { code: p.status, stderr: p.stderr };
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("onboarding-eval-judge: refused: CODEX_HOME is not an absolute path the driver passed; there is no HOME fallback");
     expect(existsSync(attempt(r))).toBe(false);
     expect(execs(r)).toEqual([]);
+  });
+
+  it("a row's own environment cannot move the runner off the TMPDIR whose room was counted", () => {
+    const r = rig();
+    const other = join(r.root, "other");
+    mkdirSync(other);
+    expect(run(r, { TMPDIR: other }, ["--no-such-option"]).code).toBe(2);
+    expect([readdirSync(r.tmp), readdirSync(other)]).toEqual([[`tsx-${process.geteuid!()}`], []]);
   });
 
   it("R10: a final message that is not JSON", () => {
@@ -925,7 +933,7 @@ processGroupSeams.probe = () => { const e = new Error("EPERM"); e.code = "EPERM"
 const { main } = await import(${JSON.stringify(SCRIPT)});
 process.exitCode = await main(process.argv.slice(2));
 `);
-    const p = spawnSync(process.execPath, [TSX, seam, "--record", r.record], { env: envFor(r), encoding: "utf-8", timeout: 120_000 });
+    const p = spawnSync(process.execPath, [TSX, seam, "--record", r.record], { env: { ...envFor(r), TMPDIR: tsxTmpdir(import.meta.url, r.tmp) }, encoding: "utf-8", timeout: 120_000 });
     expectFailedAfterSpawn(r, { code: p.status }, "cleanup-unconfirmed");
     expect(existsSync(join(r.record, "judge.json"))).toBe(false);
     expect(meta(r)).toMatchObject({ cleanup: "unconfirmed" });

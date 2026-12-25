@@ -56,7 +56,7 @@ function arm(client: "claude" | "codex"): Arm {
   mkdirSync(cwd);
   for (const d of ["tmp", "global"]) mkdirSync(join(dir, d));
   const inputs: EnvInputs = {
-    client, path: `${dirname(process.execPath)}:/usr/bin:/bin`, home, tmp: tsxTmpdir(import.meta.url, join(dir, "tmp")), lang: "en_US.UTF-8",
+    client, path: `${dirname(process.execPath)}:/usr/bin:/bin`, home, tmp: join(dir, "tmp"), lang: "en_US.UTF-8",
     ...(client === "codex" ? { clientCodexHome: join(home, ".codex") } : { claudeConfigDir: cfg, oauthToken: "token-not-read" }),
     runnerHome: join(dir, "runner-home"), globalDir: join(dir, "global"), events: join(dir, "events.jsonl"), fault: null,
     reviewStore: join(dir, "review-store"), outside: join(dir, "outside"), tools: join(dir, "tools.json"), degraded: false,
@@ -68,7 +68,7 @@ const run = (a: Arm, env: Record<string, string>, ...args: string[]) =>
   spawnSync(process.execPath, [CLI, "--entry", "cli", ...args], { cwd: a.cwd, env, encoding: "utf-8", timeout: 120_000 });
 const cli = (a: Arm, env: Record<string, string>, ...args: string[]): number | null => run(a, env, ...args).status;
 const provision = (a: Arm) => provisionClientHome({
-  command: process.execPath, args: [CLI, "--entry", "cli"], folders: a.folders, env: envFor("client", a.inputs), provisionDir: a.cwd, root: a.dir,
+  command: process.execPath, args: [CLI, "--entry", "cli"], folders: a.folders, env: { ...envFor("client", a.inputs), TMPDIR: tsxTmpdir(import.meta.url, a.inputs.tmp) }, provisionDir: a.cwd, root: a.dir,
   version: VERSION, skillSource: SKILL, markers: [a.inputs.client], markerWriter: MARKER_WRITER,
 });
 
@@ -167,7 +167,7 @@ describe("finding 4: the CLI's housekeeping is client-home provisioning", () => 
   it("a failed provisioning call is a provisioning failure by cause", () => {
     const a = arm("codex");
     try {
-      expect(() => provisionClientHome({ command: "/usr/bin/false", folders: a.folders, env: envFor("client", a.inputs), provisionDir: a.cwd, root: a.dir, version: VERSION, skillSource: SKILL, markers: [], markerWriter: MARKER_WRITER }))
+      expect(() => provisionClientHome({ command: "/usr/bin/false", folders: a.folders, env: { ...envFor("client", a.inputs), TMPDIR: tsxTmpdir(import.meta.url, a.inputs.tmp) }, provisionDir: a.cwd, root: a.dir, version: VERSION, skillSource: SKILL, markers: [], markerWriter: MARKER_WRITER }))
         .toThrow("onboarding-eval: provisioning: client home: storybloq --version failed (exit 1)");
     } finally {
       rmSync(a.dir, { recursive: true, force: true });
@@ -178,7 +178,7 @@ describe("finding 4: the CLI's housekeeping is client-home provisioning", () => 
     const a = arm("codex");
     try {
       const gone = join(a.inputs.home, ".codex", "config.toml");
-      expect(() => provisionClientHome({ command: "/bin/sh", args: ["-c", `rm "${gone}"; echo ${VERSION}`, "sh"], folders: a.folders, env: envFor("client", a.inputs), provisionDir: a.cwd, root: a.dir, version: VERSION, skillSource: SKILL, markers: [], markerWriter: MARKER_WRITER }))
+      expect(() => provisionClientHome({ command: "/bin/sh", args: ["-c", `rm "${gone}"; echo ${VERSION}`, "sh"], folders: a.folders, env: { ...envFor("client", a.inputs), TMPDIR: tsxTmpdir(import.meta.url, a.inputs.tmp) }, provisionDir: a.cwd, root: a.dir, version: VERSION, skillSource: SKILL, markers: [], markerWriter: MARKER_WRITER }))
         .toThrow("onboarding-eval: provisioning: client home: storybloq --version removed client-home/.codex/config.toml");
     } finally {
       rmSync(a.dir, { recursive: true, force: true });

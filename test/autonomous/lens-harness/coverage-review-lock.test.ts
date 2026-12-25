@@ -20,7 +20,7 @@
  * nothing about a lock whose whole job is cross-process.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -141,7 +141,7 @@ function runChild(
     const child = spawn(
       process.execPath,
       [join(pkgRoot, "node_modules", "tsx", "dist", "cli.mjs"), childPath, JSON.stringify(args)],
-      { cwd: pkgRoot, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()), ...env } },
+      { cwd: pkgRoot, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } },
     );
     let out = "";
     let err = "";
@@ -182,6 +182,14 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
+
+it("a row's own environment cannot move the child off the TMPDIR whose room was counted", async () => {
+  const other = join(root, "other");
+  mkdirSync(other);
+  writeFileSync(childPath, "process.stdout.write(JSON.stringify({ basis: process.env.TMPDIR }));");
+  expect(await runChild({}, { TMPDIR: other })).toEqual({ basis: tmpdir() });
+  expect(readdirSync(other)).toEqual([]);
+}, 20_000);
 
 describe("the per-review lock closes the read-side window (ISS-950)", () => {
   it(

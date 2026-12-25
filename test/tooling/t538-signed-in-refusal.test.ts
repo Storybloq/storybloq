@@ -401,9 +401,9 @@ describe("S0: the direct runner's real entry, as a child", { timeout: 180_000 },
     }
     const resultFile = join(dir, "result.json");
     const args = [TSX, o.entry ?? RUNNER, "--client", o.client ?? "claude", "--fixture", "empty-idea", "--out", join(dir, "out"), "--raw-out", join(dir, "raw"), "--attempt-base", join(dir, "att"), "--result", resultFile, ...(o.extra ?? [])];
-    const env = { ...o.env, PATH: bin, HOME: home, TMPDIR: tsxTmpdir(import.meta.url, dir), NODE_OPTIONS: `--import ${READ_SPY}`, T538_SPY_HOME: home, T538_SPY_LOG: readLog };
+    const env = { ...o.env, PATH: bin, HOME: home, NODE_OPTIONS: `--import ${READ_SPY}`, T538_SPY_HOME: home, T538_SPY_LOG: readLog };
     const r = await new Promise<{ status: number | null; stderr: string }>((done) => {
-      const child = realCp.spawn(process.execPath, args, { cwd: PKG, env, stdio: ["ignore", "pipe", "pipe"] });
+      const child = realCp.spawn(process.execPath, args, { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, stdio: ["ignore", "pipe", "pipe"] });
       let stderr = "";
       child.stderr!.on("data", (c: Buffer) => { stderr += c.toString("utf-8"); });
       child.on("close", (status) => done({ status, stderr }));
@@ -479,8 +479,8 @@ describe("S0: the direct runner's real entry, as a child", { timeout: 180_000 },
       'else try { read = readFileSync(join(realHome(), ".claude", ".credentials.json"), "utf-8"); } catch (e) { read = `refused: ${(e as Error).message}`; }',
       'process.stdout.write(JSON.stringify({ realHome: realHome(), homedir: homedir(), userInfo: userInfo().homedir, read }));',
     ].join("\n"));
-    const env = { PATH: "/usr/bin:/bin", HOME: dir, TMPDIR: tsxTmpdir(import.meta.url, dir), NODE_OPTIONS: `--import ${READ_SPY}`, T538_SPY_HOME: home, T538_SPY_LOG: readLog };
-    const r = realCp.spawnSync(process.execPath, [TSX, probe], { cwd: PKG, env, encoding: "utf-8", timeout: 60_000 });
+    const env = { PATH: "/usr/bin:/bin", HOME: dir, NODE_OPTIONS: `--import ${READ_SPY}`, T538_SPY_HOME: home, T538_SPY_LOG: readLog };
+    const r = realCp.spawnSync(process.execPath, [TSX, probe], { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 60_000 });
     expect(r.status).toBe(0);
     const out = JSON.parse(r.stdout) as Record<string, string>;
     expect(out).toEqual({ realHome: home, homedir: home, userInfo: home, read: "refused: read spy: readFileSync under the fake real home refused" });

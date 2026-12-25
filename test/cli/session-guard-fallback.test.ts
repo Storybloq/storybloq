@@ -34,21 +34,23 @@ const skillPath = join(pkgRoot, "src", "skill", "SKILL.md");
 const sessionGuardPath = join(pkgRoot, "src", "skill", "session-guard.md");
 const generatorPath = join(pkgRoot, "scripts", "gen-guard-matrix.ts");
 
+/** The name is short because macOS cuts a socket path at 104 bytes. */
+const ownTemp = () => mkdtempSync(join(tmpdir(), "n-"));
+
 /**
  * Runs npm or npx in the package under a fresh fixture: its HOME and config dirs, npm's cache, user and global config
  * inside it, offline, no update notifier, so nothing is written to the developer's ~/.npm (T-577 B). It also gets a
- * TMPDIR of its own: without one tsx keeps its cache and opens its socket in the shared /tmp. The name is short
- * because macOS cuts a socket path at 104 bytes. `temp` is what the run left there. The fixture goes whatever happens
- * to that TMPDIR; `makeTemp` is for the rows that hold it to that.
+ * TMPDIR of its own, from `makeTemp`: without one tsx keeps its cache and opens its socket in the shared /tmp. `temp`
+ * is what the run left there. The fixture goes whatever happens to that TMPDIR.
  */
-async function sealedNpm(command: "npm" | "npx", args: string[], makeTemp = () => mkdtempSync(join(tmpdir(), "n-"))): Promise<{ out: string; temp: string[] }> {
+async function sealedNpm(command: "npm" | "npx", args: string[], makeTemp = ownTemp): Promise<{ out: string; temp: string[] }> {
   const e2e = await E2ECliFixture.create();
   try {
     const temp = makeTemp();
     try {
       const env = e2e.minimalEnv({
         PATH: process.env.PATH ?? "",
-        TMPDIR: command === "npx" ? tsxTmpdir(import.meta.url, temp) : temp,
+        TMPDIR: temp,
         npm_config_cache: join(e2e.root, "npm-cache"),
         npm_config_userconfig: join(e2e.root, "npmrc"),
         npm_config_globalconfig: join(e2e.root, "npmrc-global"),
@@ -768,7 +770,7 @@ describe("rendered scan-completeness contract (ISS-897)", () => {
 
 describe("session-guard-fallback.md is generated, not hand-maintained", () => {
   it("is byte-identical to a fresh run of the generator", async () => {
-    const { out: fresh, temp } = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"]);
+    const { out: fresh, temp } = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"], () => tsxTmpdir(import.meta.url, ownTemp()));
     expect(fresh).toBe(fallback());
     expect(temp, "tsx kept its cache and socket somewhere else").toContain(`tsx-${process.geteuid!()}`);
   });
@@ -776,7 +778,7 @@ describe("session-guard-fallback.md is generated, not hand-maintained", () => {
   it.each([
     ["made", () => { throw new Error("no TMPDIR for this run"); }, "no TMPDIR for this run", []],
     ["removed", () => {
-      const temp = mkdtempSync(join(tmpdir(), "n-"));
+      const temp = ownTemp();
       mkdirSync(join(temp, "shut", "in"), { recursive: true });
       chmodSync(join(temp, "shut"), 0o000);
       return temp;

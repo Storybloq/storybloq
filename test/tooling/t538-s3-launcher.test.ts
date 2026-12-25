@@ -198,7 +198,7 @@ describe("S3: the signed-in launchers and provisioning, through real invocations
     writeFileSync(join(work, "stub", "npm"), `#!/bin/sh\necho '${join(work, "npmroot")}'\n`, { mode: 0o755 });
     inputs = {
       client: "claude", isolation: "signed-in", realHome: fakeReal, path: `${join(work, "cli-bin")}:${join(work, "stub")}:${dirname(process.execPath)}:/usr/bin:/bin`, home: join(work, "client-home"),
-      tmp: tsxTmpdir(import.meta.url, join(work, "tmp")), lang: "en_US.UTF-8", runnerHome: join(work, "runner"), globalDir: join(work, "storybloq-global"), events: join(work, "eval-events", "events.jsonl"),
+      tmp: join(work, "tmp"), lang: "en_US.UTF-8", runnerHome: join(work, "runner"), globalDir: join(work, "storybloq-global"), events: join(work, "eval-events", "events.jsonl"),
       fault: "kill#1", faultId: "f1", reviewStore: join(work, "store"), reviewResponses: join(work, "review-responses"), outside: join(work, "outside"), tools: join(work, "tools.json"), degraded: false,
     };
     launchers = signedInCliLaunchers(inputs, { cliBin: join(work, "cli-bin"), provisionBin: join(work, "provision-bin"), provisionEvents: join(work, "provision-events.jsonl") });
@@ -291,7 +291,7 @@ describe("S3: the signed-in launchers and provisioning, through real invocations
     const before = snap(fakeReal);
     const p = provisionClientHome({
       command: launchers.provision.path, folders: [inputs.home], provisionDir: join(work, "cli-provision"), root: work,
-      version: VERSION, skillSource: SKILL, markers: ["claude"], markerWriter: MARKER_WRITER, env: launchers.provisionEnv,
+      version: VERSION, skillSource: SKILL, markers: ["claude"], markerWriter: MARKER_WRITER, env: { ...launchers.provisionEnv, TMPDIR: tsxTmpdir(import.meta.url, inputs.tmp) },
     });
     expect(snap(fakeReal)).toEqual(before);
     expect(p.writes.length).toBeGreaterThan(0);
@@ -305,7 +305,7 @@ describe("S3: the signed-in launchers and provisioning, through real invocations
     const before = snap(fakeReal);
     provisionClientHome({
       command: launchers.provision.path, folders: [inputs.home], provisionDir: join(work, "cli-provision"), root: work,
-      version: VERSION, skillSource: SKILL, markers: ["claude"], markerWriter: MARKER_WRITER, env: envFor("client", inputs),
+      version: VERSION, skillSource: SKILL, markers: ["claude"], markerWriter: MARKER_WRITER, env: { ...envFor("client", inputs), TMPDIR: tsxTmpdir(import.meta.url, inputs.tmp) },
     });
     expect(snap(fakeReal)).not.toEqual(before);
     expect(existsSync(join(fakeReal, ".claude", "skills", "story", ".storybloq-version"))).toBe(true);

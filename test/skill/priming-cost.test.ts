@@ -106,7 +106,7 @@ async function makeIsolatedEnv(): Promise<{ env: NodeJS.ProcessEnv; cleanup: () 
   const env: NodeJS.ProcessEnv = {
     HOME: homeDir,
     USERPROFILE: homeDir,
-    TMPDIR: tsxTmpdir(import.meta.url, childTmp),
+    TMPDIR: childTmp,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
     TZ: "UTC",
@@ -115,14 +115,17 @@ async function makeIsolatedEnv(): Promise<{ env: NodeJS.ProcessEnv; cleanup: () 
   return { env, cleanup: () => rm(homeDir, { recursive: true, force: true }) };
 }
 
+/** Every run of the script under tsx is this one, so none can leave out the TMPDIR. */
+const runScript = (env: NodeJS.ProcessEnv, ...args: string[]) => execFileAsync(
+  process.execPath,
+  [TSX_CLI, SCRIPT_PATH, ...args],
+  { cwd: STORYBLOQ_ROOT, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, childTmp) }, maxBuffer: 32 * 1024 * 1024 },
+);
+
 async function runEmitJson(fixtureRoot: string): Promise<{ report: PrimingCostReport; stdout: string }> {
   const { env, cleanup } = await makeIsolatedEnv();
   try {
-    const { stdout } = await execFileAsync(
-      process.execPath,
-      [TSX_CLI, SCRIPT_PATH, "--emit-json", fixtureRoot],
-      { cwd: STORYBLOQ_ROOT, env, maxBuffer: 32 * 1024 * 1024 },
-    );
+    const { stdout } = await runScript(env, "--emit-json", fixtureRoot);
     return { report: JSON.parse(stdout), stdout };
   } finally {
     await cleanup();
@@ -2895,11 +2898,7 @@ describe("live mode: zero real candidates (well-formed, not a parse failure)", (
 
       const { env, cleanup } = await makeIsolatedEnv();
       try {
-        const { stdout } = await execFileAsync(
-          process.execPath,
-          [TSX_CLI, SCRIPT_PATH, "--live", liveDir],
-          { cwd: STORYBLOQ_ROOT, env, maxBuffer: 32 * 1024 * 1024 },
-        );
+        const { stdout } = await runScript(env, "--live", liveDir);
         const report: PrimingCostReport = JSON.parse(stdout);
 
         // A zero-candidate result is a legitimate, well-formed response (one
@@ -2937,11 +2936,7 @@ describe("live mode meta: commit, dirty state, session inventory, installed-skil
           { cwd: dir, env },
         );
 
-        const { stdout } = await execFileAsync(
-          process.execPath,
-          [TSX_CLI, SCRIPT_PATH, "--live", dir],
-          { cwd: STORYBLOQ_ROOT, env, maxBuffer: 32 * 1024 * 1024 },
-        );
+        const { stdout } = await runScript(env, "--live", dir);
         const report: PrimingCostReport = JSON.parse(stdout);
 
         expect(typeof report.meta.commit).toBe("string");
@@ -2977,11 +2972,7 @@ describe("live mode meta: commit, dirty state, session inventory, installed-skil
         );
         await writeFile(join(dir, "RULES.md"), "changed\n", "utf-8");
 
-        const { stdout } = await execFileAsync(
-          process.execPath,
-          [TSX_CLI, SCRIPT_PATH, "--live", dir],
-          { cwd: STORYBLOQ_ROOT, env, maxBuffer: 32 * 1024 * 1024 },
-        );
+        const { stdout } = await runScript(env, "--live", dir);
         const report: PrimingCostReport = JSON.parse(stdout);
         expect(report.meta.dirty).toBe(true);
       } finally {
@@ -3004,11 +2995,7 @@ describe("live mode meta: commit, dirty state, session inventory, installed-skil
 
       const { env, cleanup } = await makeIsolatedEnv();
       try {
-        const { stdout } = await execFileAsync(
-          process.execPath,
-          [TSX_CLI, SCRIPT_PATH, "--live", dir],
-          { cwd: STORYBLOQ_ROOT, env, maxBuffer: 32 * 1024 * 1024 },
-        );
+        const { stdout } = await runScript(env, "--live", dir);
         const report: PrimingCostReport = JSON.parse(stdout);
         expect(report.meta.orchestrator).toBe(true);
         expect((report.steps.node_list as any).gated).toBe(false);

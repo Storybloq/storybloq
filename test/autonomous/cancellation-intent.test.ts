@@ -259,14 +259,14 @@ function shortChildTmp(): string {
   const dir = mkdtempSync(join(base, "sbq-"));
   childTmpDirs.push(dir);
   retained.paths.add(dir);
-  return tsxTmpdir(import.meta.url, dir);
+  return dir;
 }
 
 function spawnTsx(args: readonly string[], env: Record<string, string> = {}, runner = tsxRunner): Spawned {
   const tmp = shortChildTmp();
   const posix = process.platform !== "win32";
   const child = spawn(runner, [...args], {
-    env: { ...process.env, ...env, TMPDIR: tmp },
+    env: { ...process.env, ...env, TMPDIR: tsxTmpdir(import.meta.url, tmp) },
     stdio: ["ignore", "ignore", "pipe"],
     detached: posix,
   });

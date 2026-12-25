@@ -140,8 +140,8 @@ function hostRun(extra: readonly string[], more: Partial<SentinelCfg>, run: Spaw
     writeFileSync(join(codexHome, "auth.json"), "{}\n");
     const home = join(dir, "home");
     mkdirSync(home);
-    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome };
-    const started = run([TSX, RUNNER, "--client", "codex", "--out", join(dir, "out"), "--raw-out", join(dir, "raw"), "--attempt-base", join(dir, "att"), ...extra], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
+    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, CODEX_HOME: codexHome };
+    const started = run([TSX, RUNNER, "--client", "codex", "--out", join(dir, "out"), "--raw-out", join(dir, "raw"), "--attempt-base", join(dir, "att"), ...extra], { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 280_000 });
     if (started.async !== undefined) {
       const child = started.async;
       let stdout = ""; let stderr = "";
@@ -381,12 +381,12 @@ async function withClaude<T>(opts: ClaudeOpts, then: (r: ClaudeRun) => T): Promi
     mkdirSync(home);
     const setsFile = join(dir, `sets-${MARK}.json`);
     if (sets !== null) writeFileSync(setsFile, JSON.stringify(sets));
-    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome, CLAUDE_CODE_OAUTH_TOKEN: "placeholder-not-a-token" };
+    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, CODEX_HOME: codexHome, CLAUDE_CODE_OAUTH_TOKEN: "placeholder-not-a-token" };
     const args = [TSX, ADMITTED_RUNNER, "--client", "claude", "--fixture", opts.fixture ?? "empty-idea", "--variant", opts.variant ?? "none", "--out", join(dir, "out"), "--raw-out", join(dir, "raw"), "--attempt-base", join(dir, "att"),
       ...(sets !== null ? ["--tool-sets", setsFile] : []), ...(opts.extra ?? []), ...(opts.probe ? ["--result", join(dir, "result.json")] : [])];
     // Asynchronous, so the test worker keeps answering vitest while the runner works.
     const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
-      const child = spawn(process.execPath, args, { cwd: PKG, env, stdio: ["ignore", "pipe", "pipe"], timeout: 280_000 });
+      const child = spawn(process.execPath, args, { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, stdio: ["ignore", "pipe", "pipe"], timeout: 280_000 });
       let stdout = ""; let stderr = "";
       child.stdout.setEncoding("utf8").on("data", (c: string) => { stdout += c; });
       child.stderr.setEncoding("utf8").on("data", (c: string) => { stderr += c; });

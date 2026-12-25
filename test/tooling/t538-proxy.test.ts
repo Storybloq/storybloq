@@ -75,9 +75,9 @@ async function withProxy(opts: Opts, body: (r: Rig) => Promise<void>): Promise<v
     if (opts.addresses instanceof Error) cb(opts.addresses);
     else cb(null, opts.addresses ?? [{ address: "127.0.0.1" }]);
   };
-  const sock = openedSocket(import.meta.url, join(root, "s", "proxy.sock"));
+  const sock = join(root, "s", "proxy.sock");
   const { limits, addresses: _a, dns: _d, sink: _s, ...rest } = opts;
-  const p = startProxy({ sockPath: sock, logPath, allow: [good], plain: [], privateOk: true, expiryMs: 60_000, limits: { ...DEFAULT_LIMITS, ...limits }, lookup, exit: (c: number) => { exited = c; }, ...rest });
+  const p = startProxy({ sockPath: openedSocket(import.meta.url, sock), logPath, allow: [good], plain: [], privateOk: true, expiryMs: 60_000, limits: { ...DEFAULT_LIMITS, ...limits }, lookup, exit: (c: number) => { exited = c; }, ...rest });
   await until(() => existsSync(sock));
   const logText = (): string => readFileSync(logPath, "utf8");
   try {
@@ -382,14 +382,14 @@ describe("the proxy's configuration", () => {
   }, 60_000);
   it("refuses a socket folder that holds anything, and a log that exists, so no volume is reused", async () => {
     const { main } = await import(proxyFile);
-    const root = mkdtempSync(join(tmpdir(), "t538c"));
+    const root = mkdtempSync(join(tmpdir(), "t538p"));
     mkdirSync(join(root, "s"));
     mkdirSync(join(root, "l"));
     const codes: number[] = [];
     writeFileSync(join(root, "l", "proxy.log"), "");
-    main(ok, { sockPath: join(root, "s", "proxy.sock"), logPath: join(root, "l", "proxy.log") }, (c: number) => codes.push(c));
+    main(ok, { sockPath: openedSocket(import.meta.url, join(root, "s", "proxy.sock")), logPath: join(root, "l", "proxy.log") }, (c: number) => codes.push(c));
     writeFileSync(join(root, "s", "stale"), "");
-    main(ok, { sockPath: join(root, "s", "proxy.sock"), logPath: join(root, "l", "other.log") }, (c: number) => codes.push(c));
+    main(ok, { sockPath: openedSocket(import.meta.url, join(root, "s", "proxy.sock")), logPath: join(root, "l", "other.log") }, (c: number) => codes.push(c));
     expect(codes).toEqual([3, 3]);
     expect(existsSync(join(root, "s", "proxy.sock"))).toBe(false);
     rmSync(root, { recursive: true, force: true });
@@ -564,10 +564,10 @@ describe("the relay", () => {
   const rig = async (body: (port: number, upstreamEnded: () => string) => Promise<void>): Promise<void> => {
     const { startRelay } = await import(relayFile);
     const root = mkdtempSync(join(tmpdir(), "t538r"));
-    const sockPath = openedSocket(import.meta.url, join(root, "u.sock"));
+    const sockPath = join(root, "u.sock");
     let got = "";
     const upstream = net.createServer({ allowHalfOpen: true }, (c) => { c.on("data", (d) => { got += d; c.write(d); }); c.on("end", () => { got += "<end>"; c.end("late"); }); });
-    await new Promise<void>((res) => upstream.listen(sockPath, res));
+    await new Promise<void>((res) => upstream.listen(openedSocket(import.meta.url, sockPath), res));
     const relay = startRelay({ port: 0, sockPath });
     await new Promise((res) => relay.on("listening", res));
     expect(relay.address().address).toBe("127.0.0.1");

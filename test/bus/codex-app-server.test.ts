@@ -85,7 +85,7 @@ const clients: CodexAppServerClient[] = [];
 async function startFakeServer(options: FakeServerOptions = {}): Promise<FakeServer> {
   const dir = await mkdtemp(join(tmpdir(), "t489-ws-"));
   dirs.push(dir);
-  const socketPath = openedSocket(import.meta.url, join(dir, "app-server-control.sock"));
+  const socketPath = join(dir, "app-server-control.sock");
   const received: { opcode: number; payload: Buffer }[] = [];
   const rawReceived: Buffer[] = [];
   const mode = options.mode ?? "normal";
@@ -182,7 +182,7 @@ async function startFakeServer(options: FakeServerOptions = {}): Promise<FakeSer
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  await new Promise<void>((resolve) => server.listen(openedSocket(import.meta.url, socketPath), resolve));
   const handle: FakeServer = {
     socketPath,
     received,

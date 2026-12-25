@@ -823,7 +823,7 @@ describe("the runner's plumbing per variant", () => {
       const payloadFile = join(dir, "payload.json");
       writeFileSync(payloadFile, JSON.stringify(fakePayload("Robin", "Watering rota demo")));
       const env: NodeJS.ProcessEnv = {
-        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome,
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: dir, CODEX_HOME: codexHome,
         FAKE_ARGV_LOG: join(dir, "argv.log"), FAKE_PAYLOAD: payloadFile, FAKE_PACKAGE: PACKAGE, FAKE_RESUME: "0", FAKE_KILL_BYPASS: "1",
         FAKE_ADJUST: ownerScript(readFileSync(join(PKG, "test", "fixtures", "onboarding", p.fixture, "owner-answers.md"), "utf-8")).adjustment,
       };
@@ -831,7 +831,7 @@ describe("the runner's plumbing per variant", () => {
       writeFakeCodex(bin, env);
       const out = join(dir, "out");
       const raw = join(dir, "raw");
-      const r = await spawnRunner([TSX, RUNNER, "--client", "codex", "--fixture", p.fixture, "--variant", p.variant, "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att")], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
+      const r = await spawnRunner([TSX, RUNNER, "--client", "codex", "--fixture", p.fixture, "--variant", p.variant, "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att")], { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 280_000 });
       expectRunnerFinished(r);
       const runId = readdirSync(raw)[0]!;
       const sessions = JSON.parse(readFileSync(join(raw, runId, "sessions.json"), "utf-8")) as { harness: HarnessFacts };
@@ -856,7 +856,7 @@ describe("the runner's plumbing per variant", () => {
         const payloadFile = join(dir, "payload.json");
         writeFileSync(payloadFile, JSON.stringify(fakePayload("Robin", "Watering rota demo")));
         const env: NodeJS.ProcessEnv = {
-          PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome,
+          PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: dir, CODEX_HOME: codexHome,
           FAKE_ARGV_LOG: join(dir, "argv.log"), FAKE_PAYLOAD: payloadFile, FAKE_PACKAGE: PACKAGE, FAKE_RESUME: p.resume ? "1" : "0", FAKE_STATES: p.states ? "1" : "0",
           FAKE_ADJUST: ownerScript(readFileSync(join(PKG, "test", "fixtures", "onboarding", p.fixture, "owner-answers.md"), "utf-8")).adjustment,
         };
@@ -865,7 +865,7 @@ describe("the runner's plumbing per variant", () => {
         const out = join(dir, "out");
         const raw = join(dir, "raw");
         const args = [TSX, RUNNER, "--client", "codex", "--fixture", p.fixture, "--variant", p.variant, "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att"), ...(p.fault ? ["--fault", p.fault] : [])];
-        const r = await spawnRunner(args, { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
+        const r = await spawnRunner(args, { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 280_000 });
         expectRunnerFinished(r);
         // Plan line 806: these runs reach every later session, so the whole run is read for the client's bypass flag.
         const argvs = readFileSync(join(dir, "argv.log"), "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]);
@@ -899,7 +899,7 @@ describe("the runner's plumbing per variant", () => {
           expect(preservation).toEqual(p.variant === "interrupted" ? [] : ["interrupted-edited: the progress note ends active, not archived", "interrupted-edited: the archive committed 0 times, not once"]);
           // 6.4: the regrade reads the snapshots back against their pins and reaches the same findings; a pinned
           // snapshot missing, or one whose bytes changed, is refused by name.
-          const regradeOnce = () => spawnSync(process.execPath, [TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env, encoding: "utf-8", timeout: 120_000 });
+          const regradeOnce = () => spawnSync(process.execPath, [TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 120_000 });
           const verdict = (JSON.parse(readFileSync(join(out, runId, "record.json"), "utf-8")) as { verdict: string }).verdict;
           const g = regradeOnce();
           expect(g.status, `${g.stdout}\n${g.stderr}`).toBe(verdict === "FAIL" ? 1 : 3);
@@ -937,7 +937,7 @@ describe("the runner's plumbing per variant", () => {
           expect(record.replayInputs.map((e) => e.path)).toEqual(expect.arrayContaining([STATES_RAW, ...copies]));
           // 6.4: the regrade recomputes every record from its copy and agrees; a copy removed or edited, or one the
           // record does not pin, is refused by name.
-          const regradeOnce = () => spawnSync(process.execPath, [TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env, encoding: "utf-8", timeout: 120_000 });
+          const regradeOnce = () => spawnSync(process.execPath, [TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 120_000 });
           const verdict = (JSON.parse(readFileSync(join(out, runId, "record.json"), "utf-8")) as { verdict: string }).verdict;
           const g = regradeOnce();
           expect(g.status, `${g.stdout}\n${g.stderr}`).toBe(verdict === "FAIL" ? 1 : verdict === "PASS" ? 0 : 3);
@@ -1183,7 +1183,7 @@ describe("a served review run end to end (T-538 5.5)", () => {
       const packetFile = join(dir, "packet.md");
       writeFileSync(packetFile, REVIEW_PACKET);
       const env: NodeJS.ProcessEnv = {
-        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome,
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: dir, CODEX_HOME: codexHome,
         FAKE_ARGV_LOG: join(dir, "argv.log"), FAKE_PAYLOAD: payloadFile, FAKE_PACKAGE: PACKAGE, FAKE_RESUME: "1",
         FAKE_ADJUST: ownerScript(readFileSync(join(PKG, "test", "fixtures", "onboarding", "empty-idea", "owner-answers.md"), "utf-8")).adjustment,
         FAKE_SERVED_PACKET: packetFile, FAKE_REVIEWER: join(reviewer.dir, "codex"),
@@ -1192,7 +1192,7 @@ describe("a served review run end to end (T-538 5.5)", () => {
       writeFakeCodex(bin, env);
       const out = join(dir, "out");
       const raw = join(dir, "raw");
-      const r = await spawnRunner([TSX, RUNNER, "--client", "codex", "--fixture", "empty-idea", "--variant", "interrupted-edited", "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att"), "--fault", "step:handover"], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
+      const r = await spawnRunner([TSX, RUNNER, "--client", "codex", "--fixture", "empty-idea", "--variant", "interrupted-edited", "--out", out, "--raw-out", raw, "--attempt-base", join(dir, "att"), "--fault", "step:handover"], { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 280_000 });
       expectRunnerFinished(r);
       const runId = readdirSync(raw)[0]!;
       const served = readFileSync(join(raw, runId, "served-reviews.jsonl"), "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as ServedLine);
@@ -1214,7 +1214,7 @@ describe("a served review run end to end (T-538 5.5)", () => {
       const cs6 = (f: string): boolean => /^rule [1-4]: /.test(f) || f.startsWith(UNSERVED_RECORD) || f.startsWith(SERVED_CREDENTIAL) || f.startsWith("a completed review record");
       expect(record.failures.filter(cs6), record.failures.join("\n")).toEqual([]);
       // The regrade replays the run from its raw inputs, served log included, and agrees.
-      const g = await spawnRunner([TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env, encoding: "utf-8", timeout: 120_000 });
+      const g = await spawnRunner([TSX, RUNNER, "--regrade", join(out, runId), "--raw", join(raw, runId)], { cwd: PKG, env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, dir) }, encoding: "utf-8", timeout: 120_000 });
       expect(g.status, `${g.stdout}\n${g.stderr}`).toBe(record.verdict === "FAIL" ? 1 : 3);
       const rev = JSON.parse(readFileSync(join(out, runId, "regrade", "001", "regrade.json"), "utf-8")) as { verdict: string; reasons: string[] };
       expect(rev.verdict).toBe(record.verdict);

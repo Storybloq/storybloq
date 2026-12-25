@@ -145,7 +145,7 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** `scratch`: the collector's own directory, which stays the caller's. Without one a private directory is made for the read. */
 export interface ProbeReportOptions { readonly deadlineMs?: number; readonly script?: string; readonly execArgv?: readonly string[]; readonly scratch?: string }
 interface ProbeRead { readonly report: Buffer | null; readonly problem: string | null }
-const reason = (err: unknown): string => (err as NodeJS.ErrnoException).code ?? String(err);
+const reason = (err: unknown): string => (err as NodeJS.ErrnoException | null | undefined)?.code ?? String(err);
 
 /**
  * The report, read by the collector process (`probe-report`), never here: the sandboxed process writes into the
@@ -157,17 +157,19 @@ const reason = (err: unknown): string => (err as NodeJS.ErrnoException).code ?? 
  * HOME and TMPDIR are a directory of the collector's own, never this process's TMPDIR, which can be a measured or a
  * shared one: tsx expires its cache there and deletes the folder an older tsx used. One made for the read is removed
  * when the collector's stop is confirmed. When it is not, or the removal fails, the directory is left and named after
- * the collector's own problem. Nothing is thrown: whatever goes wrong here is a problem.
+ * the collector's own problem. Nothing is thrown: whatever goes wrong here is a problem, and a problem never comes with
+ * a report.
  */
 export async function readProbeReport(path: string, o: ProbeReportOptions = {}): Promise<ProbeRead> {
   const made: { dir?: string; stopped?: boolean } = {};
   const read = await collected(path, o, made).catch((err: unknown): ProbeRead => ({ report: null, problem: `probe: the report could not be collected: ${reason(err)}` }));
-  if (made.dir === undefined) return read;
-  let left = `probe: ${made.dir} is left`;
-  if (made.stopped) {
-    try { rmSync(made.dir, { recursive: true, force: true }); return read; } catch (err) { left += `: ${reason(err)}`; }
+  const problems = read.problem === null ? [] : [read.problem];
+  if (made.dir !== undefined) {
+    const left = `probe: ${made.dir} is left`;
+    if (!made.stopped) problems.push(left);
+    else try { rmSync(made.dir, { recursive: true, force: true }); } catch (err) { problems.push(`${left}: ${reason(err)}`); }
   }
-  return { report: read.report, problem: read.problem === null ? left : `${read.problem}; ${left}` };
+  return problems.length === 0 ? read : { report: null, problem: problems.join("; ") };
 }
 
 /** One run of the collector. `made` is told the directory made for it, and whether its stop is confirmed. */

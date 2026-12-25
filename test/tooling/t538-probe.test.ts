@@ -359,17 +359,28 @@ describe("8 step 3: the report is read through the collector, never followed", (
     expect(await withEnv("TMPDIR", join(t.home, "none"), () => readProbeReport(join(t.reportDir, "probe-x.json")))).toEqual({ report: null, problem: "probe: the report could not be collected: ENOENT" });
   });
 
-  it.each<[string, (path: string) => void, Buffer | null, string]>([
-    ["the report", (path) => writeFileSync(path, "{}"), Buffer.from("{}"), ""],
-    ["the collector's own problem", (path) => mkdirSync(path), null, "probe: the report is not a regular file; "],
-  ])("one that cannot be removed is named beside %s", async (_name, plant, report, own) => {
+  it.each<[string, (path: string) => void, string]>([
+    ["and the report that was read does not count", (path) => writeFileSync(path, "{}"), ""],
+    ["after the collector's own", (path) => mkdirSync(path), "probe: the report is not a regular file; "],
+  ])("one that cannot be removed is a problem and named, %s", async (_name, plant, own) => {
     const [at, inherited] = [join(targets().reportDir, "probe-x.json"), tmp()];
     plant(at);
     vi.spyOn(fs, "rmSync").mockImplementation(() => { throw Object.assign(new Error("made to fail"), { code: "EBUSY" }); });
     syncBuiltinESMExports();
     let read: Awaited<ReturnType<typeof readProbeReport>>;
     try { read = await withEnv("TMPDIR", inherited, () => readProbeReport(at)); } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); }
-    expect(read).toEqual({ report, problem: `${own}probe: ${join(inherited, readdirSync(inherited)[0]!)} is left: EBUSY` });
+    expect(read).toEqual({ report: null, problem: `${own}probe: ${join(inherited, readdirSync(inherited)[0]!)} is left: EBUSY` });
+  });
+
+  it("a collector's answer with a report and a problem is the problem alone", async () => {
+    const script = collectorScript('writeFileSync(1, JSON.stringify({ report: "e30=", problem: "probe: both" })); process.exit(0);');
+    expect(await readProbeReport(join(targets().reportDir, "probe-x.json"), { script })).toEqual({ report: null, problem: "probe: both" });
+  });
+
+  it.each([null, undefined])("a rejection with %s, once the directory is made, is a problem that names it", async (nothing) => {
+    const [at, inherited] = [join(targets().reportDir, "probe-x.json"), tmp()];
+    const read = await withEnv("TMPDIR", inherited, () => readProbeReport(at, { get execArgv(): string[] { throw nothing; } }));
+    expect(read).toEqual({ report: null, problem: `probe: the report could not be collected: ${nothing}; probe: ${join(inherited, readdirSync(inherited)[0]!)} is left` });
   });
 
   it("a run that cannot be recorded for the driver is a problem, not an exception", async () => {

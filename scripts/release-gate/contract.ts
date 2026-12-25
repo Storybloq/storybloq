@@ -14,6 +14,7 @@
 
 import type { FileVerdict } from "./classify.js";
 import { applyExceptions, type ExceptionContext, type ExceptionEntry } from "./exceptions.js";
+import type { GateRoot } from "./launch.mjs";
 
 export type Phase = "pre-bump" | "candidate" | "registry";
 export type RowStatus = "PASS" | "FAIL" | "OWED" | "INCOMPLETE";
@@ -44,6 +45,14 @@ export interface GateReport {
   readonly isolation?: readonly string[];
   /** N3: the checked tarball kept outside the checkout, by path, with its digest. */
   readonly artifact?: { readonly path: string; readonly digest: string } | null;
+  /** T-570 slice 3 (1b): the directory the run kept its files in, and the suite's TMPDIR there. */
+  readonly tempRoot?: GateRoot;
+}
+
+/** One line on the suite's TMPDIR and the inherited one, for the run's header and the Markdown report. */
+export function describeTmpdir(t: GateRoot): string {
+  const inherited = t.inherited === null ? "not set" : t.inherited === "" ? "empty" : JSON.stringify(t.inherited);
+  return `TMPDIR for the suite: ${t.tmpdir} (${t.bytes} bytes, at most ${t.limit}); inherited TMPDIR, never used: ${inherited}`;
 }
 
 /** The rows of plan v5 II.2; R16 stays INCOMPLETE until the upgrade rows (slice 2) land. */
@@ -150,6 +159,7 @@ export function renderMarkdown(report: GateReport): string {
     "",
   ];
   for (const r of report.rows) if (r.detail.length > 0) lines.push(`- ${r.id}: ${r.detail.join("; ")}`);
+  if (report.tempRoot) lines.push("", `Temporary root ${report.tempRoot.root}, removed when the gate returned. ${describeTmpdir(report.tempRoot)}.`);
   lines.push("", `Long timeouts needed: ${report.longTimeout.length === 0 ? "none" : report.longTimeout.join(", ")}`, "", report.summary, "");
   return lines.join("\n");
 }

@@ -25,11 +25,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { candidateEvidence, keepTarball, liveRegistryFetcher, probeInstalled, rowPacked, rowRegistry } from "./artifact.js";
-import { buildReport, renderMarkdown, rowsFor, type GateReport, type Phase, type RowResult } from "./contract.js";
+import { buildReport, describeTmpdir, renderMarkdown, rowsFor, type GateReport, type Phase, type RowResult } from "./contract.js";
 import { ACCEPTED_EXCEPTIONS_FILE, isInside, readAcceptedExceptions, rowOwnerEvidence } from "./evidence.js";
 import { liveUpgrade } from "./upgrade-live.js";
 import { rowUpgradeSteps } from "./upgrade.js";
-import { createGateRoot, createScenario, disposeScenario, runInScenario, verifyDecoys, withGateRoot, type Scenario } from "./isolate.js";
+import { createScenario, runInScenario, verifyDecoys, type Scenario } from "./isolate.js";
+import { adoptGateRoot, systemTempDir, type GateRoot } from "./launch.mjs";
 import { liveExceptionContext, liveWholePackage, rowT577 } from "./live.js";
 import {
   liveDeps, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, rowIdentity, rowMcp, rowQuiet, rowReference,
@@ -244,7 +245,7 @@ export function liveRunners(o: GateOptions, s: Scenario, state: { digest: string
 }
 
 /** The report fields the registry phase reads back; the written file must carry each exactly as in memory. */
-export const REPORT_FIELDS = ["phase", "commit", "digest", "rows", "longTimeout", "exitCode", "summary", "isolation", "artifact"] as const;
+export const REPORT_FIELDS = ["phase", "commit", "digest", "rows", "longTimeout", "exitCode", "summary", "isolation", "artifact", "tempRoot"] as const;
 
 /**
  * Writes the report (JSON and Markdown) into the report directory; returns
@@ -265,37 +266,39 @@ export function writeReport(dir: string, report: GateReport, extra: { decoys: Re
   return `${base}.json`;
 }
 
-export async function main(argv: readonly string[], pkgDir: string): Promise<number> {
+/**
+ * The gate, inside the temporary directory launch.mjs made for this process (T-570 slice 3, 1b); launch.mjs also
+ * removes it, whatever happens here. `system` and `runners` are for the tests.
+ */
+export async function main(argv: readonly string[], pkgDir: string, opts: { system?: ReturnType<typeof systemTempDir>; runners?: typeof liveRunners } = {}): Promise<number> {
+  const notStarted = (why: string): number => {
+    process.stderr.write(`release-gate: NOT STARTED: ${why}\n`);
+    return 3;
+  };
   const o = parseGateArgs(argv, pkgDir);
-  if ("refused" in o) {
-    process.stderr.write(`release-gate: NOT STARTED: ${o.refused}\n`);
-    return 3;
+  if ("refused" in o) return notStarted(o.refused);
+  const gateRoot = adoptGateRoot(process.env, opts.system);
+  if ("refused" in gateRoot) return notStarted(gateRoot.refused);
+  let s: Scenario;
+  try {
+    s = createScenario(`gate-${o.phase}`, process.env, { gateRoot });
+  } catch (e) {
+    return notStarted(`no scenario could be made in ${gateRoot.root}: ${(e as Error).message}`);
   }
-  const gateRoot = createGateRoot();
-  if ("refused" in gateRoot) {
-    process.stderr.write(`release-gate: NOT STARTED: ${gateRoot.refused}\n`);
-    return 3;
-  }
-  process.stdout.write(`release-gate: temporary root ${gateRoot.dir} (removed when the gate returns; LEFT on a signal or kill: then remove it by hand once no child remains)\n`);
-  const inherited = process.env.RELEASE_GATE_INHERITED_TMPDIR || process.env.TMPDIR;
-  if (inherited) process.stdout.write(`release-gate: inherited TMPDIR ${inherited} ignored\n`);
-  return withGateRoot(gateRoot, (dir) => runPhase(o, pkgDir, dir));
+  process.stdout.write(`release-gate: temporary root ${gateRoot.root} (removed when the gate returns; LEFT on a signal or kill: then remove it by hand once no child remains)\n`);
+  process.stdout.write(`release-gate: ${describeTmpdir(gateRoot)}\n`);
+  return runPhase(o, pkgDir, s, gateRoot, opts.runners ?? liveRunners);
 }
 
-async function runPhase(o: GateOptions, pkgDir: string, rootDir: string): Promise<number> {
-  const s = createScenario(`gate-${o.phase}`, process.env, { parentDir: rootDir });
-  try {
-    const state = { digest: null as string | null, longTimeout: [] as string[], artifact: null as { path: string; digest: string } | null };
-    const deps = liveDeps(pkgDir, { ...s.env });
-    const commit = deps.exec("git", ["rev-parse", "HEAD"]).stdout.trim();
-    let decoys: ReturnType<typeof verifyDecoys> | null = null;
-    const report = await runGate(o.phase, liveRunners(o, s, state), { commit, digest: () => state.digest, isolation: () => (decoys = verifyDecoys(s)).failures });
-    const full: GateReport = { ...report, longTimeout: [...state.longTimeout], artifact: state.artifact };
-    const npm = deps.exec(process.execPath, [join(process.execPath, "..", "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"), "--version"]);
-    const path = writeReport(o.reportDir, full, { decoys, npmVersion: npm.status === 0 ? npm.stdout.trim() : null });
-    process.stdout.write(renderMarkdown(full) + `\nreport: ${path}\n${full.summary}\n`);
-    return full.exitCode;
-  } finally {
-    disposeScenario(s);
-  }
+async function runPhase(o: GateOptions, pkgDir: string, s: Scenario, tempRoot: GateRoot, runners: typeof liveRunners): Promise<number> {
+  const state = { digest: null as string | null, longTimeout: [] as string[], artifact: null as { path: string; digest: string } | null };
+  const deps = liveDeps(pkgDir, { ...s.env });
+  const commit = deps.exec("git", ["rev-parse", "HEAD"]).stdout.trim();
+  let decoys: ReturnType<typeof verifyDecoys> | null = null;
+  const report = await runGate(o.phase, runners(o, s, state), { commit, digest: () => state.digest, isolation: () => (decoys = verifyDecoys(s)).failures });
+  const full: GateReport = { ...report, longTimeout: [...state.longTimeout], artifact: state.artifact, tempRoot };
+  const npm = deps.exec(process.execPath, [join(process.execPath, "..", "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"), "--version"]);
+  const path = writeReport(o.reportDir, full, { decoys, npmVersion: npm.status === 0 ? npm.stdout.trim() : null });
+  process.stdout.write(renderMarkdown(full) + `\nreport: ${path}\n${full.summary}\n`);
+  return full.exitCode;
 }

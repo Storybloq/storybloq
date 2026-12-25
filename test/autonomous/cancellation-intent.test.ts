@@ -35,7 +35,7 @@ import {
   CANCELLATION_SHUTDOWN_ARTIFACT,
   type CancellationIntent,
 } from "../../src/autonomous/session-types.js";
-import { systemTempDir } from "../../scripts/release-gate/isolate.js";
+import { systemTempDir } from "../../scripts/release-gate/launch.mjs";
 
 const TID = "aaaaaaaa-1111-4222-8333-444444444444";
 const TID2 = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -247,8 +247,8 @@ function fitsSocket(base: string): boolean {
 let shortParent = "";
 beforeAll(() => {
   const start = tmpdir();
-  const base = fitsSocket(join(start, "s-XXXXXX")) ? start : systemTempDir();
-  if (base === null) throw new Error("no temporary directory is short enough for a tsx child's socket");
+  const base = fitsSocket(join(start, "s-XXXXXX")) ? start : systemTempDir()?.alias;
+  if (base === undefined) throw new Error("no temporary directory is short enough for a tsx child's socket");
   shortParent = mkdtempSync(join(base, "s-"));
   retained.paths.add(shortParent);
 });

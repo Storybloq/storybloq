@@ -5,7 +5,7 @@
  */
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findDuplicateTestNames, listingProblems, main, sealedListEnv, type CollectedTest } from "../../scripts/check-duplicate-test-names.mjs";
 import { runInGroup, type GroupRun, type GroupRunOptions } from "../../src/core/process-group.js";
@@ -22,7 +22,7 @@ const HOSTILE = {
   NPM_CONFIG_CACHE: "/real/.npm", npm_config_prefix: "/real/prefix", "npm_config_user-agent": "x", Npm_Config_Offline: "false",
 };
 /** Variables that the collection has too, there with values of its own. */
-const REPLACED = { TMP: "/real/tmp", TEMP: "/real/tmp", GIT_CONFIG_GLOBAL: "/real/.gitconfig", XDG_CACHE_HOME: "/real/.cache", XDG_DATA_HOME: "/real/share", XDG_STATE_HOME: "/real/state", NO_UPDATE_NOTIFIER: "" };
+const REPLACED = { TMP: "/real/tmp", TEMP: "/real/tmp", GIT_CONFIG_GLOBAL: "/real/.gitconfig", XDG_CACHE_HOME: "/real/.cache", XDG_DATA_HOME: "/real/share", XDG_STATE_HOME: "/real/state", NO_UPDATE_NOTIFIER: "", NODE_V8_COVERAGE: "/real/coverage" };
 
 describe("duplicate test names (check-duplicate-test-names)", () => {
   it("names each (file, full name) collected more than once, with its count, by file, then name; the same name in another file is not a duplicate", () => {
@@ -59,7 +59,7 @@ describe("duplicate test names (check-duplicate-test-names)", () => {
     expect(findDuplicateTestNames(tests)).toEqual([{ file: "test/a.test.ts", name: "a b", count: 3 }]);
   });
 
-  it("the listing's environment is sealed: seven variables of the caller, every place below the temp root, npm offline and quiet", () => {
+  it("the listing's environment is sealed: seven variables of the caller, every place below the temp root, npm offline and quiet, no coverage", () => {
     const own = { PATH: "/bin", LANG: "C", TERM: "dumb", TZ: "UTC", SHELL: "/bin/sh", USER: "u", LOGNAME: "u" };
     const env = sealedListEnv("/t", { ...own, HOME: "/real", USERPROFILE: "/real", TMPDIR: "/real/tmp", CODEX_HOME: "/real/.codex", STORYBLOQ_GLOBAL_DIR: "/real/global", XDG_CONFIG_HOME: "/real/.config", ...HOSTILE, ...REPLACED });
     expect(env).toEqual({
@@ -68,7 +68,7 @@ describe("duplicate test names (check-duplicate-test-names)", () => {
       XDG_CONFIG_HOME: "/t/.config", XDG_CACHE_HOME: "/t/.cache", XDG_DATA_HOME: "/t/.local/share", XDG_STATE_HOME: "/t/.local/state",
       GIT_CONFIG_GLOBAL: "/t/.gitconfig", GIT_CONFIG_NOSYSTEM: "1",
       npm_config_cache: "/t/npm-cache", npm_config_userconfig: "/t/npmrc", npm_config_globalconfig: "/t/npmrc-global", npm_config_offline: "true", npm_config_update_notifier: "false",
-      NO_UPDATE_NOTIFIER: "1", TEST: "true", VITEST: "true", NODE_ENV: "test",
+      NO_UPDATE_NOTIFIER: "1", NODE_V8_COVERAGE: "", TEST: "true", VITEST: "true", NODE_ENV: "test",
     });
     expect(Object.keys(sealedListEnv("/t", {}))).not.toContain("PATH");
   });
@@ -140,7 +140,7 @@ describe("check-duplicate-test-names on a small package", () => {
     const run = async (program: string, args: string[], extra: Record<string, string> = {}, cwd = root): Promise<Ended> => {
       const [out, err]: [Buffer[], Buffer[]] = [[], []];
       const options: GroupRunOptions = {
-        command: process.execPath, args: [program, ...args], cwd, env: e2e.minimalEnv({ PATH: process.env.PATH!, ...extra, TMPDIR: tmp }), timeoutMs: 45_000,
+        command: process.execPath, args: [program, ...args], cwd, env: e2e.minimalEnv({ PATH: process.env.PATH!, NODE_V8_COVERAGE: "", ...extra, TMPDIR: tmp }), timeoutMs: 45_000,
         onStdout: (c) => { out.push(c); }, onStderr: (c) => { err.push(c); },
       };
       const kept = `a process of this run could still be in ${e2e.root}`;
@@ -247,12 +247,29 @@ describe.skip("all of it", () => { it("inside", () => {}); });
     expect(readdirSync(p.tmp)).toHaveLength(1);
   }, 60_000);
 
+  it("a caller's coverage directory gets nothing of the collection, and one of this suite's own run nothing of what a row starts", async () => {
+    const p = pkg({ "a.test.ts": 'it("a", () => {});' });
+    const [callers, suites] = [join(e2e.root, "coverage"), join(e2e.root, "suite-coverage")];
+    vi.stubEnv("NODE_V8_COVERAGE", suites);
+    try {
+      const [checked, plain] = await Promise.all([p.run(p.script, [], { NODE_V8_COVERAGE: callers }), p.check()]);
+      expect([checked.status, plain.status], checked.stderr + plain.stderr).toEqual([0, 0]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    // One file for each process: the one that the caller started writes its own, as every node program does.
+    const loaded = readdirSync(callers).map((f) => (JSON.parse(readFileSync(join(callers, f), "utf-8")) as { result: { url: string }[] }).result.map((s) => s.url));
+    expect(loaded).toEqual([expect.arrayContaining([pathToFileURL(realpathSync(p.script)).href])]);
+    expect(existsSync(suites)).toBe(false);
+  }, 60_000);
+
   it("the modules see the package, the sealed environment and nothing of the caller's, and what they print is on stderr; no test runs", async () => {
     const seen = `
 import { homedir, tmpdir } from "node:os";
 const inHome = (path) => path.startsWith(homedir() + "/");
 it(JSON.stringify(${JSON.stringify(Object.keys(HOSTILE))}.filter((name) => name in process.env)), () => {});
-it(JSON.stringify([tmpdir(), ...${JSON.stringify(Object.keys(REPLACED).filter((name) => name !== "NO_UPDATE_NOTIFIER"))}.map((name) => process.env[name])].map(inHome)), () => {});
+it(JSON.stringify([tmpdir(), ...${JSON.stringify(Object.keys(REPLACED).filter((name) => !["NO_UPDATE_NOTIFIER", "NODE_V8_COVERAGE"].includes(name)))}.map((name) => process.env[name])].map(inHome)), () => {});
+it(JSON.stringify([process.env.NO_UPDATE_NOTIFIER, process.env.NODE_V8_COVERAGE]), () => {});
 it(homedir(), () => {});
 it(process.cwd(), () => { console.log("printed by a test"); });
 console.log("printed while loading");
@@ -268,9 +285,9 @@ process.stderr.write("written while loading\\n");
     // Started through a link and from another directory. The paths of the caller are in the fixture: node itself may write to one of them.
     const caller = Object.fromEntries(Object.entries({ ...HOSTILE, ...REPLACED }).map(([name, value]) => [name, value.replace("/real", join(e2e.root, "real"))]));
     const r = await p.run(link, ["--inventory", inventory], caller, e2e.root);
-    expect(r, r.stderr).toMatchObject({ status: 0, stdout: `${NAME}: 1 files, 4 tests, 0 duplicated names\n` });
-    const [inherited, below, home, cwd] = (JSON.parse(readFileSync(inventory, "utf-8")) as { tests: CollectedTest[] }).tests.map((t) => t.titles[0]!);
-    expect([inherited, below]).toEqual(["[]", JSON.stringify(Array(7).fill(true))]);
+    expect(r, r.stderr).toMatchObject({ status: 0, stdout: `${NAME}: 1 files, 5 tests, 0 duplicated names\n` });
+    const [inherited, below, off, home, cwd] = (JSON.parse(readFileSync(inventory, "utf-8")) as { tests: CollectedTest[] }).tests.map((t) => t.titles[0]!);
+    expect([inherited, below, off]).toEqual(["[]", JSON.stringify(Array(7).fill(true)), '["1",""]']);
     expect([dirname(home!), cwd]).toEqual([p.tmp, realpathSync(p.root)]);
     expect(readdirSync(p.tmp)).toEqual([]);
     const printed = ["at most 4 workers", "printed while loading", "written while loading", "printed by a test"];

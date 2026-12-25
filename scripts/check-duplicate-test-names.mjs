@@ -22,10 +22,10 @@
 //   What Vitest and the collected modules print goes to stderr.
 //   Environment: the collection gets PATH, LANG, TERM, TZ, SHELL, USER and LOGNAME from the caller and nothing else.
 //   HOME, the clients', git's, npm's and the XDG directories and TMPDIR are in a fresh temp directory; npm is offline,
-//   and update notifiers are off. So a test that exists only with something of the caller's, such as an installed old
-//   build, is not collected. The directory is removed at the end, unless the script is killed; if that fails, a stderr
-//   line names it and the exit code stays. The global setups write in the package what they write for the suite: the
-//   evaluation bundle, when it is not current.
+//   and update notifiers and node's coverage are off. So a test that exists only with something of the caller's, such as
+//   an installed old build, is not collected. The directory is removed at the end, unless the script is killed; if that
+//   fails, a stderr line names it and the exit code stays. The global setups write in the package what they write for
+//   the suite: the evaluation bundle, when it is not current.
 //   There is no time limit. A caller that sets one has to stop the whole process group: the collection is a process of
 //   its own, and does not end with this one.
 import { spawnSync } from "node:child_process";
@@ -115,6 +115,8 @@ export function sealedListEnv(root, base = process.env) {
     npm_config_offline: "true",
     npm_config_update_notifier: "false",
     NO_UPDATE_NOTIFIER: "1",
+    // Node hands the caller's on to a process whose environment does not have this name.
+    NODE_V8_COVERAGE: "",
     // As Vitest's own command sets them before it reads its configuration.
     TEST: "true",
     VITEST: "true",

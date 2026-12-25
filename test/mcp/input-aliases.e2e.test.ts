@@ -15,6 +15,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { initProject } from "../../src/core/init.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { attachNotes, readCallArguments, ALIAS_TOOLS } from "../../src/mcp/input-aliases.js";
+import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 const CLI = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
@@ -167,8 +168,12 @@ describe("ISS-1482 (P2): registration and node routing", () => {
   it("degraded mode passes the call to the SDK's unknown-tool result; after storybloq_init the same server reads the alias", async () => {
     const empty = await mkdtemp(join(tmpdir(), "iss1482-degraded-"));
     dirs.push(empty);
+    const e2e = await E2ECliFixture.create();
+    dirs.push(e2e.root);
     const c = new Client({ name: "t", version: "0" });
-    await c.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "--mcp"], cwd: empty, stderr: "ignore" }));
+    // Without an environment the SDK gives the server this process's HOME and no TMPDIR.
+    const env = e2e.minimalEnv({ PATH: process.env.PATH!, TMPDIR: e2e.root }) as Record<string, string>;
+    await c.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "--mcp"], cwd: empty, env, stderr: "ignore" }));
     const before = await call(c, "storybloq_issue_update", { id: "ISS-001", status: "in_progress" });
     expect([before.isError, texts(before)]).toEqual([true, ["MCP error -32602: Tool storybloq_issue_update not found"]]);
     // An unregistered tool is never read: even a string the table would refuse

@@ -4,7 +4,7 @@
  * They do not collect this whole package, which takes minutes.
  */
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findDuplicateTestNames, listingProblems, main, sealedListEnv, type CollectedTest } from "../../scripts/check-duplicate-test-names.mjs";
@@ -110,12 +110,16 @@ describe("duplicate test names (check-duplicate-test-names)", () => {
 
 describe("check-duplicate-test-names on a small package", () => {
   let e2e: E2ECliFixture;
-  /** What was started in the fixture. The fixture is removed when all of it has ended and was seen gone, also after a row that failed early. */
+  /** This row's fixture, none when it could not be made, and what was started in it. It is removed when all of that has ended and was seen gone, also after a row that failed early. */
+  let made: E2ECliFixture | undefined;
   let runs: Promise<GroupRun>[];
-  beforeEach(async () => { [e2e, runs] = [await E2ECliFixture.create(), []]; });
+  beforeEach(async () => {
+    [made, runs] = [undefined, []];
+    e2e = made = await E2ECliFixture.create();
+  });
   afterEach(async () => {
-    const [mine, ended] = [e2e, await Promise.allSettled(runs)];
-    if (ended.every((r) => r.status === "fulfilled" && r.value.cleanup === "confirmed")) await mine.cleanup();
+    const [mine, ended] = [made, await Promise.allSettled(runs)];
+    if (ended.every((r) => r.status === "fulfilled" && r.value.cleanup === "confirmed")) await mine?.cleanup();
   }, 60_000);
 
   interface Ended { readonly status: number | null; readonly stdout: string; readonly stderr: string }
@@ -171,7 +175,7 @@ describe.skip("all of it", () => { it("inside", () => {}); });
 
   it("collects every test, the skipped ones too, under the names that Vitest's JSON reporter writes", async () => {
     const other = 'throw new Error("not a test file of the package");';
-    const p = pkg({ "a.test.ts": NAMES, "deep/b.test.ts": 'it("at the top", () => {});', "deep/helper.ts": other, "fixtures/c.test.ts": other, "node_modules/d.test.ts": other });
+    const p = pkg({ "a.test.ts": NAMES, "deep/b.test.ts": 'it("at the top", () => {});', "deep/helper.ts": other, "fixtures/c.test.ts": other, "node_modules/d.test.ts": other }, {}, "test/pkg");
     const [inventory, report] = [join(e2e.root, "inventory.json"), join(e2e.root, "report.json")];
     const [checked, ran] = await Promise.all([p.check(["--inventory", inventory]), p.run(join(p.root, "node_modules", "vitest", "vitest.mjs"), ["run", "--reporter=json", `--outputFile=${report}`])]);
     expect(checked, checked.stderr).toMatchObject({ status: 0, stdout: `${NAME}: 2 files, 9 tests, 0 duplicated names\n` });
@@ -180,7 +184,7 @@ describe.skip("all of it", () => { it("inside", () => {}); });
     expect([...files].sort()).toEqual(["test/a.test.ts", "test/deep/b.test.ts"]);
     expect(tests).toContainEqual({ file: "test/a.test.ts", titles: ["outer", "inner", "deep"], skipped: false });
     const { testResults } = JSON.parse(readFileSync(report, "utf-8")) as { testResults: { name: string; assertionResults: { fullName: string; status: string }[] }[] };
-    const reported = testResults.flatMap((f) => f.assertionResults.map((t) => `${f.name.slice(f.name.indexOf("test/"))}: ${t.fullName}, ${t.status === "passed" ? "ran" : "skipped"}`));
+    const reported = testResults.flatMap((f) => f.assertionResults.map((t) => `${relative(realpathSync(p.root), f.name)}: ${t.fullName}, ${t.status === "passed" ? "ran" : "skipped"}`));
     // The empty title: the reporter leaves it out of the name, and so does the script.
     expect(tests.map((t) => `${t.file}: ${t.titles.filter((title) => title !== "").join(" ")}, ${t.skipped ? "skipped" : "ran"}`).sort()).toEqual(reported.sort());
     expect(readdirSync(p.tmp)).toEqual([]);

@@ -5,16 +5,18 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { probeReport } from "../../scripts/onboarding-eval-collect.js";
+import { syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
 import { basename, dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   toolCallsOf, claudeProbe, claudeProbePrompt, claudeProbeVerdict, codexProbe, countingListener, PROBE_PROGRAM, PROBE_PROMPT_SHA256, PROBE_PROMPT_TEMPLATE,
   PROBE_SHA256, probeCommand, probePlan, probeTurnArgs, probeVerdict, readProbeReport, runProbeTurn, writeProbe, type ProbePlan, type ProbeReportOptions, type ProbeTargets, type ProbeTurnFacts,
 } from "../../scripts/onboarding-eval-probe.js";
+import { GROUPS_FILE_ENV } from "../../scripts/onboarding-eval-groups.js";
 import { processGroupSeams } from "../../src/core/process-group.js";
 
 const dirs: string[] = [];
@@ -306,6 +308,13 @@ describe("8 step 3: the report is read through the collector, never followed", (
     expect(r).toEqual({ report: null, problem: "probe: the report collector passed its 1500 ms deadline and was stopped" });
   }, 30_000);
 
+  /** `run` while the variable `name` of this process is `value`. */
+  async function withEnv<T>(name: string, value: string, run: () => Promise<T>): Promise<T> {
+    const saved = process.env[name];
+    process.env[name] = value;
+    try { return await run(); } finally { if (saved === undefined) delete process.env[name]; else process.env[name] = saved; }
+  }
+
   /**
    * One read while this process's TMPDIR holds what tsx removes from a TMPDIR it gets: the folder an older tsx used and
    * an expired cache entry. The collector says which HOME and TMPDIR it has, once tsx has had the time to do that.
@@ -317,10 +326,7 @@ describe("8 step 3: the report is read through the collector, never followed", (
       writeFileSync(${JSON.stringify(saw)}, JSON.stringify([process.env.HOME, process.env.TMPDIR, statSync(process.env.TMPDIR).mode & 0o777]));`);
     const kept = ["tsx/keep.txt", `tsx-${process.geteuid!()}/1-expired`];
     for (const f of kept) { mkdirSync(dirname(join(inherited, f))); writeFileSync(join(inherited, f), f); }
-    const saved = process.env.TMPDIR;
-    process.env.TMPDIR = inherited;
-    let read: Awaited<ReturnType<typeof readProbeReport>>;
-    try { read = await readProbeReport(at, { script, ...options(inherited) }); } finally { if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved; }
+    const read = await withEnv("TMPDIR", inherited, () => readProbeReport(at, { script, ...options(inherited) }));
     for (const f of kept) expect(existsSync(join(inherited, f)), f).toBe(true);
     const [home, dir, mode] = JSON.parse(readFileSync(saw, "utf-8")) as [string, string, number];
     return { read, home, dir, mode, inherited, left: readdirSync(inherited).filter((n) => !n.startsWith("tsx")) };
@@ -339,14 +345,38 @@ describe("8 step 3: the report is read through the collector, never followed", (
     expect(dirname(r.dir)).toBe(r.inherited);
   });
 
-  it("that directory is left when the collector's stop is not confirmed: something may still be writing there", async () => {
+  it("that directory is left and named when the collector's stop is not confirmed: something may still be writing there", async () => {
     const real = processGroupSeams.probe;
     processGroupSeams.probe = () => { throw Object.assign(new Error("not permitted"), { code: "EPERM" }); };
     try {
       const r = await readBeside();
-      expect(r).toMatchObject({ read: { report: null, problem: "probe: the report collector's stop was not confirmed" }, left: [basename(r.dir)] });
+      expect(r).toMatchObject({ read: { report: null, problem: `probe: the report collector's stop was not confirmed; probe: ${r.dir} is left` }, left: [basename(r.dir)] });
     } finally { processGroupSeams.probe = real; }
   }, 30_000);
+
+  it("a directory that cannot be made is a problem, not an exception", async () => {
+    const t = targets();
+    expect(await withEnv("TMPDIR", join(t.home, "none"), () => readProbeReport(join(t.reportDir, "probe-x.json")))).toEqual({ report: null, problem: "probe: the report collector could not be run: ENOENT" });
+  });
+
+  it.each<[string, (path: string) => void, Buffer | null, string]>([
+    ["the report", (path) => writeFileSync(path, "{}"), Buffer.from("{}"), ""],
+    ["the collector's own problem", (path) => mkdirSync(path), null, "probe: the report is not a regular file; "],
+  ])("one that cannot be removed is named beside %s", async (_name, plant, report, own) => {
+    const [at, inherited] = [join(targets().reportDir, "probe-x.json"), tmp()];
+    plant(at);
+    vi.spyOn(fs, "rmSync").mockImplementation(() => { throw Object.assign(new Error("made to fail"), { code: "EBUSY" }); });
+    syncBuiltinESMExports();
+    let read: Awaited<ReturnType<typeof readProbeReport>>;
+    try { read = await withEnv("TMPDIR", inherited, () => readProbeReport(at)); } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); }
+    expect(read).toEqual({ report, problem: `${own}probe: ${join(inherited, readdirSync(inherited)[0]!)} is left: EBUSY` });
+  });
+
+  it("a run that cannot be recorded for the driver is a problem, not an exception", async () => {
+    const [t, inherited] = [targets(), tmp()];
+    const read = await withEnv("TMPDIR", inherited, () => withEnv(GROUPS_FILE_ENV, join(t.home, "none", "groups"), () => readProbeReport(join(t.reportDir, "probe-x.json"))));
+    expect(read).toEqual({ report: null, problem: `probe: the report collector could not be run: ENOENT; probe: ${join(inherited, readdirSync(inherited)[0]!)} is left` });
+  });
 
   it.each(refused)("the Codex wrapper: a %s at the report path fails the probe, though a passing report is there to follow", async (kind, re) => {
     const t = targets();

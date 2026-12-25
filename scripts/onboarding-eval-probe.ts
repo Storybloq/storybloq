@@ -144,6 +144,8 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** `scratch`: the collector's own directory, which stays the caller's. Without one a private directory is made for the read. */
 export interface ProbeReportOptions { readonly deadlineMs?: number; readonly script?: string; readonly execArgv?: readonly string[]; readonly scratch?: string }
+interface ProbeRead { readonly report: Buffer | null; readonly problem: string | null }
+const reason = (err: unknown): string => (err as NodeJS.ErrnoException).code ?? String(err);
 
 /**
  * The report, read by the collector process (`probe-report`), never here: the sandboxed process writes into the
@@ -154,24 +156,37 @@ export interface ProbeReportOptions { readonly deadlineMs?: number; readonly scr
  * fails or one whose stop is not confirmed is a problem, never a report. An absent report is `report: null`.
  * HOME and TMPDIR are a directory of the collector's own, never this process's TMPDIR, which can be a measured or a
  * shared one: tsx expires its cache there and deletes the folder an older tsx used. One made for the read is removed
- * when the collector's stop is confirmed, and left when it is not.
+ * when the collector's stop is confirmed. When it is not, or the removal fails, the directory is left and named after
+ * the collector's own problem. Nothing is thrown: whatever goes wrong here is a problem.
  */
-export async function readProbeReport(path: string, o: ProbeReportOptions = {}): Promise<{ readonly report: Buffer | null; readonly problem: string | null }> {
+export async function readProbeReport(path: string, o: ProbeReportOptions = {}): Promise<ProbeRead> {
+  const made: { dir?: string; stopped?: boolean } = {};
+  const read = await collected(path, o, made).catch((err: unknown): ProbeRead => ({ report: null, problem: `probe: the report collector could not be run: ${reason(err)}` }));
+  if (made.dir === undefined) return read;
+  let left = `probe: ${made.dir} is left`;
+  if (made.stopped) {
+    try { rmSync(made.dir, { recursive: true, force: true }); return read; } catch (err) { left += `: ${reason(err)}`; }
+  }
+  return { report: read.report, problem: read.problem === null ? left : `${read.problem}; ${left}` };
+}
+
+/** One run of the collector. `made` is told the directory made for it, and whether its stop is confirmed. */
+async function collected(path: string, o: ProbeReportOptions, made: { dir?: string; stopped?: boolean }): Promise<ProbeRead> {
   let dir: string;
   try { dir = join(realpathSync(dirname(dirname(path))), basename(dirname(path))); } catch (err) {
-    return { report: null, problem: `probe: the report folder's parent is unreadable: ${(err as NodeJS.ErrnoException).code ?? String(err)}` };
+    return { report: null, problem: `probe: the report folder's parent is unreadable: ${reason(err)}` };
   }
   const deadlineMs = o.deadlineMs ?? PROBE_REPORT_DEADLINE_MS;
   const out: Buffer[] = [];
   let len = 0;
   const cap = 4 * REQUEST_MAX_BYTES;
-  const own = o.scratch ?? mkdtempSync(join(tmpdir(), "t538-report-"));
+  const own = o.scratch ?? (made.dir = mkdtempSync(join(tmpdir(), "t538-report-")));
   const r = await runInGroup({
     command: process.execPath, args: [...(o.execArgv ?? ["--import", "tsx"]), o.script ?? join(PKG, "scripts", "onboarding-eval-collect.ts"), "probe-report", dir, basename(path)], cwd: PKG,
     env: { PATH: "/usr/bin:/bin", HOME: own, TMPDIR: own, LANG: "C" }, timeoutMs: deadlineMs, stdin: Buffer.alloc(0),
     onStdout: (c) => { len += c.length; if (len <= cap) out.push(c); },
   });
-  if (o.scratch === undefined && r.cleanup === "confirmed") rmSync(own, { recursive: true, force: true });
+  made.stopped = r.cleanup === "confirmed";
   if (r.timedOut) return { report: null, problem: `probe: the report collector passed its ${deadlineMs} ms deadline and was stopped` };
   if (r.cleanup !== "confirmed") return { report: null, problem: "probe: the report collector's stop was not confirmed" };
   if (r.exitCode !== 0) return { report: null, problem: `probe: the report collector failed (${r.spawnError ?? r.exitCode ?? r.signal})` };

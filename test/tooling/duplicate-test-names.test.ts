@@ -110,10 +110,13 @@ describe("duplicate test names (check-duplicate-test-names)", () => {
 
 describe("check-duplicate-test-names on a small package", () => {
   let e2e: E2ECliFixture;
-  /** Runs whose processes have not been seen gone. The fixture is not removed under one. */
-  let running = 0;
-  beforeEach(async () => { [e2e, running] = [await E2ECliFixture.create(), 0]; });
-  afterEach(() => (running === 0 ? e2e.cleanup() : undefined));
+  /** What was started in the fixture. The fixture is removed when all of it has ended and was seen gone, also after a row that failed early. */
+  let runs: Promise<GroupRun>[];
+  beforeEach(async () => { [e2e, runs] = [await E2ECliFixture.create(), []]; });
+  afterEach(async () => {
+    const [mine, ended] = [e2e, await Promise.allSettled(runs)];
+    if (ended.every((r) => r.status === "fulfilled" && r.value.cleanup === "confirmed")) await mine.cleanup();
+  }, 60_000);
 
   interface Ended { readonly status: number | null; readonly stdout: string; readonly stderr: string }
 
@@ -141,11 +144,10 @@ describe("check-duplicate-test-names on a small package", () => {
         onStdout: (c) => { out.push(c); }, onStderr: (c) => { err.push(c); },
       };
       const kept = `a process of this run could still be in ${e2e.root}`;
-      running += 1;
-      let r: GroupRun;
-      try { r = await runInGroup(options); } catch (cause) { throw new Error(kept, { cause }); }
+      const started = runInGroup(options);
+      runs.push(started);
+      const r = await started.catch((cause: unknown) => { throw new Error(kept, { cause }); });
       if (r.cleanup !== "confirmed") throw new Error(`${kept}: ${r.cleanupDetail}`);
-      running -= 1;
       return { status: r.timedOut ? null : r.exitCode, stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString() };
     };
     return { root, tmp, script, run, check: (args: string[] = []) => run(script, args) };
@@ -205,10 +207,10 @@ describe.skip("all of it", () => { it("inside", () => {}); });
     const p = pkg(files, { exclude: ["test/left-out.test.ts"] });
     const [inventory, there] = [join(e2e.root, "inventory.json"), join(p.root, "test", "a.test.ts")];
     const before = readFileSync(there, "utf-8");
-    const runs = await Promise.all([p.check(["--inventory", inventory]), p.check(["test/rejects.test.ts"]), p.check(["--inventory", there, "test/a.test.ts"]), p.check(["test/a.test.ts", "a.test.ts", "--inventory", "two\nlines"]), p.check(["--inventory"])]);
-    expect(runs.map((r) => [r.status, r.stdout])).toEqual(runs.map(() => [2, ""]));
-    const [all, rejects, unwritten, unknown, unnamed] = runs.map(said);
-    expect(all, runs[0]!.stderr).toEqual([
+    const results = await Promise.all([p.check(["--inventory", inventory]), p.check(["test/rejects.test.ts"]), p.check(["--inventory", there, "test/a.test.ts"]), p.check(["test/a.test.ts", "a.test.ts", "--inventory", "two\nlines"]), p.check(["--inventory"])]);
+    expect(results.map((r) => [r.status, r.stdout])).toEqual(results.map(() => [2, ""]));
+    const [all, rejects, unwritten, unknown, unnamed] = results.map(said);
+    expect(all, results[0]!.stderr).toEqual([
       "Error: nobody waits", "no test in test/empty.test.ts", "no test in test/suite.test.ts", "no test in test/throws.test.ts", "not collected: test/left-out.test.ts",
       "test/suite.test.ts: Error: in a describe", "test/throws.test.ts: Error: at the top", "the collection ended with exit 1",
     ]);
@@ -226,9 +228,9 @@ describe.skip("all of it", () => { it("inside", () => {}); });
     writeFileSync(join(unconfigured!.root, "vitest.config.js"), 'throw new Error("in the configuration");');
     writeFileSync(join(killed!.root, "global.mjs"), 'process.kill(process.pid, "SIGKILL");');
     writeFileSync(join(after!.root, "global.mjs"), 'export default () => () => { throw null; };');
-    const runs = await Promise.all([unstarted!.run(replacing("child_process", "spawnSync", 'return { error: new Error("no process left") };'), [unstarted!.script]), unconfigured!.check(), killed!.check(), after!.check()]);
+    const results = await Promise.all([unstarted!.run(replacing("child_process", "spawnSync", 'return { error: new Error("no process left") };'), [unstarted!.script]), unconfigured!.check(), killed!.check(), after!.check()]);
     const none = "there is no listing, or it is malformed";
-    expect(runs.map((r) => [r.status, r.stdout, said(r)])).toEqual([
+    expect(results.map((r) => [r.status, r.stdout, said(r)])).toEqual([
       [2, "", ["the collection ended with no process left", none]],
       [2, "", ["Error: in the configuration", "the collection ended with exit 2", none]],
       [2, "", ["the collection ended with SIGKILL", none]],

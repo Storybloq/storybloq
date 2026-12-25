@@ -16,8 +16,8 @@
 //   Exit 2: no verdict, and nothing on stdout. One stderr line for each reason, prefixed "check-duplicate-test-names: ":
 //     it was started inside a vitest process (it must not run beside the suite), an argument is not a test file of the
 //     package, a module or Vitest failed, the collected files are not exactly the ones asked for (without any: every
-//     test/**/*.test.ts outside test/fixtures), a file has no test, an entry is malformed, or the inventory could not be
-//     written.
+//     test/**/*.test.ts outside test/fixtures), a file has no test, an entry is malformed, or the temp directory or the
+//     inventory could not be written.
 //   In these lines a line break that is part of a title or an argument is written as \n.
 //   What Vitest and the collected modules print goes to stderr.
 //   Environment: the collection gets PATH, LANG, TERM, TZ, SHELL, USER and LOGNAME from the caller and nothing else.

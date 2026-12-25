@@ -5,7 +5,7 @@
  * project; each is skipped, its reason in its title, when the runner is not
  * on PATH.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
@@ -16,6 +16,7 @@ import { handleSetupVerify } from "../../src/cli/commands/setup-verify.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
 import { registerSetupVerifyCommand } from "../../src/cli/register.js";
 import yargs from "yargs";
+import { npmSealedEnv } from "../helpers/npm-sealed-env.js";
 import { SID, comp, editTicket, faultOnce, makeRegistry, payload, pinEnvironment, ticketBytes, ticketFile } from "./t538-s3a2-fixture.js";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -31,11 +32,11 @@ const has = (tool: string): boolean => spawnSync("sh", ["-c", `command -v ${tool
 const live = (tool: string) => (has(tool) ? it : it.skip);
 const needs = (tool: string): string => (has(tool) ? "" : ` (skipped: ${tool} is not on PATH)`);
 
-/** The test process's environment without vitest's own variables, so a nested vitest run is an ordinary one. */
+/** The test process's environment without vitest's own variables, so a nested vitest run is an ordinary one, and with npm's cache and logs in a directory that goes with the row. */
 function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) if (!/^(VITEST|TINYPOOL|NODE_ENV$)/.test(k)) env[k] = v;
-  return { ...env, ...extra };
+  const npm = npmSealedEnv(extra, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(VITEST|TINYPOOL|NODE_ENV$)/.test(k))));
+  onTestFinished(npm.cleanup);
+  return npm.env;
 }
 
 const OWNER = "the summary is hidden by our script; run vitest directly";
@@ -150,11 +151,18 @@ describe("the adapter evidence contract, with real runners", () => {
 });
 
 describe("wrappers as real subprocesses", () => {
-  live("npx")(`npm test${needs("npx")}`, async () => {
+  live("npx")(`npm test, which leaves nothing in the cache that this process's environment names${needs("npx")}`, async () => {
     const root = await folder();
     await vitestProject(root, "vitest run");
     await ready("npm test", "vitest", "npm", root);
-    expect((await setupVerify(root, { ticket: "T-002" }, { env: cleanEnv() })).lines).toEqual(["Verified: app test (vitest, 2 tests); stages on: TEST"]);
+    const theirs = join(await folder(), "npm");
+    vi.stubEnv("NPM_CONFIG_CACHE", theirs);
+    try {
+      expect((await setupVerify(root, { ticket: "T-002" }, { env: cleanEnv() })).lines).toEqual(["Verified: app test (vitest, 2 tests); stages on: TEST"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(existsSync(theirs)).toBe(false);
   });
 
   live("pytest")(`make test${needs("pytest")}`, async () => {

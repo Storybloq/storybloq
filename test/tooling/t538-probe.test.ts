@@ -377,10 +377,15 @@ describe("8 step 3: the report is read through the collector, never followed", (
     expect(await readProbeReport(join(targets().reportDir, "probe-x.json"), { script })).toEqual({ report: null, problem: "probe: both" });
   });
 
-  it.each([null, undefined])("a rejection with %s, once the directory is made, is a problem that names it", async (nothing) => {
+  it.each<[string, unknown, string]>([
+    ["null", null, "null"],
+    ["undefined", undefined, "undefined"],
+    ["an object that has no text", Object.create(null), "an error that gives no text"],
+    ["an object whose code cannot be read", { get code() { throw new Error("made to fail"); } }, "an error that gives no text"],
+  ])("a rejection with %s, once the directory is made, is a problem that names it", async (_name, thrown, said) => {
     const [at, inherited] = [join(targets().reportDir, "probe-x.json"), tmp()];
-    const read = await withEnv("TMPDIR", inherited, () => readProbeReport(at, { get execArgv(): string[] { throw nothing; } }));
-    expect(read).toEqual({ report: null, problem: `probe: the report could not be collected: ${nothing}; probe: ${join(inherited, readdirSync(inherited)[0]!)} is left` });
+    const read = await withEnv("TMPDIR", inherited, () => readProbeReport(at, { get execArgv(): string[] { throw thrown; } }));
+    expect(read).toEqual({ report: null, problem: `probe: the report could not be collected: ${said}; probe: ${join(inherited, readdirSync(inherited)[0]!)} is left` });
   });
 
   it("a run that cannot be recorded for the driver is a problem, not an exception", async () => {

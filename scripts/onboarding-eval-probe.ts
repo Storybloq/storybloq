@@ -145,7 +145,10 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** `scratch`: the collector's own directory, which stays the caller's. Without one a private directory is made for the read. */
 export interface ProbeReportOptions { readonly deadlineMs?: number; readonly script?: string; readonly execArgv?: readonly string[]; readonly scratch?: string }
 interface ProbeRead { readonly report: Buffer | null; readonly problem: string | null }
-const reason = (err: unknown): string => (err as NodeJS.ErrnoException | null | undefined)?.code ?? String(err);
+/** What is said of a thrown value, which can be anything: reading its code or its text can throw as well. */
+const reason = (err: unknown): string => {
+  try { return String((err as NodeJS.ErrnoException | null | undefined)?.code ?? err); } catch { return "an error that gives no text"; }
+};
 
 /**
  * The report, read by the collector process (`probe-report`), never here: the sandboxed process writes into the

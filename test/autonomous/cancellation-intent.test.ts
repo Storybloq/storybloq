@@ -12,12 +12,12 @@
  * one (proceed), and absence stays unambiguous permission to create. Archives
  * are evidence, never authority: exactly one transitionId is ever LIVE.
  */
-import { describe, it, expect, beforeEach, afterEach, afterAll, onTestFinished, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, vi } from "vitest";
 import {
   mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, existsSync, linkSync, statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync, spawn, type ChildProcess } from "node:child_process";
 
 import {
@@ -35,6 +35,7 @@ import {
   CANCELLATION_SHUTDOWN_ARTIFACT,
   type CancellationIntent,
 } from "../../src/autonomous/session-types.js";
+import { systemTempDir } from "../../scripts/release-gate/isolate.js";
 
 const TID = "aaaaaaaa-1111-4222-8333-444444444444";
 const TID2 = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -231,13 +232,30 @@ async function until(predicate: () => boolean, ms: number): Promise<boolean> {
   return true;
 }
 
+/** True when a tsx child whose TMPDIR is a fresh directory under `base` can open its socket. */
+function fitsSocket(base: string): boolean {
+  if (process.platform === "win32") return true;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  return Buffer.byteLength(join(base, "sbq-XXXXXX", `tsx-${uid}`, "9999999.pipe")) <= SOCKET_PATH_LIMIT;
+}
+
+/**
+ * This file's own directory for what its rows make when TMPDIR is too long for a socket: the children's directories
+ * and the overlong TMPDIR itself. It is made before any row changes TMPDIR, under the TMPDIR the file started with, or
+ * under the system's own directory (per-user on macOS) when that one is itself too long.
+ */
+let shortParent = "";
+beforeAll(() => {
+  const start = tmpdir();
+  const base = fitsSocket(join(start, "s-XXXXXX")) ? start : systemTempDir();
+  if (base === null) throw new Error("no temporary directory is short enough for a tsx child's socket");
+  shortParent = mkdtempSync(join(base, "s-"));
+  retained.paths.add(shortParent);
+});
+
 /** A fresh TMPDIR for one child, short enough for tsx's socket path. */
 function shortChildTmp(): string {
-  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const fits = (base: string) =>
-    Buffer.byteLength(join(base, "sbq-XXXXXX", `tsx-${uid}`, "9999999.pipe")) <= SOCKET_PATH_LIMIT;
-  const base = process.platform === "win32" || fits(tmpdir()) ? tmpdir() : "/tmp";
-  const dir = mkdtempSync(join(base, "sbq-"));
+  const dir = mkdtempSync(join(fitsSocket(tmpdir()) ? tmpdir() : shortParent, "sbq-"));
   childTmpDirs.push(dir);
   retained.paths.add(dir);
   return dir;
@@ -939,11 +957,19 @@ describe("T-450 6b: a stale temp can never reach through to a published record",
   // ISS-1386: the tsx children themselves.
 
   it("a tsx child starts under a TMPDIR too long for its socket", async () => {
-    const holder = mkdtempSync("/tmp/sbq-long-");
-    retained.paths.add(holder);
+    const holder = mkdtempSync(join(shortParent, "long-"));
     const long = join(holder, "p".repeat(110 - holder.length - 1));
     mkdirSync(long);
     expect(Buffer.byteLength(long)).toBe(110);
+    // What this row must leave alone: a folder it did not make beside this file's directory and, because tsx removes
+    // <TMPDIR>/tsx when it starts, a folder of that name beside the children's directories and in the overlong TMPDIR.
+    const beside = mkdtempSync(join(dirname(shortParent), "sbq-beside-"));
+    retained.paths.add(beside);
+    const kept = [join(beside, "keep.txt"), join(shortParent, "tsx", "keep.txt"), join(long, "tsx", "keep.txt")];
+    for (const file of kept) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `unrelated ${file}`);
+    }
     const saved = process.env.TMPDIR;
     process.env.TMPDIR = long;
     try {
@@ -959,10 +985,15 @@ describe("T-450 6b: a stale temp can never reach through to a published record",
       const spawned = spawnTsx([fixture("tsx-marker.ts"), marker]);
       const result = await waitForMarker(marker, spawned);
       expect(result.found, markerMessage(marker, result)).toBe(true);
+      // Each child has a directory of its own beneath this file's, never one in the shared /tmp.
+      for (const child of [first, spawned]) expect(dirname(child.tmp)).toBe(shortParent);
+      await teardownChildren();
+      for (const file of kept) expect(readFileSync(file, "utf-8")).toBe(`unrelated ${file}`);
     } finally {
       if (saved === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = saved;
       rmSync(holder, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
     }
   }, 40_000);
 

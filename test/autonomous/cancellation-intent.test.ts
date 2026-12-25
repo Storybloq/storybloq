@@ -252,10 +252,13 @@ beforeAll(() => {
   retained.paths.add(shortParent);
 });
 
-/** A fresh TMPDIR for one child, short enough for tsx's socket path. There is none when the file itself started with a TMPDIR that is too long: then no child is started. */
+/** The file itself started with a TMPDIR that is too long. */
+const noRoom = () => new Error(`a tsx child's socket below ${shortParent} would have a path of ${socketBytes(shortParent)} bytes, and ${SOCKET_PATH_LIMIT} fit: start this file with a shorter TMPDIR`);
+
+/** A fresh TMPDIR for one child, short enough for tsx's socket path. Without room for one no child is started. */
 function shortChildTmp(): string {
   const base = [tmpdir(), shortParent].find(fitsSocket);
-  if (base === undefined) throw new Error(`a tsx child's socket below ${shortParent} would have a path of ${socketBytes(shortParent)} bytes, and ${SOCKET_PATH_LIMIT} fit: start this file with a shorter TMPDIR`);
+  if (base === undefined) throw noRoom();
   const dir = mkdtempSync(join(base, "sbq-"));
   childTmpDirs.push(dir);
   retained.paths.add(dir);
@@ -957,8 +960,9 @@ describe("T-450 6b: a stale temp can never reach through to a published record",
 
   // ISS-1386: the tsx children themselves.
 
-  /** A directory whose path is 110 bytes, in a fresh one named `name` below this file's own. */
+  /** A directory whose path is 110 bytes, in a fresh one named `name` below this file's own. Without room for a child nothing is made. */
   function overlong(name: string): { holder: string; long: string } {
+    if (!fitsSocket(shortParent)) throw noRoom();
     const holder = mkdtempSync(join(shortParent, name));
     const long = join(holder, "p".repeat(110 - Buffer.byteLength(holder) - 1));
     mkdirSync(long);
@@ -1011,7 +1015,9 @@ describe("T-450 6b: a stale temp can never reach through to a published record",
     process.env.TMPDIR = long;
     shortParent = long;
     try {
-      expect(() => spawnTsx([fixture("tsx-marker.ts"), join(sessDir, "never")])).toThrow(`would have a path of ${socketBytes(long)} bytes, and 103 fit`);
+      const named = `would have a path of ${socketBytes(long)} bytes, and 103 fit`;
+      expect(() => spawnTsx([fixture("tsx-marker.ts"), join(sessDir, "never")])).toThrow(named);
+      expect(() => overlong("long-")).toThrow(named);
       expect([childTmpDirs.length, children.length, readdirSync(long)]).toEqual([saved.dirs, saved.children, []]);
     } finally {
       shortParent = saved.own;

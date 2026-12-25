@@ -203,33 +203,37 @@ describe.skip("all of it", () => { it("inside", () => {}); });
     expect(one, one.stderr).toMatchObject({ status: 0, stdout: `${NAME}: 1 files, 301 tests, 0 duplicated names\n` });
   }, 60_000);
 
-  it("gives no verdict when a module or a test fails, a file is left out or empty, or the inventory is there already", async () => {
+  it("gives no verdict when a module fails, a file is left out or empty, or the inventory is there already", async () => {
     const files = {
       "a.test.ts": 'it("a", () => {});\nit("a", () => {});', "empty.test.ts": "", "left-out.test.ts": 'it("a", () => {});', "rejects.test.ts": 'it("a", () => {});\nvoid Promise.reject(new Error("nobody waits"));',
-      "only.test.ts": 'it.only("a", () => {});', "suite.test.ts": 'it("a", () => {});\ndescribe("s", () => { throw new Error("in a describe"); });', "throws.test.ts": 'throw new Error("at the top\\nsecond line");',
+      "suite.test.ts": 'it("a", () => {});\ndescribe("s", () => { throw new Error("in a describe"); });', "throws.test.ts": 'throw new Error("at the top\\nsecond line");',
     };
-    const p = pkg(files, { exclude: ["test/left-out.test.ts"], allowOnly: false });
+    const p = pkg(files, { exclude: ["test/left-out.test.ts"] });
     const [inventory, there] = [join(e2e.root, "inventory.json"), join(p.root, "test", "a.test.ts")];
     const before = readFileSync(there, "utf-8");
     const results = await Promise.all([
       p.check(["--inventory", inventory]), p.check(["test/rejects.test.ts"]), p.check(["--inventory", there, "test/a.test.ts"]), p.check(["test/a.test.ts", "a.test.ts", "--inventory", "two\nlines"]), p.check(["--inventory"]),
-      p.check(["test/only.test.ts"]),
     ]);
     expect(results.map((r) => [r.status, r.stdout])).toEqual(results.map(() => [2, ""]));
-    const [all, rejects, unwritten, unknown, unnamed, exclusive] = results.map(said);
+    const [all, rejects, unwritten, unknown, unnamed] = results.map(said);
     expect(all, results[0]!.stderr).toEqual([
       "Error: nobody waits", "no test in test/empty.test.ts", "no test in test/suite.test.ts", "no test in test/throws.test.ts", "not collected: test/left-out.test.ts",
       "test/suite.test.ts: Error: in a describe", "test/throws.test.ts: Error: at the top", "the collection ended with exit 1",
     ]);
     // A complete listing of a process that ended well: the rejection is all there is.
     expect(rejects).toEqual(["Error: nobody waits"]);
-    // Vitest failed the test while it collected it, and says so in its exit code.
-    expect(exclusive).toEqual(["the collection ended with exit 1"]);
     expect(unwritten).toEqual([expect.stringMatching(/^Error: EEXIST: /)]);
     expect(readFileSync(there, "utf-8")).toBe(before);
     expect(unknown).toEqual(["--inventory", "a.test.ts", "two\\nlines"].map((arg) => `not a test file of this package: ${arg}`));
     expect(unnamed).toEqual(["not a test file of this package: --inventory"]);
     expect([existsSync(inventory), readdirSync(p.tmp)]).toEqual([false, []]);
+  }, 60_000);
+
+  it("gives no verdict when Vitest fails a test while it collects it, and the reason has the test's full name", async () => {
+    const p = pkg({ "only.test.ts": 'it("a", () => {});\ndescribe("outer", () => { it.only("inner", () => {}); it.only("", () => {}); });' }, { allowOnly: false });
+    const r = await p.check();
+    const reason = (name: string) => expect.stringMatching(new RegExp(`^test/only\\.test\\.ts > ${name}: Error: .*\\.only`));
+    expect([r.status, r.stdout, said(r)]).toEqual([2, "", [reason("outer inner"), reason("outer"), "the collection ended with exit 1"]]);
   }, 60_000);
 
   it("gives no verdict when the collection cannot be started, cannot load its configuration, is killed, or fails after its listing", async () => {

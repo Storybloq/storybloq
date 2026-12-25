@@ -15,9 +15,10 @@
 //     "DUPLICATE <count> <file> > <full name>", sorted by file then name, then the summary line with the count.
 //   Exit 2: no verdict, and nothing on stdout. One stderr line for each reason, prefixed "check-duplicate-test-names: ":
 //     it was started inside a vitest process (it must not run beside the suite), or with --collect, which is for the
-//     process that it starts itself; an argument is not a test file of the package, a module or Vitest failed, the
-//     collected files are not exactly the ones asked for (without any: every test/**/*.test.ts outside test/fixtures), a
-//     file has no test, an entry is malformed, or the temp directory or the inventory could not be written.
+//     process that it starts itself; an argument is not a test file of the package, a module or Vitest failed, Vitest
+//     failed a test while it collected it (a .only that is not allowed), the collected files are not exactly the ones
+//     asked for (without any: every test/**/*.test.ts outside test/fixtures), a file has no test, an entry is
+//     malformed, or the temp directory or the inventory could not be written.
 //   In these lines a line break that is part of a title or an argument is written as \n.
 //   What Vitest and the collected modules print goes to stderr.
 //   Environment: the collection gets PATH, LANG, TERM, TZ, SHELL, USER and LOGNAME from the caller and nothing else.
@@ -161,7 +162,10 @@ async function collect(asked) {
       errors.push(...parent.errors().map((e) => `${file}: ${firstLine(e)}`));
       for (const child of parent.children) {
         if (child.type === "suite") walk(child, [...titles, child.name]);
-        else tests.push({ file, titles: [...titles, child.name], skipped: child.result().state === "skipped" });
+        else {
+          tests.push({ file, titles: [...titles, child.name], skipped: child.result().state === "skipped" });
+          errors.push(...(child.result().errors ?? []).map((e) => `${file} > ${fullName(tests.at(-1).titles)}: ${firstLine(e)}`));
+        }
       }
     };
     walk(m, []);

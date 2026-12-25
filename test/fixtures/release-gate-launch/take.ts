@@ -2,7 +2,7 @@
 // about the directory this process was given. The unchanged values come last, and then once more.
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { adoptGateRoot, type SystemTemp } from "../../../scripts/release-gate/launch.mjs";
+import { adoptGateRoot, recordStatus, type SystemTemp } from "../../../scripts/release-gate/launch.mjs";
 
 const { RELEASE_GATE_ROOT: root, TMPDIR: spelled } = process.env as { RELEASE_GATE_ROOT: string; TMPDIR: string };
 const system = { real: dirname(root), alias: dirname(spelled) };
@@ -56,3 +56,4 @@ renameSync(`${pid}.away`, pid);
 const before = readdirSync(root).sort();
 const taken = take({}, system, bytes);
 process.stdout.write(JSON.stringify({ refusals, before, taken, after: readdirSync(root).sort(), again: take() }));
+recordStatus(root, 0);

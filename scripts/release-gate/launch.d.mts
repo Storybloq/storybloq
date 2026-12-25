@@ -14,4 +14,5 @@ export interface GateRoot {
 export declare function systemTempDir(): SystemTemp | null;
 export declare function clientAncestor(dir: string): string | null;
 export declare function launch(o: { entry: string; args?: readonly string[]; cwd?: string; env?: NodeJS.ProcessEnv; system?: SystemTemp | null; limit?: number }): number;
+export declare function recordStatus(root: string, status: number): number;
 export declare function adoptGateRoot(env?: NodeJS.ProcessEnv, system?: SystemTemp | null, limit?: number): GateRoot | { refused: string };

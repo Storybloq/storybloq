@@ -7,10 +7,15 @@
 //   2. makes one private directory in it, writes its own process id there, and proves that the system's own spelling of
 //      the path leads there;
 //   3. runs the gate under tsx's loader with that directory as TMPDIR. The gate takes the directory over as its first
-//      step (adoptGateRoot), which leaves the sign that it started;
+//      step (adoptGateRoot), which leaves the sign that it started, and records its status there as its last
+//      (recordStatus);
 //   4. removes the directory when the gate returns, if it is still the one it made.
 // A refusal, or a gate that ended without that sign, is "release-gate: NOT STARTED: <why>" on stderr and exit status 3,
-// with nothing left behind.
+// with nothing left behind. A gate that ended without that record, or with another status than the one it recorded, has
+// reached no verdict, whatever its status says: it is "release-gate: INCOMPLETE: <what>" and exit status 3.
+//
+// The suite STARTS with TMPDIR inside that directory. A child that a test starts with an environment that leaves TMPDIR
+// out writes to the shared /tmp all the same: that is a defect of the test, and the gate does not detect it.
 //
 // RESIDUAL (T-570 slice 3, ruling U2): there is no signal supervisor. When the gate or this process is ended by a
 // signal the directory is LEFT, possibly with running children. The run's first line names it, and the operator removes
@@ -26,8 +31,8 @@ const PKG = fileURLToPath(new URL("../..", import.meta.url));
 const LOADER = join(PKG, "node_modules", "tsx", "dist", "loader.mjs");
 /** The suite's TMPDIR inside the root. Both names are short: every byte comes out of the room its sockets have. */
 const SUITE = "t";
-/** The file in the root that carries the launcher's process id, and its name once the gate has taken the root over. */
-const [GIVEN, TAKEN] = ["launcher.pid", "taken.pid"];
+/** In the root: the file with the launcher's process id, its name once the gate has taken the root over, and the gate's status. */
+const [GIVEN, TAKEN, ENDED] = ["launcher.pid", "taken.pid", "status"];
 
 /** The real path of the directory `p` leads to, or null. */
 const realDirOrNull = (p) => {
@@ -86,10 +91,25 @@ function remove(root, made, say) {
   }
 }
 
+/** The gate's last act: it leaves its status in the root it took over, for `launch` to hold its exit status against. */
+export function recordStatus(root, status) {
+  writeFileSync(join(root, ENDED), String(status));
+  return status;
+}
+
+/** The status the gate recorded in `root`, as text; empty when there is none that can be read. */
+function recordedIn(root) {
+  try {
+    return readFileSync(join(root, ENDED), "utf-8");
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Runs the TypeScript file `entry` under tsx's loader in a temporary directory of its own; returns the exit status.
- * The status is the gate's own only when the directory carries the sign that the gate took it over: an entry that does
- * not load ends with 1 and one that does nothing ends with 0, and neither is a verdict.
+ * The process's own status is passed on only when the gate took the directory over and recorded the same status there:
+ * 1 is also what an entry that does not load ends with, and any exception, and 0 what one that does nothing ends with.
  * `system` and `limit` are for the tests, which run it in a directory that stands in for the system's.
  */
 export function launch({ entry, args = [], cwd = PKG, env = process.env, system = systemTempDir(), limit = limitOf(system) }) {
@@ -123,7 +143,10 @@ export function launch({ entry, args = [], cwd = PKG, env = process.env, system 
     }
     if (r.error) return notStarted(`node could not be started: ${r.error.message}`);
     if (!existsSync(join(root, TAKEN))) return notStarted(`it ended with status ${r.status} and there is no sign in ${root} that the gate took it over`);
-    return r.status;
+    const recorded = recordedIn(root);
+    if (recorded === String(r.status)) return r.status;
+    say(`INCOMPLETE: the gate ended with status ${r.status} and without a verdict (the status it recorded: ${recorded || "none"}); rows may have run`);
+    return 3;
   } catch (e) {
     return notStarted(`the launch failed: ${e.message}`);
   } finally {

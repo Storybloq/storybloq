@@ -57,10 +57,10 @@ const limit = 1000;
 const launched = (o: { system?: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number; env?: Record<string, string> }, env?: Record<string, string>, failing: string[] = []) =>
   node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit, ...o }), ...failing], env);
 const NOT_STARTED = "release-gate: NOT STARTED: ";
-/** The gate fixture's arguments: where it runs, and reports and evidence beside the stand-in directory. */
-const gateArgs = (system: SystemTemp, used?: true) => {
+/** The gate fixture's arguments: where it runs, what else it does (gate.ts), and reports and evidence beside the stand-in directory. */
+const gateArgs = (system: SystemTemp, how: object = {}) => {
   const beside = dirname(system.real);
-  return { reports: join(beside, "reports"), evidence: join(beside, "evidence"), args: [JSON.stringify({ system, limit, used }), "--phase", "pre-bump", "--report", join(beside, "reports"), "--evidence", join(beside, "evidence")] };
+  return { reports: join(beside, "reports"), evidence: join(beside, "evidence"), args: [JSON.stringify({ system, limit, ...how }), "--phase", "pre-bump", "--report", join(beside, "reports"), "--evidence", join(beside, "evidence")] };
 };
 
 describe("launch: one directory, made before tsx starts and removed after the gate returns", { timeout: 120_000 }, () => {
@@ -137,6 +137,31 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     const system = standIn();
     expect(await launched({ system, ...o }, {}, failing)).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}${why}`) });
     expect(readdirSync(system.real)).toEqual([]);
+  });
+
+  /** Once the gate has its directory, rows may have run. Its status is a verdict only when it recorded the same one there, as its last act. */
+  const gate = (how: object) => (system: SystemTemp) => ({ entry: GATE, args: gateArgs(system, how).args });
+  it.each<[string, (system: SystemTemp) => Parameters<typeof launched>[0], number, string, string[]?]>([
+    ["it runs nothing and ends well", () => ({ args: ["0", "unrecorded"] }), 0, "none"],
+    ["an exception before the first row", gate({ pkg: "/no/such/package" }), 1, "none"],
+    ["a row ends the process with 1", gate({ second: 1 }), 1, "none"],
+    ["a row ends the process with 0", gate({ second: 0 }), 0, "none"],
+    ["an exception after the verdict", gate({ late: true }), 1, "0"],
+    ["the record cannot be read", () => ({ args: ["0"] }), 0, "none", ["readFileSync"]],
+  ])("a gate that started and ended without a verdict is 3, and says that rows may have run: %s", async (_name, o, ended, recorded, failing) => {
+    const system = standIn();
+    const { status, stderr } = await launched({ system, ...o(system) }, {}, failing);
+    expect({ status, last: stderr.split("\n").at(-2) }).toEqual({ status: 3, last: `release-gate: INCOMPLETE: the gate ended with status ${ended} and without a verdict (the status it recorded: ${recorded}); rows may have run` });
+    expect(stderr).not.toContain("NOT STARTED");
+    expect(readdirSync(system.real)).toEqual([]);
+  });
+
+  it.each([["PASS", 0], ["FAIL", 1], ["OWED", 2], ["INCOMPLETE", 3]])("the gate's own verdict is passed on and nothing is added to it: one row is %s", async (second, status) => {
+    const system = standIn();
+    const { reports, args } = gateArgs(system, { second });
+    expect(await launched({ system, entry: GATE, args })).toMatchObject({ status, stderr: "" });
+    const report = readdirSync(reports).find((f) => f.endsWith(".json"))!;
+    expect((JSON.parse(readFileSync(join(reports, report), "utf-8")) as GateReport).exitCode).toBe(status);
   });
 });
 
@@ -322,7 +347,7 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
 
   it("a scenario that cannot be made is refused before any row, and nothing is left", async () => {
     const system = standIn();
-    const { args, reports } = gateArgs(system, true);
+    const { args, reports } = gateArgs(system, { used: true });
     const r = await launched({ system, entry: GATE, args });
     expect(r).toMatchObject({ status: 3, stdout: "", stderr: expect.stringMatching(/^release-gate: NOT STARTED: no scenario could be made in .*: EEXIST.*\n$/) });
     expect(existsSync(reports)).toBe(false);

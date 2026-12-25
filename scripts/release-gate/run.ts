@@ -10,9 +10,10 @@
  * Run it in a clean standalone clone equal to origin/main. Exit status: 0
  * only when every required row of the phase is PASS; 1 if any FAIL; 2 if
  * none FAIL but any OWED; 3 if none FAIL or OWED but any INCOMPLETE (also
- * when the gate refuses to start). PHASE SUCCESS IS NOT RELEASE APPROVAL:
- * release approval is the owner's word after the final candidate report and,
- * for promotion, the registry report for the same digest.
+ * when the gate refuses to start, or ends without a verdict: launch.mjs).
+ * PHASE SUCCESS IS NOT RELEASE APPROVAL: release approval is the owner's word
+ * after the final candidate report and, for promotion, the registry report
+ * for the same digest.
  *
  * The gate NEVER publishes, changes a dist-tag, registers a client, repairs a
  * board, or rewrites a baseline, the accepted-exceptions list or any owner
@@ -30,7 +31,7 @@ import { ACCEPTED_EXCEPTIONS_FILE, isInside, readAcceptedExceptions, rowOwnerEvi
 import { liveUpgrade } from "./upgrade-live.js";
 import { rowUpgradeSteps } from "./upgrade.js";
 import { createScenario, runInScenario, verifyDecoys, type Scenario } from "./isolate.js";
-import { adoptGateRoot, systemTempDir, type GateRoot } from "./launch.mjs";
+import { adoptGateRoot, recordStatus, systemTempDir, type GateRoot } from "./launch.mjs";
 import { liveExceptionContext, liveWholePackage, rowT577 } from "./live.js";
 import {
   liveDeps, liveJourneyFence, liveMcpProbe, liveSkillMarker, rowBuild, rowEvalBundle, rowIdentity, rowMcp, rowQuiet, rowReference,
@@ -266,18 +267,26 @@ export function writeReport(dir: string, report: GateReport, extra: { decoys: Re
   return `${base}.json`;
 }
 
+const notStarted = (why: string): number => {
+  process.stderr.write(`release-gate: NOT STARTED: ${why}\n`);
+  return 3;
+};
+
 /**
  * The gate, inside the temporary directory launch.mjs made for this process (T-570 slice 3, 1b). Taking it over comes
- * first: that is how launch.mjs knows that the gate started, and it removes the directory whatever happens here.
+ * first and recording the status in it comes last: that is how launch.mjs knows that the gate started, and that the
+ * status this process ends with is its verdict. It removes the directory whatever happens here.
  * `system`, `limit` and `runners` are for the tests.
  */
 export async function main(argv: readonly string[], pkgDir: string, opts: { system?: ReturnType<typeof systemTempDir>; limit?: number; runners?: typeof liveRunners } = {}): Promise<number> {
-  const notStarted = (why: string): number => {
-    process.stderr.write(`release-gate: NOT STARTED: ${why}\n`);
-    return 3;
-  };
   const gateRoot = adoptGateRoot(process.env, opts.system, opts.limit);
+  // Not this gate's directory, so nothing is recorded in it.
   if ("refused" in gateRoot) return notStarted(gateRoot.refused);
+  return recordStatus(gateRoot.root, await runInRoot(argv, pkgDir, gateRoot, opts.runners ?? liveRunners));
+}
+
+/** The gate's own refusals, or the phase. */
+async function runInRoot(argv: readonly string[], pkgDir: string, gateRoot: GateRoot, runners: typeof liveRunners): Promise<number> {
   const o = parseGateArgs(argv, pkgDir);
   if ("refused" in o) return notStarted(o.refused);
   let s: Scenario;
@@ -288,7 +297,7 @@ export async function main(argv: readonly string[], pkgDir: string, opts: { syst
   }
   process.stdout.write(`release-gate: temporary root ${gateRoot.root} (removed when the gate returns; LEFT on a signal or kill: then remove it by hand once no child remains)\n`);
   process.stdout.write(`release-gate: ${describeTmpdir(gateRoot)}\n`);
-  return runPhase(o, pkgDir, s, gateRoot, opts.runners ?? liveRunners);
+  return runPhase(o, pkgDir, s, gateRoot, runners);
 }
 
 async function runPhase(o: GateOptions, pkgDir: string, s: Scenario, tempRoot: GateRoot, runners: typeof liveRunners): Promise<number> {

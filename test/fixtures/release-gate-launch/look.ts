@@ -1,7 +1,7 @@
 // T-570 slice 3 (1b): run-main.ts for the tests. Prints what it was given, does the acts named after the first argument,
-// in that order, and ends with the signal or the status which that argument names. With no act named it does what the
-// gate does: it takes its directory over and, unless a signal is to end it, records the status there. The other acts are
-// what else can happen to that directory, or to the path where it was.
+// in that order, and ends with the signal or the status which that argument names, or with 3 when recording that status
+// fails. With no act named it does what the gate does: it takes its directory over and, unless a signal is to end it,
+// records the status there. The other acts are what else can happen to that directory, or to the path where it was.
 import { readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { adoptGateRoot, recordStatus, type GateRoot } from "../../../scripts/release-gate/launch.mjs";

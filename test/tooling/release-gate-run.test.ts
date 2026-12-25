@@ -104,14 +104,15 @@ describe("the entry refuses before running anything", () => {
     const saved = process.env.TMPDIR;
     process.env.TMPDIR = poisoned;
     try {
-      const home = join(own, "home");
+      const [home, evidence] = [join(own, "home"), join(own, "evidence")];
       mkdirSync(home);
-      const r = spawnSync(process.execPath, [join(PKG, "scripts", "release-gate", "run.mjs"), "--phase", "registry", "--version", "1.20.0"], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir() }, encoding: "utf-8", timeout: 120_000 });
+      const r = spawnSync(process.execPath, [join(PKG, "scripts", "release-gate", "run.mjs"), "--phase", "registry", "--version", "1.20.0", "--evidence", evidence], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir() }, encoding: "utf-8", timeout: 120_000 });
       // The refused start runs run-main.ts under tsx, so the loader did start and compile.
       expect(r.status).toBe(3);
       expect(r.stderr).toMatch(/NOT STARTED: the registry phase contacts the npm registry/);
       expect(tmpdir()).toBe(poisoned);
       expect(state()).toEqual(before);
+      expect(existsSync(evidence)).toBe(false);
     } finally {
       if (saved === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = saved;

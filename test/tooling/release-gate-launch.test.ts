@@ -7,7 +7,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isInside } from "../../scripts/release-gate/evidence.js";
@@ -53,9 +53,9 @@ function node(args: readonly string[], env: Record<string, string> = {}): Promis
 }
 /** The stand-ins are longer than the real limit allows, so the limit is out of the way. */
 const limit = 1000;
-/** One launch in a process of its own, in which the functions of node:fs named in `failing` fail. */
+/** One launch in a process of its own, in which the functions of node:fs named in `failing` fail. An environment given for the gate gets the stand-in home as well. */
 const launched = (o: { system?: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number; env?: Record<string, string> }, env?: Record<string, string>, failing: string[] = []) =>
-  node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit, ...o }), ...failing], env);
+  node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit, ...o, ...(o.env && { env: { HOME: home, ...o.env } }) }), ...failing], env);
 const NOT_STARTED = "release-gate: NOT STARTED: ";
 /** The gate fixture's arguments: where it runs, what else it does (gate.ts), and reports and evidence beside the stand-in directory. */
 const gateArgs = (system: SystemTemp, how: object = {}) => {
@@ -109,10 +109,10 @@ describe("launch: one directory, made before tsx starts and removed after the ga
 
   it("a directory that cannot be removed is named, and the gate's status is kept", async () => {
     const system = standIn();
-    const r = await launched({ system, args: ["2", "stuck"] });
-    const saw = JSON.parse(r.stdout) as { TMPDIR: string; RELEASE_GATE_ROOT: string };
-    chmodSync(join(saw.TMPDIR, "stuck"), 0o700);
-    expect(r).toMatchObject({ status: 2, stderr: expect.stringContaining(`release-gate: ${saw.RELEASE_GATE_ROOT} could not be removed: `) });
+    const r = await launched({ system, args: ["2"] }, {}, ["rmSync"]);
+    const root = (JSON.parse(r.stdout) as { RELEASE_GATE_ROOT: string }).RELEASE_GATE_ROOT;
+    expect(r).toMatchObject({ status: 2, stderr: `release-gate: ${root} could not be removed: rmSync was made to fail\n` });
+    expect(readdirSync(system.real)).toEqual([basename(root)]);
   });
 
   it.each([["another directory", "moved"], ["a link to another directory", "link"]])("%s in its place is not removed, and the run says so", async (_name, change) => {
@@ -137,6 +137,12 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     const system = standIn();
     expect(await launched({ system, ...o }, {}, failing)).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}${why}`) });
     expect(readdirSync(system.real)).toEqual([]);
+  });
+
+  it("an environment given for the gate names the stand-in home, never this user's", async () => {
+    const said = `data:text/javascript,${encodeURIComponent("throw new Error(process.env.HOME)")}`;
+    const r = await launched({ system: standIn(), env: { PATH: process.env.PATH!, NODE_OPTIONS: `--import=${said}` } });
+    expect(r.stderr).toContain(`Error: ${home}\n`);
   });
 
   /** Once the gate has its directory, rows may have run. Its status is a verdict only when it recorded the same one there, as its last act. */
@@ -304,11 +310,13 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
   };
 
   it("takes it once, and nothing that differs from it in one thing; a refusal uses nothing up", async () => {
-    const system = standIn();
+    // Long enough for "no limit given" to be a refusal wherever the system keeps its temporary files.
+    const system = standIn("a".repeat(100));
+    const budget = tmpdirLimit({ uid: process.geteuid!(), ...system });
+    expect(Buffer.byteLength(`${system.alias}/sXXXXXX/t`)).toBeGreaterThan(budget);
     const r = await launched({ system, entry: TAKE, args: [] });
     expect(r).toMatchObject({ status: 0, stderr: "" });
     const saw = JSON.parse(r.stdout) as { refusals: object; before: string[]; taken: GateRoot; after: string[]; again: object };
-    const budget = tmpdirLimit({ uid: process.geteuid!(), ...system });
     expect(saw.refusals).toEqual(Object.fromEntries(Object.entries(REFUSED).map(([what, why]) => [what, { refused: expect.stringContaining(why.replace("LIMIT", String(budget))) }])));
     for (const { refused } of Object.values(saw.refusals) as { refused: string }[]) expect(refused).toMatch(/; start the gate with scripts\/release-gate\/run\.mjs$/);
     const name = basename(saw.taken.root);

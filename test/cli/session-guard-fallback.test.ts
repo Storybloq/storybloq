@@ -40,17 +40,18 @@ const ownTemp = () => mkdtempSync(join(tmpdir(), "n-"));
 /**
  * Runs npm or npx in the package under a fresh fixture: its HOME and config dirs, npm's cache, user and global config
  * inside it, offline, no update notifier, so nothing is written to the developer's ~/.npm (T-577 B). It also gets a
- * TMPDIR of its own, from `makeTemp`: without one tsx keeps its cache and opens its socket in the shared /tmp. `temp`
- * is what the run left there. The fixture goes whatever happens to that TMPDIR, also when `remove` fails on it.
+ * TMPDIR of its own: without one tsx keeps its cache and opens its socket in the shared /tmp. `check` may refuse that
+ * directory, which is then removed like any other. `temp` is what the run left there. The fixture goes whatever
+ * happens to that TMPDIR, also when `remove` fails on it.
  */
-async function sealedNpm(command: "npm" | "npx", args: string[], makeTemp = ownTemp, remove = (dir: string): void => rmSync(dir, { recursive: true, force: true })): Promise<{ out: string; temp: string[] }> {
+async function sealedNpm(command: "npm" | "npx", args: string[], check = (dir: string): string => dir, makeTemp = ownTemp, remove = (dir: string): void => rmSync(dir, { recursive: true, force: true })): Promise<{ out: string; temp: string[] }> {
   const e2e = await E2ECliFixture.create();
   try {
     const temp = makeTemp();
     try {
       const env = e2e.minimalEnv({
         PATH: process.env.PATH ?? "",
-        TMPDIR: temp,
+        TMPDIR: check(temp),
         npm_config_cache: join(e2e.root, "npm-cache"),
         npm_config_userconfig: join(e2e.root, "npmrc"),
         npm_config_globalconfig: join(e2e.root, "npmrc-global"),
@@ -770,20 +771,21 @@ describe("rendered scan-completeness contract (ISS-897)", () => {
 
 describe("session-guard-fallback.md is generated, not hand-maintained", () => {
   it("is byte-identical to a fresh run of the generator", async () => {
-    const { out: fresh, temp } = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"], () => tsxTmpdir(import.meta.url, ownTemp()));
+    const { out: fresh, temp } = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"], (dir) => tsxTmpdir(import.meta.url, dir));
     expect(fresh).toBe(fallback());
     expect(temp, "tsx kept its cache and socket somewhere else").toContain(`tsx-${process.geteuid!()}`);
   });
 
   it.each([
-    ["made", () => { throw new Error("no TMPDIR for this run"); }, undefined, "no TMPDIR for this run", []],
-    ["removed", undefined, (dir: string) => { throw new Error(`EACCES: permission denied, rmdir ${dir}`); }, "EACCES", [expect.stringMatching(/^n-/)]],
-  ])("the fixture is removed when the run's TMPDIR cannot be %s", async (_what, makeTemp, remove, message, left) => {
+    ["made", undefined, () => { throw new Error("no TMPDIR for this run"); }, undefined, "no TMPDIR for this run", []],
+    ["used", () => { throw new Error("its path is too long"); }, undefined, undefined, "its path is too long", []],
+    ["removed", undefined, undefined, (dir: string) => { throw new Error(`EACCES: permission denied, rmdir ${dir}`); }, "EACCES", [expect.stringMatching(/^n-/)]],
+  ])("the fixture is removed when the run's TMPDIR cannot be %s", async (_what, check, makeTemp, remove, message, left) => {
     const own = mkdtempSync(join(tmpdir(), "own-"));
     const saved = process.env.TMPDIR;
     process.env.TMPDIR = own;
     try {
-      await expect(sealedNpm("npm", ["--version"], makeTemp, remove)).rejects.toThrow(message);
+      await expect(sealedNpm("npm", ["--version"], check, makeTemp, remove)).rejects.toThrow(message);
       expect(readdirSync(own)).toEqual(left);
     } finally {
       if (saved === undefined) delete process.env.TMPDIR;

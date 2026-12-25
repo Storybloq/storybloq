@@ -173,20 +173,24 @@ describe("ISS-1482 (P2): registration and node routing", () => {
     const c = new Client({ name: "t", version: "0" });
     // Without an environment the SDK gives the server this process's HOME and no TMPDIR.
     const env = e2e.minimalEnv({ PATH: process.env.PATH!, TMPDIR: e2e.root }) as Record<string, string>;
-    await c.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "--mcp"], cwd: empty, env, stderr: "ignore" }));
-    const before = await call(c, "storybloq_issue_update", { id: "ISS-001", status: "in_progress" });
-    expect([before.isError, texts(before)]).toEqual([true, ["MCP error -32602: Tool storybloq_issue_update not found"]]);
-    // An unregistered tool is never read: even a string the table would refuse
-    // gets the SDK's unknown-tool result, not the shared refusal.
-    const refusedBefore = await call(c, "storybloq_issue_update", { id: "ISS-001", status: "finished" });
-    expect([refusedBefore.isError, texts(refusedBefore)]).toEqual([true, ["MCP error -32602: Tool storybloq_issue_update not found"]]);
-    const init = await call(c, "storybloq_init", { name: "d" });
-    expect(init.isError).toBeFalsy();
-    const created = await call(c, "storybloq_issue_create", { title: "Cache drops records", severity: "blocker", impact: "x" });
-    expect(texts(created).at(-1)!.endsWith('Note: severity "blocker" read as "critical"')).toBe(true);
-    const updated = await call(c, "storybloq_issue_update", { id: "ISS-001", status: "in_progress" });
-    expect(texts(updated).at(-1)!.endsWith('Note: status "in_progress" read as "inprogress"')).toBe(true);
-    await c.close();
+    try {
+      await c.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "--mcp"], cwd: empty, env, stderr: "ignore" }));
+      const before = await call(c, "storybloq_issue_update", { id: "ISS-001", status: "in_progress" });
+      expect([before.isError, texts(before)]).toEqual([true, ["MCP error -32602: Tool storybloq_issue_update not found"]]);
+      // An unregistered tool is never read: even a string the table would refuse
+      // gets the SDK's unknown-tool result, not the shared refusal.
+      const refusedBefore = await call(c, "storybloq_issue_update", { id: "ISS-001", status: "finished" });
+      expect([refusedBefore.isError, texts(refusedBefore)]).toEqual([true, ["MCP error -32602: Tool storybloq_issue_update not found"]]);
+      const init = await call(c, "storybloq_init", { name: "d" });
+      expect(init.isError).toBeFalsy();
+      const created = await call(c, "storybloq_issue_create", { title: "Cache drops records", severity: "blocker", impact: "x" });
+      expect(texts(created).at(-1)!.endsWith('Note: severity "blocker" read as "critical"')).toBe(true);
+      const updated = await call(c, "storybloq_issue_update", { id: "ISS-001", status: "in_progress" });
+      expect(texts(updated).at(-1)!.endsWith('Note: status "in_progress" read as "inprogress"')).toBe(true);
+    } finally {
+      // Before the teardown removes the server's directories, also when a check above throws.
+      await c.close();
+    }
     const files = (await readdir(join(empty, ".story", "issues"))).filter((f) => f.endsWith(".json"));
     const issue = JSON.parse(await readFile(join(empty, ".story", "issues", files[0]!), "utf-8"));
     expect([issue.severity, issue.status]).toEqual(["critical", "inprogress"]);

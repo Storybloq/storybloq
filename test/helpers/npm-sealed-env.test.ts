@@ -3,7 +3,7 @@
  * child is sealed only when no inherited one, in any case, is left beside the sealed values.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,7 +104,9 @@ describe("npmSealedEnv", () => {
     try {
       const [own, theirs] = [join(e2e.root, "tmp"), join(e2e.root, "theirs")];
       mkdirSync(own);
-      const made = statSync(own).mtimeMs;
+      // Long ago: a change shows then also on a file system that keeps only whole seconds.
+      const longAgo = new Date("2001-01-01T00:00:00Z");
+      utimesSync(own, longAgo, longAgo);
       // A listing runs the package's global setup, which makes directories in TMPDIR, removes them again, and reads the clients' files below HOME. Each of these two values would stop it.
       mkdirSync(join(theirs, ".claude", "settings.json"), { recursive: true });
       vi.stubEnv("HOME", theirs);
@@ -113,7 +115,7 @@ describe("npmSealedEnv", () => {
       const listed = execFileSync(process.execPath, [join(pkg, "node_modules", "vitest", "vitest.mjs"), "list", file], { cwd: pkg, encoding: "utf-8", env: e2e.minimalEnv({ PATH: process.env.PATH!, TMPDIR: own }) });
       expect(listed).toContain(`${file} > npmSealedEnv > `);
       expect(readdirSync(own)).toEqual([]);
-      expect(statSync(own).mtimeMs, "the setup's directories came and went there").toBeGreaterThan(made);
+      expect(statSync(own).mtimeMs, "the setup's directories came and went there").toBeGreaterThan(longAgo.getTime());
     } finally {
       vi.unstubAllEnvs();
       await e2e.cleanup();

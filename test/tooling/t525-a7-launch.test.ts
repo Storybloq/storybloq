@@ -252,6 +252,9 @@ describe("A5 regression: the fresh launch's bytes are those of 967e4062 with NO_
     const mcp = readFileSync(l.expected.mcpFile, "utf-8");
     const [name, entry] = ['\n        "NO_UPDATE_NOTIFIER",', ',\n        "NO_UPDATE_NOTIFIER": "1"'];
     expect([added, mcp.split(name).length, mcp.split(entry).length], "once in each").toEqual(["1", 2, 2]);
+    // The launcher passes on the variables that are named between it and the first "--"; behind that the name is only an argument.
+    const { args } = (JSON.parse(mcp) as { mcpServers: { storybloq: { args: string[] } } }).mcpServers.storybloq;
+    expect(args.slice(args.indexOf(l.server.launcher) + 1, args.indexOf("--")).filter((a) => a === "NO_UPDATE_NOTIFIER")).toHaveLength(1);
     const env = Object.fromEntries(Object.entries(rest).sort(([a], [b]) => a.localeCompare(b)));
     // Taken on 967e4062 with the same inputs, before any edit, by a one-off script (quoted in the commit word).
     expect({

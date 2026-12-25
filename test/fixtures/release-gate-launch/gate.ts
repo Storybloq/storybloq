@@ -34,7 +34,8 @@ process.exitCode = await main(args, pkg ?? fileURLToPath(new URL("../../..", imp
       const [what, name] = leaves;
       const at = join(process.env.RELEASE_GATE_ROOT!, name === "record" ? `status.${process.ppid}` : name);
       rmSync(at, { force: true });
-      (LEAVES[what] ?? (() => writeFileSync(at, what)))(at);
+      if (Object.hasOwn(LEAVES, what)) LEAVES[what]!(at);
+      else writeFileSync(at, what);
     }
     if (typeof status === "number") process.exit(status);
     return { id: r.id, status, detail: [o.evidenceDir, homedir()] };

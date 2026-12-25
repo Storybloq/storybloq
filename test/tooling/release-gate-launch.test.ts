@@ -189,6 +189,7 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     ["a FIFO is where the record belongs", gate({ leaves: ["fifo", "record"], second: 0 }), 0, "the status it recorded: none", [], 20_000],
     ["a text that only begins with that status is where the record belongs, and a read gives one byte", gate({ leaves: ["01", "record"], second: 0 }), 0, "the status it recorded: 01", ["one byte"]],
     ["a long text is where the record belongs, and 16 bytes of it are read", gate({ leaves: ["0".repeat(100), "record"], second: 0 }), 0, "the status it recorded: 0000000000000000"],
+    ["a text that is also the name of an inherited member is where the record belongs", gate({ leaves: ["constructor", "record"], second: 0 }), 0, "the status it recorded: constructor"],
     ["a row removes the sign that the gate has its directory", gate({ leaves: ["nothing", "taken.pid"] }), 0, "nothing in its directory says whether it started"],
     ["a link is where that sign was", gate({ leaves: ["link", "taken.pid"] }), 0, "nothing in its directory says whether it started"],
     ["a FIFO is where that sign was", gate({ leaves: ["fifo", "taken.pid"] }), 0, "nothing in its directory says whether it started", [], 20_000],

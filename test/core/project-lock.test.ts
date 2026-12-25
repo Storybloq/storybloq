@@ -118,6 +118,7 @@ import {
 } from "../../src/core/project-loader.js";
 import { ProjectLoaderError } from "../../src/core/errors.js";
 import { handleHandoverCreate } from "../../src/cli/commands/handover.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 function deadPid(): number {
   const r = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" });
@@ -502,7 +503,7 @@ describe("project-lock", () => {
         const child = spawn(
           tsxBin,
           [workerPath, lockPath, barrierPath, resultPath, readyPath, String(HOLD_MS), String(DEADLINE_MS)],
-          { stdio: "ignore" },
+          { stdio: "ignore", env: { ...process.env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } },
         );
         exits.push(new Promise<void>((resolve) => child.once("exit", () => resolve())));
       }

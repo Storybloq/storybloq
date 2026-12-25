@@ -27,6 +27,7 @@ import { SERVED_CREDENTIAL, servedRecordProblems, UNSERVED_RECORD } from "../../
 import type { ServedLine } from "../../scripts/onboarding-eval-review.js";
 import type { EventsLog, InvocationMapping, SetupEvent } from "../../scripts/onboarding-eval-checkset7-events.js";
 import type { EvalCall, EvalTurn } from "../../scripts/onboarding-eval-lib.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 const SID = "SS-0123abcd";
 const PACKAGE = "Here is the package.\nPlan, revision 0123456789ab:\nTicket: Sign in\nEnd of plan, revision 0123456789ab\n- Approve setup\n- Adjust the plan\n- Inspect details";
@@ -257,7 +258,7 @@ describe("milestone-demo", () => {
     };
     const inTime = (argv: readonly string[]): string => {
       // A FIFO would block a plain read for ever, so the digest runs in a child with a deadline.
-      const r = spawnSync(process.execPath, [TSX, "-e", `import(${JSON.stringify(join(PKG, "scripts", "onboarding-eval-sessions.ts"))}).then((m) => console.log(JSON.stringify(m.ledgerState(${JSON.stringify(argv[0])}))))`], { encoding: "utf-8", timeout: 30_000, env: process.env });
+      const r = spawnSync(process.execPath, [TSX, "-e", `import(${JSON.stringify(join(PKG, "scripts", "onboarding-eval-sessions.ts"))}).then((m) => console.log(JSON.stringify(m.ledgerState(${JSON.stringify(argv[0])}))))`], { encoding: "utf-8", timeout: 30_000, env: { ...process.env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });
       expect(r.status, `${String(r.signal)} ${r.stderr}`).toBe(0);
       return r.stdout.trim().split("\n").at(-1)!;
     };
@@ -267,7 +268,7 @@ describe("milestone-demo", () => {
         symlinkSync(join(root, "plain.txt"), join(story, "link"));
         expect(spawnSync("/usr/bin/mkfifo", [join(story, "pipe")]).status).toBe(0);
       }, (story) => {
-        const r = spawnSync(process.execPath, [TSX, "-e", `import(${JSON.stringify(join(PKG, "scripts", "onboarding-eval-sessions.ts"))}).then((m) => { console.log(JSON.stringify([m.regularFileDigest(${JSON.stringify(join(story, "link"))}), m.regularFileDigest(${JSON.stringify(join(story, "pipe"))}), m.regularFileDigest(${JSON.stringify(join(dirname(story), "plain.txt"))})])); process.exit(0); })`], { encoding: "utf-8", timeout: 30_000, env: process.env });
+        const r = spawnSync(process.execPath, [TSX, "-e", `import(${JSON.stringify(join(PKG, "scripts", "onboarding-eval-sessions.ts"))}).then((m) => { console.log(JSON.stringify([m.regularFileDigest(${JSON.stringify(join(story, "link"))}), m.regularFileDigest(${JSON.stringify(join(story, "pipe"))}), m.regularFileDigest(${JSON.stringify(join(dirname(story), "plain.txt"))})])); process.exit(0); })`], { encoding: "utf-8", timeout: 30_000, env: { ...process.env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });
         expect(r.status, `${String(r.signal)} ${r.stderr}`).toBe(0);
         const [link, pipe, plain] = JSON.parse(r.stdout.trim().split("\n").at(-1)!) as (string | null)[];
         expect(link).toBeNull();
@@ -822,7 +823,7 @@ describe("the runner's plumbing per variant", () => {
       const payloadFile = join(dir, "payload.json");
       writeFileSync(payloadFile, JSON.stringify(fakePayload("Robin", "Watering rota demo")));
       const env: NodeJS.ProcessEnv = {
-        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: dir, CODEX_HOME: codexHome,
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome,
         FAKE_ARGV_LOG: join(dir, "argv.log"), FAKE_PAYLOAD: payloadFile, FAKE_PACKAGE: PACKAGE, FAKE_RESUME: "0", FAKE_KILL_BYPASS: "1",
         FAKE_ADJUST: ownerScript(readFileSync(join(PKG, "test", "fixtures", "onboarding", p.fixture, "owner-answers.md"), "utf-8")).adjustment,
       };
@@ -855,7 +856,7 @@ describe("the runner's plumbing per variant", () => {
         const payloadFile = join(dir, "payload.json");
         writeFileSync(payloadFile, JSON.stringify(fakePayload("Robin", "Watering rota demo")));
         const env: NodeJS.ProcessEnv = {
-          PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: dir, CODEX_HOME: codexHome,
+          PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome,
           FAKE_ARGV_LOG: join(dir, "argv.log"), FAKE_PAYLOAD: payloadFile, FAKE_PACKAGE: PACKAGE, FAKE_RESUME: p.resume ? "1" : "0", FAKE_STATES: p.states ? "1" : "0",
           FAKE_ADJUST: ownerScript(readFileSync(join(PKG, "test", "fixtures", "onboarding", p.fixture, "owner-answers.md"), "utf-8")).adjustment,
         };
@@ -1182,7 +1183,7 @@ describe("a served review run end to end (T-538 5.5)", () => {
       const packetFile = join(dir, "packet.md");
       writeFileSync(packetFile, REVIEW_PACKET);
       const env: NodeJS.ProcessEnv = {
-        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: dir, CODEX_HOME: codexHome,
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: join(dir, "home"), TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome,
         FAKE_ARGV_LOG: join(dir, "argv.log"), FAKE_PAYLOAD: payloadFile, FAKE_PACKAGE: PACKAGE, FAKE_RESUME: "1",
         FAKE_ADJUST: ownerScript(readFileSync(join(PKG, "test", "fixtures", "onboarding", "empty-idea", "owner-answers.md"), "utf-8")).adjustment,
         FAKE_SERVED_PACKET: packetFile, FAKE_REVIEWER: join(reviewer.dir, "codex"),

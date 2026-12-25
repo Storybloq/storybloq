@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { CLAUDE_BYPASS, claudeTurnArgs, type ClaudeExpected } from "../../scripts/headless-policy.js";
 import { claudeToolSets, TOOL_SETS_FILE, turnInfraFailure, type TurnFailureFacts } from "../../scripts/onboarding-eval-run.js";
 import { envFor, NO_SANDBOXED_SERVER, processOutcome } from "../../scripts/onboarding-eval-host.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 import { claudeProbe, claudeProbeVerdict, PROBE_PROMPT_TEMPLATE, type ProbeTurnResult } from "../../scripts/onboarding-eval-probe.js";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -139,7 +140,7 @@ function hostRun(extra: readonly string[], more: Partial<SentinelCfg>, run: Spaw
     writeFileSync(join(codexHome, "auth.json"), "{}\n");
     const home = join(dir, "home");
     mkdirSync(home);
-    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, TMPDIR: dir, CODEX_HOME: codexHome };
+    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome };
     const started = run([TSX, RUNNER, "--client", "codex", "--out", join(dir, "out"), "--raw-out", join(dir, "raw"), "--attempt-base", join(dir, "att"), ...extra], { cwd: PKG, env, encoding: "utf-8", timeout: 280_000 });
     if (started.async !== undefined) {
       const child = started.async;
@@ -380,7 +381,7 @@ async function withClaude<T>(opts: ClaudeOpts, then: (r: ClaudeRun) => T): Promi
     mkdirSync(home);
     const setsFile = join(dir, `sets-${MARK}.json`);
     if (sets !== null) writeFileSync(setsFile, JSON.stringify(sets));
-    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, TMPDIR: dir, CODEX_HOME: codexHome, CLAUDE_CODE_OAUTH_TOKEN: "placeholder-not-a-token" };
+    const env: NodeJS.ProcessEnv = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HOME: home, TMPDIR: tsxTmpdir(import.meta.url, dir), CODEX_HOME: codexHome, CLAUDE_CODE_OAUTH_TOKEN: "placeholder-not-a-token" };
     const args = [TSX, ADMITTED_RUNNER, "--client", "claude", "--fixture", opts.fixture ?? "empty-idea", "--variant", opts.variant ?? "none", "--out", join(dir, "out"), "--raw-out", join(dir, "raw"), "--attempt-base", join(dir, "att"),
       ...(sets !== null ? ["--tool-sets", setsFile] : []), ...(opts.extra ?? []), ...(opts.probe ? ["--result", join(dir, "result.json")] : [])];
     // Asynchronous, so the test worker keeps answering vitest while the runner works.

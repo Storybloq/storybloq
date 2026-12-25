@@ -17,7 +17,8 @@ export const WIDEST_PID = "9999999";
  * Every place a test of the package opens a socket below TMPDIR. `dir` is what the test adds to TMPDIR, six X standing
  * for the characters mkdtemp chooses. `tsx`: that directory is the TMPDIR of a tsx child, which adds its own folder and
  * socket; otherwise `dir` names the socket itself. `real`: the test resolves TMPDIR to its real path first.
- * A test holds each entry to its file, and every file that opens such a socket to an entry.
+ * Each file passes its directories through test/helpers/socket-room.ts, which refuses one that has no entry here; the
+ * table's own test counts, file by file, the places that open such a socket.
  */
 export const SOCKET_PATHS = [
   { file: "test/autonomous/cancellation-intent.test.ts", dir: "/sbq-XXXXXX", tsx: true, real: false },
@@ -37,6 +38,7 @@ export const SOCKET_PATHS = [
   { file: "test/tooling/t538-proxy.test.ts", dir: "/t538eXXXXXX/s/p.sock", tsx: false, real: false },
   { file: "test/tooling/t538-proxy.test.ts", dir: "/t538rXXXXXX/u.sock", tsx: false, real: false },
   { file: "test/tooling/t538-s3-launcher.test.ts", dir: "/s3-XXXXXX/work/tmp", tsx: true, real: false },
+  { file: "test/tooling/t538-s5a-variants.test.ts", dir: "", tsx: true, real: false },
   { file: "test/tooling/t538-s5a-variants.test.ts", dir: "/t538p-XXXXXX", tsx: true, real: true },
   { file: "test/tooling/t538-s5a-variants.test.ts", dir: "/t538s-XXXXXX", tsx: true, real: true },
   { file: "test/tooling/t538-s5a-variants.test.ts", dir: "/t538v-XXXXXX", tsx: true, real: true },

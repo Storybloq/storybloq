@@ -24,6 +24,7 @@ import {
   serverFrameViolation,
   type CodexAppServerClient,
 } from "../../src/bus/codex-app-server.js";
+import { openedSocket } from "../helpers/socket-room.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const OP_TEXT = 0x1;
@@ -84,7 +85,7 @@ const clients: CodexAppServerClient[] = [];
 async function startFakeServer(options: FakeServerOptions = {}): Promise<FakeServer> {
   const dir = await mkdtemp(join(tmpdir(), "t489-ws-"));
   dirs.push(dir);
-  const socketPath = join(dir, "app-server-control.sock");
+  const socketPath = openedSocket(import.meta.url, join(dir, "app-server-control.sock"));
   const received: { opcode: number; payload: Buffer }[] = [];
   const rawReceived: Buffer[] = [];
   const mode = options.mode ?? "normal";

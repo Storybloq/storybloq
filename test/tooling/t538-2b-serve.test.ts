@@ -14,6 +14,7 @@ import { PassThrough } from "node:stream";
 import { FOLDER_CHANGED, LISTING_LIMIT, pollRequests, pollSeams, requestsWorker, UNCLAIMED_LIMIT } from "../../scripts/onboarding-eval-collect.js";
 import { BUDGET_TEXT, EXIT_BUDGET, POLL_UNANSWERED, QUEUE_BYTES, QUEUE_FULL_TEXT, RUN_BUDGET, ReviewBudget, ReviewServer, SERVED_BUDGET, ReviewTurn, sha256, WORKER_EXITED, type ServeCommand, type ServedLine } from "../../scripts/onboarding-eval-review.js";
 import { SERVED_CREDENTIAL, servedRecordProblems, UNSERVED_RECORD } from "../../scripts/onboarding-eval-checkset6.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TSX = join(PKG, "node_modules", "tsx", "dist", "cli.mjs");
@@ -418,7 +419,7 @@ describe("one turn's review side: the collector worker polled and its entries se
     const failures: string[] = [];
     const turn = new ReviewTurn({
       server, timeoutMs: 120_000, pollMs: 50, answerMs: 1500, onFailure: (f) => failures.push(f),
-      worker: { ...(worker ?? { command: process.execPath, args: [TSX, COLLECT, "requests", p.requests] }), cwd: d, env: { PATH: process.env.PATH ?? "", HOME: d, TMPDIR: d } },
+      worker: { ...(worker ?? { command: process.execPath, args: [TSX, COLLECT, "requests", p.requests] }), cwd: d, env: { PATH: process.env.PATH ?? "", HOME: d, TMPDIR: tsxTmpdir(import.meta.url, d) } },
     });
     // The deadline reads performance.now(), not Date.now(): one row fakes Date, which would freeze a Date deadline.
     // It throws when the condition never held, naming it, instead of returning to fail the next assertion.

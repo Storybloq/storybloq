@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { folderHashes, pinWrites, provisionClientHome } from "../../scripts/onboarding-eval-client-home.js";
 import { configProblems, credentialLinkEntry, treeEntries, type Manifest } from "../../scripts/onboarding-eval-config.js";
 import { envFor, type EnvInputs } from "../../scripts/onboarding-eval-host.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 // Resolved once: the process runs one immutable generation even if .eval-dist moves while it starts.
 import { evalEntryPath } from "../../scripts/build-eval.mjs";
 
@@ -55,7 +56,7 @@ function arm(client: "claude" | "codex"): Arm {
   mkdirSync(cwd);
   for (const d of ["tmp", "global"]) mkdirSync(join(dir, d));
   const inputs: EnvInputs = {
-    client, path: `${dirname(process.execPath)}:/usr/bin:/bin`, home, tmp: join(dir, "tmp"), lang: "en_US.UTF-8",
+    client, path: `${dirname(process.execPath)}:/usr/bin:/bin`, home, tmp: tsxTmpdir(import.meta.url, join(dir, "tmp")), lang: "en_US.UTF-8",
     ...(client === "codex" ? { clientCodexHome: join(home, ".codex") } : { claudeConfigDir: cfg, oauthToken: "token-not-read" }),
     runnerHome: join(dir, "runner-home"), globalDir: join(dir, "global"), events: join(dir, "events.jsonl"), fault: null,
     reviewStore: join(dir, "review-store"), outside: join(dir, "outside"), tools: join(dir, "tools.json"), degraded: false,

@@ -35,6 +35,7 @@ import {
   CANCELLATION_SHUTDOWN_ARTIFACT,
   type CancellationIntent,
 } from "../../src/autonomous/session-types.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 const TID = "aaaaaaaa-1111-4222-8333-444444444444";
 const TID2 = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -258,7 +259,7 @@ function shortChildTmp(): string {
   const dir = mkdtempSync(join(base, "sbq-"));
   childTmpDirs.push(dir);
   retained.paths.add(dir);
-  return dir;
+  return tsxTmpdir(import.meta.url, dir);
 }
 
 function spawnTsx(args: readonly string[], env: Record<string, string> = {}, runner = tsxRunner): Spawned {

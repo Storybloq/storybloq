@@ -12,6 +12,7 @@ import { formatStatus } from "../../src/core/output-formatter.js";
 import { describeAddressableAgedAnomaly } from "../../src/core/session-age.js";
 import { makeState } from "../core/test-factories.js";
 import { E2ECliFixture } from "../helpers/e2e-cli.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 /**
  * T-446: the generated legacy-path file and the SKILL.md contract around it.
@@ -47,7 +48,7 @@ async function sealedNpm(command: "npm" | "npx", args: string[], makeTemp = () =
     try {
       const env = e2e.minimalEnv({
         PATH: process.env.PATH ?? "",
-        TMPDIR: temp,
+        TMPDIR: command === "npx" ? tsxTmpdir(import.meta.url, temp) : temp,
         npm_config_cache: join(e2e.root, "npm-cache"),
         npm_config_userconfig: join(e2e.root, "npmrc"),
         npm_config_globalconfig: join(e2e.root, "npmrc-global"),

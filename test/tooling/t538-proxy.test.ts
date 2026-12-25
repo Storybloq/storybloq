@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   attemptRunArgs, BASE_IMAGE, compactProfile, profileBytes, proxyRunArgs, SECCOMP_COMPACT_SHA256, SECCOMP_FILE_SHA256, securityOptProblems, volumeInitArgs,
 } from "../../scripts/onboarding-eval-container.js";
+import { openedSocket } from "../helpers/socket-room.js";
 
 const PKG = join(import.meta.dirname, "..", "..");
 const DIR = join(PKG, "scripts", "eval-container");
@@ -74,7 +75,7 @@ async function withProxy(opts: Opts, body: (r: Rig) => Promise<void>): Promise<v
     if (opts.addresses instanceof Error) cb(opts.addresses);
     else cb(null, opts.addresses ?? [{ address: "127.0.0.1" }]);
   };
-  const sock = join(root, "s", "proxy.sock");
+  const sock = openedSocket(import.meta.url, join(root, "s", "proxy.sock"));
   const { limits, addresses: _a, dns: _d, sink: _s, ...rest } = opts;
   const p = startProxy({ sockPath: sock, logPath, allow: [good], plain: [], privateOk: true, expiryMs: 60_000, limits: { ...DEFAULT_LIMITS, ...limits }, lookup, exit: (c: number) => { exited = c; }, ...rest });
   await until(() => existsSync(sock));
@@ -523,7 +524,7 @@ describe("the proxy's ceilings", () => {
   it("expiry holds in a real process whose parent does nothing more", async () => {
     const root = mkdtempSync(join(tmpdir(), "t538e"));
     mkdirSync(join(root, "s"));
-    const wrapper = `import(${JSON.stringify(proxyFile)}).then((m) => m.main({ ALLOW: "a.test:1", EXPIRY_MS: "300" }, { sockPath: ${JSON.stringify(join(root, "s", "p.sock"))}, logPath: ${JSON.stringify(join(root, "l", "p.log"))} }));`;
+    const wrapper = `import(${JSON.stringify(proxyFile)}).then((m) => m.main({ ALLOW: "a.test:1", EXPIRY_MS: "300" }, { sockPath: ${JSON.stringify(openedSocket(import.meta.url, join(root, "s", "p.sock")))}, logPath: ${JSON.stringify(join(root, "l", "p.log"))} }));`;
     const child = spawn(process.execPath, ["-e", wrapper], { stdio: "ignore" });
     const code = await new Promise((res) => child.on("exit", res));
     expect(code).toBe(0);
@@ -563,7 +564,7 @@ describe("the relay", () => {
   const rig = async (body: (port: number, upstreamEnded: () => string) => Promise<void>): Promise<void> => {
     const { startRelay } = await import(relayFile);
     const root = mkdtempSync(join(tmpdir(), "t538r"));
-    const sockPath = join(root, "u.sock");
+    const sockPath = openedSocket(import.meta.url, join(root, "u.sock"));
     let got = "";
     const upstream = net.createServer({ allowHalfOpen: true }, (c) => { c.on("data", (d) => { got += d; c.write(d); }); c.on("end", () => { got += "<end>"; c.end("late"); }); });
     await new Promise<void>((res) => upstream.listen(sockPath, res));

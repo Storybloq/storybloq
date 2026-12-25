@@ -16,6 +16,7 @@ import { envFor, launcherExtraFor, type EnvInputs } from "../../scripts/onboardi
 import { clientEnvInputs, isolationProblems, signedInCliLaunchers, storybloqEntry } from "../../scripts/onboarding-eval-run.js";
 import { provisionClientHome } from "../../scripts/onboarding-eval-client-home.js";
 import { CHECK_SET_VERSION } from "../../scripts/onboarding-eval-lib.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const VERSION = (JSON.parse(readFileSync(join(PKG, "package.json"), "utf-8")) as { version: string }).version;
@@ -197,7 +198,7 @@ describe("S3: the signed-in launchers and provisioning, through real invocations
     writeFileSync(join(work, "stub", "npm"), `#!/bin/sh\necho '${join(work, "npmroot")}'\n`, { mode: 0o755 });
     inputs = {
       client: "claude", isolation: "signed-in", realHome: fakeReal, path: `${join(work, "cli-bin")}:${join(work, "stub")}:${dirname(process.execPath)}:/usr/bin:/bin`, home: join(work, "client-home"),
-      tmp: join(work, "tmp"), lang: "en_US.UTF-8", runnerHome: join(work, "runner"), globalDir: join(work, "storybloq-global"), events: join(work, "eval-events", "events.jsonl"),
+      tmp: tsxTmpdir(import.meta.url, join(work, "tmp")), lang: "en_US.UTF-8", runnerHome: join(work, "runner"), globalDir: join(work, "storybloq-global"), events: join(work, "eval-events", "events.jsonl"),
       fault: "kill#1", faultId: "f1", reviewStore: join(work, "store"), reviewResponses: join(work, "review-responses"), outside: join(work, "outside"), tools: join(work, "tools.json"), degraded: false,
     };
     launchers = signedInCliLaunchers(inputs, { cliBin: join(work, "cli-bin"), provisionBin: join(work, "provision-bin"), provisionEvents: join(work, "provision-events.jsonl") });

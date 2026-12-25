@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { treeSnapshot } from "../../scripts/eval-fault-mcp.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 const PKG = join(__dirname, "..", "..");
 const TSX = join(PKG, "node_modules", ".bin", "tsx");
@@ -43,7 +44,7 @@ describe("P1: the scheduled fault's marker is claimed before its kill snapshot",
         roots.push(root);
       }
       const runs = roots.map((root) => new Promise<{ root: string; out: string }>((resolve, reject) => {
-        const c = spawn(TSX, [script, events, root, go], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+        const c = spawn(TSX, [script, events, root, go], { cwd: dir, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });
         let out = "";
         c.stdout.on("data", (b: Buffer) => { out += b.toString(); });
         c.on("error", reject);

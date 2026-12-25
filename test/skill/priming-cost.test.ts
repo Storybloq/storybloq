@@ -75,6 +75,7 @@ import {
 import type { ContinuationCandidate, TrajectoryEntry } from "../../src/core/markdown-sections.js";
 import { reduceSessionForCompact } from "../../src/core/output-formatter.js";
 import type { ActiveSessionSummary } from "../../src/core/session-scan.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 
 const execFileAsync = promisify(execFileCb);
 
@@ -105,7 +106,7 @@ async function makeIsolatedEnv(): Promise<{ env: NodeJS.ProcessEnv; cleanup: () 
   const env: NodeJS.ProcessEnv = {
     HOME: homeDir,
     USERPROFILE: homeDir,
-    TMPDIR: childTmp,
+    TMPDIR: tsxTmpdir(import.meta.url, childTmp),
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
     TZ: "UTC",

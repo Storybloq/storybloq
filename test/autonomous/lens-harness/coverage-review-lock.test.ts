@@ -30,6 +30,7 @@ import {
   coverageMemoryPath,
 } from "../../../src/autonomous/lens-harness/coverage-memory.js";
 import { handleSynthesize } from "../../../src/autonomous/lens-harness/synthesize.js";
+import { tsxTmpdir } from "../../helpers/socket-room.js";
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SYNTH = join(pkgRoot, "src", "autonomous", "lens-harness", "synthesize.js");
@@ -140,7 +141,7 @@ function runChild(
     const child = spawn(
       process.execPath,
       [join(pkgRoot, "node_modules", "tsx", "dist", "cli.mjs"), childPath, JSON.stringify(args)],
-      { cwd: pkgRoot, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } },
+      { cwd: pkgRoot, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()), ...env } },
     );
     let out = "";
     let err = "";

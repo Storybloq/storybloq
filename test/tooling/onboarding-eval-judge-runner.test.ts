@@ -15,6 +15,7 @@ import { sha256 } from "../../scripts/continuity-lib.js";
 import { judgeFromResponse, type JudgeRuling } from "../../scripts/onboarding-eval-lib.js";
 import { pathToFileURL } from "node:url";
 import { runInGroup, type GroupControl } from "../../src/core/process-group.js";
+import { tsxTmpdir } from "../helpers/socket-room.js";
 import { JUDGE_CODEX_VERSION, JUDGE_CONFIG, boundedFeed, capture, childPathFor, childPathProblem, firstStderrLine, publish, snapshotOf, writeFailure, type Snapshot } from "../../scripts/onboarding-eval-judge.js";
 
 const PKG = resolve(__dirname, "..", "..");
@@ -77,7 +78,7 @@ function allPass(r: Rig): JudgeRuling[] {
 const scenario = (r: Rig, s: Record<string, unknown>): void => writeFileSync(join(r.fake, "scenario.json"), JSON.stringify(s));
 
 const envFor = (r: Rig, extra: Record<string, string> = {}): Record<string, string> => ({
-  HOME: r.home, PATH: `${r.bin}:/usr/bin:/bin`, CODEX_HOME: r.auth, TMPDIR: r.tmp, OPENAI_API_KEY: "sk-dummy-not-real", CODEX_API_KEY: "dummy-not-real", ...extra,
+  HOME: r.home, PATH: `${r.bin}:/usr/bin:/bin`, CODEX_HOME: r.auth, TMPDIR: tsxTmpdir(import.meta.url, r.tmp), OPENAI_API_KEY: "sk-dummy-not-real", CODEX_API_KEY: "dummy-not-real", ...extra,
 });
 function run(r: Rig, extra: Record<string, string> = {}, args: string[] = ["--record", r.record]): { code: number | null; stdout: string; stderr: string } {
   const p = spawnSync(process.execPath, [TSX, SCRIPT, ...args], { env: envFor(r, extra), encoding: "utf-8", timeout: 120_000 });

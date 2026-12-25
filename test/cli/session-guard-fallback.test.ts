@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CODEX_READ_ONLY_APPROVAL_TOOLS } from "../../src/cli/commands/setup-skill.js";
@@ -34,21 +35,27 @@ const generatorPath = join(pkgRoot, "scripts", "gen-guard-matrix.ts");
 
 /**
  * Runs npm or npx in the package under a fresh fixture: its HOME and config dirs, npm's cache, user and global config
- * inside it, offline, no update notifier, so nothing is written to the developer's ~/.npm (T-577 B).
+ * inside it, offline, no update notifier, so nothing is written to the developer's ~/.npm (T-577 B). It also gets a
+ * TMPDIR of its own: without one tsx keeps its cache and opens its socket in the shared /tmp. The name is short
+ * because macOS cuts a socket path at 104 bytes. `temp` is what the run left there.
  */
-async function sealedNpm(command: "npm" | "npx", args: string[]): Promise<string> {
+async function sealedNpm(command: "npm" | "npx", args: string[]): Promise<{ out: string; temp: string[] }> {
   const e2e = await E2ECliFixture.create();
+  const temp = mkdtempSync(join(tmpdir(), "n-"));
   try {
     const env = e2e.minimalEnv({
       PATH: process.env.PATH ?? "",
+      TMPDIR: temp,
       npm_config_cache: join(e2e.root, "npm-cache"),
       npm_config_userconfig: join(e2e.root, "npmrc"),
       npm_config_globalconfig: join(e2e.root, "npmrc-global"),
       npm_config_offline: "true",
       npm_config_update_notifier: "false",
     });
-    return execFileSync(command, args, { cwd: pkgRoot, encoding: "utf-8", env });
+    const out = execFileSync(command, args, { cwd: pkgRoot, encoding: "utf-8", env });
+    return { out, temp: readdirSync(temp) };
   } finally {
+    rmSync(temp, { recursive: true, force: true });
     await e2e.cleanup();
   }
 }
@@ -756,8 +763,9 @@ describe("rendered scan-completeness contract (ISS-897)", () => {
 
 describe("session-guard-fallback.md is generated, not hand-maintained", () => {
   it("is byte-identical to a fresh run of the generator", async () => {
-    const fresh = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"]);
+    const { out: fresh, temp } = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"]);
     expect(fresh).toBe(fallback());
+    expect(temp, "tsx kept its cache and socket somewhere else").toContain(`tsx-${process.geteuid!()}`);
   });
 
   it("carries every row id from both tables", () => {
@@ -2479,7 +2487,7 @@ describe("the fallback file ships", () => {
    * is absent from the published tarball.
    */
   it("is included in the published package", async () => {
-    const out = await sealedNpm("npm", ["pack", "--dry-run", "--json"]);
+    const { out } = await sealedNpm("npm", ["pack", "--dry-run", "--json"]);
     const packed = JSON.parse(out) as { files: { path: string }[] }[];
     const paths = packed[0]?.files.map((f) => f.path) ?? [];
     expect(paths.length, "npm pack reported no files").toBeGreaterThan(0);

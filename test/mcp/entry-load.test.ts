@@ -2,13 +2,13 @@
  * ISS-1524: src/mcp/index.ts is a program. Whoever loads it starts a server in its own process: five test files did,
  * for a function that it exported, so running or only listing them started five servers on the checkout's own board.
  */
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { initProject } from "../../src/core/init.js";
+import { runInGroup } from "../../src/core/process-group.js";
 import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -60,6 +60,7 @@ describe("ISS-1524: loading src/mcp/index.ts starts a server", () => {
 
   it("listing the five files starts none", async () => {
     const e2e = await E2ECliFixture.create();
+    let gone = true;
     try {
       const [board, tmp] = [join(e2e.root, "board"), join(e2e.root, "tmp")];
       for (const dir of [board, tmp]) mkdirSync(dir);
@@ -67,13 +68,22 @@ describe("ISS-1524: loading src/mcp/index.ts starts a server", () => {
       const entries = (): string[] => (readdirSync(join(board, ".story"), { recursive: true }) as string[]).sort();
       const before = entries();
       // A server that did start could not reach the checkout's board: it looks for one from its working directory upward, which is this scratch board; the two variables that name another are not in this environment, and test/setup.ts removes them.
-      const r = spawnSync(process.execPath, [join(PKG, "node_modules", "vitest", "vitest.mjs"), "list", "--root", PKG, ...DEGRADED], { cwd: board, encoding: "utf-8", timeout: 45_000, killSignal: "SIGKILL", env: e2e.minimalEnv({ PATH: process.env.PATH!, TMPDIR: tmp }) });
-      expect(r.status, r.stderr).toBe(0);
-      expect(DEGRADED.filter((file) => !r.stdout.includes(`${file} > `))).toEqual([]);
-      expect(`${r.stdout}${r.stderr}`).not.toContain("MCP server running");
+      // It could also keep the listing from ending, and a worker can outlive the listing. So the listing has a process group of its own: at the deadline, or when the listing ends, all that is left of it is stopped and waited for.
+      let [stdout, stderr] = ["", ""];
+      gone = false;
+      const { exitCode, timedOut, cleanup, cleanupDetail } = await runInGroup({
+        command: process.execPath, args: [join(PKG, "node_modules", "vitest", "vitest.mjs"), "list", "--root", PKG, "--maxWorkers=4", ...DEGRADED],
+        cwd: board, env: e2e.minimalEnv({ PATH: process.env.PATH!, TMPDIR: tmp }), timeoutMs: 45_000,
+        onStdout: (c) => { stdout += c; }, onStderr: (c) => { stderr += c; },
+      });
+      gone = cleanup === "confirmed";
+      expect({ exitCode, timedOut, cleanupDetail }, `in ${e2e.root}: ${stderr}`).toEqual({ exitCode: 0, timedOut: false, cleanupDetail: null });
+      expect(DEGRADED.filter((file) => !stdout.includes(`${file} > `))).toEqual([]);
+      expect(`${stdout}${stderr}`).not.toContain("MCP server running");
       expect(entries()).toEqual(before);
     } finally {
-      await e2e.cleanup();
+      // The fixture stays when a process of the listing could still be in it.
+      if (gone) await e2e.cleanup();
     }
   }, 60_000);
 });

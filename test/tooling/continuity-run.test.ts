@@ -26,7 +26,7 @@ import { aggregate, COMPARISON_CHECKPOINT, scoringRequest, validateScore, mechan
 import { SessionKilledError } from "../../scripts/headless-common.js";
 import { claudeTurnArgs } from "../../scripts/headless-policy.js";
 import { processGroupSeams } from "../../src/core/process-group.js";
-import { npmSealedConfig } from "../helpers/npm-sealed-env.js";
+import { npmSealedEnv } from "../helpers/npm-sealed-env.js";
 
 const PKG = resolve(__dirname, "../..");
 const FIXTURE = resolve(__dirname, "../fixtures/continuity");
@@ -2090,9 +2090,9 @@ describe("suite boundary", () => {
   it("vitest's own unfiltered file listing excludes the fixture app's node:test files, and only because of the exclusion", () => {
     const list = (config?: string): string[] => {
       const args = ["vitest", "list", "--filesOnly", "--root", PKG, ...(config ? ["--config", config] : [])];
-      const npm = npmSealedConfig();
+      const npm = npmSealedEnv({ CI: "1" });
       try {
-        return execFileSync("npx", args, { cwd: PKG, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1", ...npm.env } }).split("\n").map((l) => l.trim()).filter(Boolean);
+        return execFileSync("npx", args, { cwd: PKG, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: npm.env }).split("\n").map((l) => l.trim()).filter(Boolean);
       } finally {
         npm.cleanup();
       }

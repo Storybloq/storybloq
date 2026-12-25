@@ -141,7 +141,7 @@ function insidePathOnlyCall(code: string, at: number): boolean {
 }
 
 /** The text of a call's arguments, from its opening parenthesis to the matching close (string-aware). */
-function callText(src: string, open: number): string {
+export function callText(src: string, open: number): string {
   let depth = 0;
   let quote: string | null = null;
   for (let i = open; i < src.length; i++) {

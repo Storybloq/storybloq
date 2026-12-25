@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { npmSealedConfig } from "./npm-sealed-env.js";
+import { npmSealedEnv } from "./npm-sealed-env.js";
 
 const PKG_ROOT = resolve(fileURLToPath(import.meta.url), "../../..");
 const REAL_SETUP = join(PKG_ROOT, "test", "setup.ts");
@@ -53,13 +53,13 @@ function scaffold(body: string): { dir: string; configPath: string } {
  * to do with the tripwire.
  */
 function runChild(dir: string, configPath: string): { status: number | null; output: string } {
-  const npm = npmSealedConfig();
+  const npm = npmSealedEnv({ STORYBLOQ_ISS1220_CONFIG_PATH: configPath, CI: "1" });
   let r: SpawnSyncReturns<string>;
   try {
     r = spawnSync("npx", ["vitest", "run", "--maxWorkers=1", "--config", join(dir, "vitest.config.ts")], {
       cwd: PKG_ROOT,
       encoding: "utf-8",
-      env: { ...process.env, STORYBLOQ_ISS1220_CONFIG_PATH: configPath, CI: "1", ...npm.env },
+      env: npm.env,
       timeout: 180_000,
     });
   } finally {

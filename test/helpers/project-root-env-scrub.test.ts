@@ -12,7 +12,7 @@ import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { npmSealedConfig } from "./npm-sealed-env.js";
+import { npmSealedEnv } from "./npm-sealed-env.js";
 
 const PKG_ROOT = resolve(fileURLToPath(import.meta.url), "../../..");
 const REAL_SETUP = join(PKG_ROOT, "test", "setup.ts");
@@ -49,13 +49,13 @@ function runChild(setupFiles: string[]): { status: number | null; output: string
   );
   writeFileSync(join(dir, "probe.test.ts"), PROBE, "utf-8");
   const decoy = join(dir, "pen-board");
-  const npm = npmSealedConfig();
+  const npm = npmSealedEnv({ STORYBLOQ_ISS1220_CONFIG_PATH: configPath, CI: "1", STORYBLOQ_PROJECT_ROOT: decoy, CLAUDESTORY_PROJECT_ROOT: decoy });
   let r: SpawnSyncReturns<string>;
   try {
     r = spawnSync("npx", ["vitest", "run", "--maxWorkers=1", "--config", join(dir, "vitest.config.ts")], {
       cwd: PKG_ROOT,
       encoding: "utf-8",
-      env: { ...process.env, STORYBLOQ_ISS1220_CONFIG_PATH: configPath, CI: "1", STORYBLOQ_PROJECT_ROOT: decoy, CLAUDESTORY_PROJECT_ROOT: decoy, ...npm.env },
+      env: npm.env,
       timeout: 180_000,
     });
   } finally {

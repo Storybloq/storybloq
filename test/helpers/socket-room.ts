@@ -11,7 +11,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SOCKET_PATHS } from "../../scripts/release-gate/socket-budget.mjs";
+import { SOCKET_PATH_LIMIT, SOCKET_PATHS } from "../../scripts/release-gate/socket-budget.mjs";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -41,8 +41,9 @@ export const tsxTmpdir = (url: string, dir: string): string => counted(testFile(
 /** The path of a socket that the test opens itself. */
 export const openedSocket = (url: string, path: string): string => counted(testFile(url), false, path);
 
-/** The name of a socket that the test opens in its current directory: the system gets the name alone, so TMPDIR takes no room from it. */
+/** The name of a socket that the test opens in its current directory: the system gets the name alone, so TMPDIR takes no room from it, but the name has to fit too. */
 export function bareSocketName(name: string): string {
-  if (!/[\\/]/.test(name)) return name;
-  throw new Error(`${name} is not a bare name: a socket's path goes through openedSocket`);
+  if (/[\\/]/.test(name)) throw new Error(`${name} is not a bare name: a socket's path goes through openedSocket`);
+  if (Buffer.byteLength(name) > SOCKET_PATH_LIMIT) throw new Error(`${name} has ${Buffer.byteLength(name)} bytes and a socket's path at most ${SOCKET_PATH_LIMIT}`);
+  return name;
 }

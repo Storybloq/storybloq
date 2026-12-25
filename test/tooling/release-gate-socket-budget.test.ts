@@ -361,9 +361,10 @@ describe("test/helpers/socket-room.ts lets a path through only as the table has 
     expect(() => pass(file, tsx, path)).toThrow(`${file}: ${tsx ? "a tsx child's TMPDIR" : "a socket"} ${path} is not in the table of scripts/release-gate/socket-budget.mjs`);
   });
 
-  it("a socket's bare name, but no path under that helper", () => {
-    expect(bareSocketName("a.sock")).toBe("a.sock");
+  it("a socket's bare name, but no path under that helper, and no name of more bytes than a socket's path can have", () => {
+    for (const name of ["a.sock", "a".repeat(103)]) expect(bareSocketName(name)).toBe(name);
     for (const path of ["/short/T/a.sock", "deep/a.sock", "deep\\a.sock"]) expect(() => bareSocketName(path)).toThrow(`${path} is not a bare name`);
+    for (const name of ["a".repeat(104), "\u00e9".repeat(52)]) expect(() => bareSocketName(name)).toThrow(`${name} has 104 bytes and a socket's path at most 103`);
   });
 });
 

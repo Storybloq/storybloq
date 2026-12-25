@@ -2,7 +2,8 @@
  * T-525 Addendum E, commit A (w14-a7): the signed-in launch boundary, model-free. prepareLaunch's signed-in
  * branch (E1 env, E2 sources, E4 launcher, the pinned provenance input), the Launch-carried isolation refused
  * at the spawn boundary independently of the run's options (G1), the metadata-only real-home boundary (G5) and
- * the fresh launch's bytes pinned against 967e4062. Fake homes only; nothing here starts a client.
+ * the fresh launch's bytes pinned against 967e4062, but for the one variable added since. Fake homes only;
+ * nothing here starts a client.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
@@ -241,16 +242,21 @@ describe("A3 G5: the real home is metadata-only for every path", () => {
   });
 });
 
-describe("A5 regression: the fresh launch's bytes are those of 967e4062", () => {
-  it("argv, env, policy, MCP file, tools file and server launcher hash as on the base", () => {
+describe("A5 regression: the fresh launch's bytes are those of 967e4062 with NO_UPDATE_NOTIFIER=1 added", () => {
+  it("argv, env, policy, MCP file, tools file and server launcher hash as on that base, once the variable is taken out of env and out of the MCP file's args and env", () => {
     const l = fresh();
     const norm = (s: string): string => s.split(root).join("<ROOT>").split(PKG_ROOT).join("<PKG>").split(process.execPath).join("<NODE>").split(l.session.id).join("<SID>");
     const sha = (s: string): string => createHash("sha256").update(norm(s)).digest("hex");
-    const env = Object.fromEntries(Object.entries(l.env).sort(([a], [b]) => a.localeCompare(b)));
+    // b46484d1 added it: to env, and to the MCP file as a name in args and an entry in env.
+    const { NO_UPDATE_NOTIFIER: added, ...rest } = l.env;
+    const mcp = readFileSync(l.expected.mcpFile, "utf-8");
+    const [name, entry] = ['\n        "NO_UPDATE_NOTIFIER",', ',\n        "NO_UPDATE_NOTIFIER": "1"'];
+    expect([added, mcp.split(name).length, mcp.split(entry).length], "once in each").toEqual(["1", 2, 2]);
+    const env = Object.fromEntries(Object.entries(rest).sort(([a], [b]) => a.localeCompare(b)));
     // Taken on 967e4062 with the same inputs, before any edit, by a one-off script (quoted in the commit word).
     expect({
       argv: sha(JSON.stringify(l.args)), env: sha(JSON.stringify(env)),
-      policy: sha(readFileSync(l.expected.policyFile, "utf-8")), mcp: sha(readFileSync(l.expected.mcpFile, "utf-8")),
+      policy: sha(readFileSync(l.expected.policyFile, "utf-8")), mcp: sha(mcp.replace(name, "").replace(entry, "")),
       tools: sha(readFileSync(l.server.toolsFile, "utf-8")), launcher: sha(readFileSync(l.server.launcher, "utf-8")),
     }).toEqual({
       argv: "f116535c9f85d033f55ee9251086cde7ed916a7e0cd42b85ad470f018e8d7b8e",

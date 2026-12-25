@@ -1,26 +1,36 @@
-// T-570 slice 3 (1b): run-main.ts for the tests. Prints what it was given, takes its directory over as the gate does,
-// and ends with the signal named, or with the status named once it has recorded it as the gate does. A second name says
-// what else it does: "moved" and "link" put another directory, or a link to one, in its place; "unrecorded" leaves the
-// record out.
-import { mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+// T-570 slice 3 (1b): run-main.ts for the tests. Prints what it was given, does the acts named after the first argument,
+// in that order, and ends with the signal or the status which that argument names. With no act named it does what the
+// gate does: it takes its directory over and, unless a signal is to end it, records the status there. The other acts are
+// what else can happen to that directory, or to the path where it was.
+import { readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { adoptGateRoot, recordStatus } from "../../../scripts/release-gate/launch.mjs";
+import { adoptGateRoot, recordStatus, type GateRoot } from "../../../scripts/release-gate/launch.mjs";
 
 const { TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR } = process.env as Record<string, string>;
 const root = RELEASE_GATE_ROOT!;
 const system = { real: dirname(root), alias: dirname(TMPDIR!) };
 process.stdout.write(JSON.stringify({ TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR, inside: readdirSync(TMPDIR!), beside: readdirSync(system.real) }));
-const taken = adoptGateRoot(process.env, system, 1000);
-if ("refused" in taken) throw new Error(taken.refused);
 // tsx expires its cache and deletes its old folder a moment after it starts. Give it that moment.
 await new Promise((r) => setTimeout(r, 200));
-const [, , end, change] = process.argv as [string, string, string, string?];
-if (change === "moved" || change === "link") {
-  renameSync(root, join(system.real, "kept"));
-  const other = change === "link" ? join(dirname(system.real), "other") : root;
-  mkdirSync(other);
-  writeFileSync(join(other, "keep.txt"), "keep");
-  if (change === "link") symlinkSync(other, root);
-}
+const [, , end, ...acts] = process.argv as [string, string, string, ...string[]];
+const [kept, other] = [join(system.real, "kept"), join(dirname(system.real), "other")];
+let status = Number(end);
+let taken: GateRoot;
+const ACTS: Record<string, () => void> = {
+  take: () => {
+    const answer = adoptGateRoot(process.env, system, 1000);
+    if ("refused" in answer) throw new Error(answer.refused);
+    taken = answer;
+  },
+  record: () => (status = recordStatus(taken, status)),
+  forge: () => writeFileSync(join(root, "launcher.pid"), "1"),
+  again: () => writeFileSync(join(root, "launcher.pid"), String(process.ppid)),
+  away: () => renameSync(root, kept),
+  back: () => symlinkSync(kept, root),
+  other: () => renameSync(other, root),
+  link: () => symlinkSync(other, root),
+};
+if (acts.length === 0) acts.push(...(end.startsWith("SIG") ? ["take"] : ["take", "record"]));
+for (const act of acts) ACTS[act]!();
 if (end.startsWith("SIG")) process.kill(process.pid, end as NodeJS.Signals);
-else process.exit(change === "unrecorded" ? Number(end) : recordStatus(root, Number(end)));
+else process.exit(status);

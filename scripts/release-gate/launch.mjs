@@ -9,10 +9,13 @@
 //   3. runs the gate under tsx's loader with that directory as TMPDIR. The gate takes the directory over as its first
 //      step (adoptGateRoot), which leaves the sign that it started, and records its status there as its last
 //      (recordStatus);
-//   4. removes the directory when the gate returns, if it is still the one it made.
-// A refusal, or a gate that ended without that sign, is "release-gate: NOT STARTED: <why>" on stderr and exit status 3,
-// with nothing left behind. A gate that ended without that record, or with another status than the one it recorded, has
-// reached no verdict, whatever its status says: it is "release-gate: INCOMPLETE: <what>" and exit status 3.
+//   4. tries to remove the directory when the gate returns. One that cannot be removed is left and named on stderr. When
+//      what is at its path is no longer that directory, nothing is removed and stderr names the path.
+// The gate's status is passed on only when the directory is still at its path, with the sign and a record of that same
+// status in it. A launch that does not get as far as starting node, and a gate that ended while the directory still said
+// that none had taken it over, is "release-gate: NOT STARTED: <why>" on stderr and exit status 3. Any other end, but for
+// the signal below, is no verdict, whatever the status says: "release-gate: INCOMPLETE: <what>" on stderr and exit
+// status 3, because rows may have run.
 //
 // The suite STARTS with TMPDIR inside that directory. A child that a test starts with an environment that leaves TMPDIR
 // out writes to the shared /tmp all the same: that is a defect of the test, and the gate does not detect it.
@@ -80,36 +83,56 @@ function unusable(system, limit) {
 
 const limitOf = (system) => (system === null ? 0 : tmpdirLimit({ uid: process.geteuid(), ...system }));
 
-/** Removes the directory `made`, found at `root`. Anything else at that path stays, and so does one that will not go: then `say` names it. */
-function remove(root, made, say) {
+/** True when `path` is, itself and not through a link, the directory with the device and inode of `made`. */
+const isStill = (path, made) => {
   try {
-    const now = lstatSync(root);
-    if (now.dev !== made?.dev || now.ino !== made.ino) return say(`${root} is not the directory this run made: it is NOT removed`);
+    const now = lstatSync(path);
+    return now.isDirectory() && now.dev === made.dev && now.ino === made.ino;
+  } catch {
+    return false;
+  }
+};
+
+/** The text of the file `name` in `root`; empty when there is none that can be read. */
+const textIn = (root, name) => {
+  try {
+    return readFileSync(join(root, name), "utf-8");
+  } catch {
+    return "";
+  }
+};
+
+/** Removes the directory `made` from `root`. Anything else at that path stays, and so does one that will not go: then `say` names the path. */
+function remove(root, made, say) {
+  if (!isStill(root, made)) return say(`${root} is no longer the directory this run made: nothing is removed`);
+  try {
     rmSync(root, { recursive: true, force: true });
   } catch (e) {
     say(`${root} could not be removed: ${e.message}`);
   }
 }
 
-/** The gate's last act: it leaves its status in the root it took over, for `launch` to hold its exit status against. */
-export function recordStatus(root, status) {
-  writeFileSync(join(root, ENDED), String(status));
-  return status;
-}
-
-/** The status the gate recorded in `root`, as text; empty when there is none that can be read. */
-function recordedIn(root) {
+/**
+ * The gate's last act: it leaves its status in the root it took over, for `launch` to hold its exit status against. It
+ * writes a new file or none, and none when that root is no longer at its path. A status that cannot be recorded is no
+ * verdict: stderr says why, and the gate ends with 3.
+ */
+export function recordStatus(taken, status) {
   try {
-    return readFileSync(join(root, ENDED), "utf-8");
-  } catch {
-    return "";
+    if (!isStill(taken.root, taken)) throw new Error(`${taken.root} is no longer the directory the gate took over`);
+    writeFileSync(join(taken.root, ENDED), String(status), { flag: "wx" });
+    return status;
+  } catch (e) {
+    process.stderr.write(`release-gate: the status ${status} could not be recorded: ${e.message}\n`);
+    return 3;
   }
 }
 
 /**
  * Runs the TypeScript file `entry` under tsx's loader in a temporary directory of its own; returns the exit status.
- * The process's own status is passed on only when the gate took the directory over and recorded the same status there:
- * 1 is also what an entry that does not load ends with, and any exception, and 0 what one that does nothing ends with.
+ * The process's own status is passed on only when the directory is still the one made here, the gate took it over, and it
+ * recorded the same status there: 1 is also what an entry that does not load ends with, and any exception, and 0 what one
+ * that does nothing ends with.
  * `system` and `limit` are for the tests, which run it in a directory that stands in for the system's.
  */
 export function launch({ entry, args = [], cwd = PKG, env = process.env, system = systemTempDir(), limit = limitOf(system) }) {
@@ -141,13 +164,23 @@ export function launch({ entry, args = [], cwd = PKG, env = process.env, system 
       say(`ended by ${r.signal}: ${root} is LEFT; remove it by hand once no child of the run remains`);
       return 3;
     }
-    if (r.error) return notStarted(`node could not be started: ${r.error.message}`);
-    if (!existsSync(join(root, TAKEN))) return notStarted(`it ended with status ${r.status} and there is no sign in ${root} that the gate took it over`);
-    const recorded = recordedIn(root);
-    if (recorded === String(r.status)) return r.status;
-    say(`INCOMPLETE: the gate ended with status ${r.status} and without a verdict (the status it recorded: ${recorded || "none"}); rows may have run`);
+    // What the directory says counts only while it is the one made above, so nothing in it is read before that is known.
+    let why = `${root} is no longer the directory this run made`;
+    if (isStill(root, made)) {
+      if (existsSync(join(root, TAKEN))) {
+        const recorded = textIn(root, ENDED);
+        if (recorded === String(r.status)) return r.status;
+        why = `the status it recorded: ${recorded || "none"}`;
+      } else if (textIn(root, GIVEN) === String(process.pid)) {
+        return notStarted(r.error ? `node could not be started: ${r.error.message}` : `it ended with status ${r.status} and the gate had not taken ${root} over`);
+      } else {
+        why = "nothing in its directory says whether it started";
+      }
+    }
+    say(`INCOMPLETE: the gate ended with status ${r.status} and without a verdict (${why}); rows may have run`);
     return 3;
   } catch (e) {
+    // Only what comes before node is started can throw here, so no row has run.
     return notStarted(`the launch failed: ${e.message}`);
   } finally {
     if (!keep) remove(root, made, say);
@@ -178,14 +211,14 @@ export function adoptGateRoot(env = process.env, system = systemTempDir(), limit
   }
   if (inherited !== null && typeof inherited !== "string") return refuse("the inherited TMPDIR was not recorded");
   try {
-    const { uid, mode } = lstatSync(root);
+    const { uid, mode, dev, ino } = lstatSync(root);
     if (uid !== process.geteuid() || (mode & 0o077) !== 0) return refuse(`${root} is not private to this user`);
     const given = readFileSync(join(root, GIVEN), "utf-8");
     if (given !== String(process.ppid)) return refuse(`${root} was made by process ${given}, not by this one's parent`);
     renameSync(join(root, GIVEN), join(root, TAKEN));
+    const tmpdir = `${env.TMPDIR}/${SUITE}`;
+    return { root, dev, ino, tmpdir, bytes: Buffer.byteLength(tmpdir), limit, inherited };
   } catch (e) {
     return refuse(`${root} was not made for this process: ${e.message}`);
   }
-  const tmpdir = `${env.TMPDIR}/${SUITE}`;
-  return { root, tmpdir, bytes: Buffer.byteLength(tmpdir), limit, inherited };
 }

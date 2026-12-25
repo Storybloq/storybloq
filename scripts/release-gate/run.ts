@@ -275,14 +275,14 @@ const notStarted = (why: string): number => {
 /**
  * The gate, inside the temporary directory launch.mjs made for this process (T-570 slice 3, 1b). Taking it over comes
  * first and recording the status in it comes last: that is how launch.mjs knows that the gate started, and that the
- * status this process ends with is its verdict. It removes the directory whatever happens here.
+ * status this process ends with is its verdict. What becomes of the directory afterwards is launch.mjs's part.
  * `system`, `limit` and `runners` are for the tests.
  */
 export async function main(argv: readonly string[], pkgDir: string, opts: { system?: ReturnType<typeof systemTempDir>; limit?: number; runners?: typeof liveRunners } = {}): Promise<number> {
   const gateRoot = adoptGateRoot(process.env, opts.system, opts.limit);
   // Not this gate's directory, so nothing is recorded in it.
   if ("refused" in gateRoot) return notStarted(gateRoot.refused);
-  return recordStatus(gateRoot.root, await runInRoot(argv, pkgDir, gateRoot, opts.runners ?? liveRunners));
+  return recordStatus(gateRoot, await runInRoot(argv, pkgDir, gateRoot, opts.runners ?? liveRunners));
 }
 
 /** The gate's own refusals, or the phase. */

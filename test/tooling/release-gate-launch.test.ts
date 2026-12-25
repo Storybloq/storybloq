@@ -115,14 +115,35 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     expect(readdirSync(system.real)).toEqual([basename(root)]);
   });
 
-  it.each([["another directory", "moved"], ["a link to another directory", "link"]])("%s in its place is not removed, and the run says so", async (_name, change) => {
+  /** The gate's directory is moved away. What is at its path then is not the gate's, and what can be read there is no verdict. */
+  it.each<[string, string[], Record<string, string>?]>([
+    ["nothing", ["take", "away", "record"]],
+    ["another directory", ["take", "away", "other", "record"], { "keep.txt": "keep" }],
+    ["another directory with a status in it", ["take", "away", "other", "record"], { status: "keep" }],
+    ["a link to another directory", ["take", "away", "link", "record"], { "keep.txt": "keep" }],
+    ["a link to another directory with a status in it", ["take", "away", "link", "record"], { status: "keep" }],
+    ["a link back to it, once the status is recorded", ["take", "record", "away", "back"]],
+    ["a link back to it, before the gate took it over", ["away", "back"]],
+  ])("%s in its place: the run is 3 and says so, and nothing there is changed or removed", async (_name, acts, files = {}) => {
     const system = standIn();
-    const r = await launched({ system, args: ["0", change] });
+    const other = join(dirname(system.real), "other");
+    mkdirSync(other);
+    for (const [f, content] of Object.entries(files)) writeFileSync(join(other, f), content);
+    const r = await launched({ system, args: ["0", ...acts] });
     const root = (JSON.parse(r.stdout) as { RELEASE_GATE_ROOT: string }).RELEASE_GATE_ROOT;
-    expect(r).toMatchObject({ status: 3, stderr: expect.stringContaining(`release-gate: ${root} is not the directory this run made: it is NOT removed\n`) });
-    expect(readFileSync(join(root, "keep.txt"), "utf-8")).toBe("keep");
-    expect(lstatSync(root).isSymbolicLink()).toBe(change === "link");
-    expect(readdirSync(system.real).sort()).toEqual(["kept", basename(root)]);
+    const lost = `${root} is no longer the directory this run made`;
+    const unrecorded = acts.at(-1) === "record";
+    expect({ status: r.status, stderr: r.stderr.split("\n") }).toEqual({ status: 3, stderr: [
+      ...(unrecorded ? [`release-gate: the status 0 could not be recorded: ${root} is no longer the directory the gate took over`] : []),
+      `release-gate: INCOMPLETE: the gate ended with status ${unrecorded ? 3 : 0} and without a verdict (${lost}); rows may have run`,
+      `release-gate: ${lost}: nothing is removed`,
+      "",
+    ] });
+    const there = acts.includes("other") ? root : other;
+    expect(Object.fromEntries(readdirSync(there).map((f) => [f, readFileSync(join(there, f), "utf-8")]))).toEqual(files);
+    const linked = acts.includes("link") || acts.includes("back");
+    expect(readdirSync(system.real).sort()).toEqual(["kept", ...(linked || acts.includes("other") ? [basename(root)] : [])]);
+    expect(lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink() ?? false).toBe(linked);
   });
 
   /** The gate takes its directory over as its first step. Whatever ends before that has run no row, whatever its status. */
@@ -145,20 +166,35 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     expect(r.stderr).toContain(`Error: ${home}\n`);
   });
 
-  /** Once the gate has its directory, rows may have run. Its status is a verdict only when it recorded the same one there, as its last act. */
+  /** Unless its directory shows that the gate never had it, rows may have run. Its status is a verdict only when it recorded the same one there, as its last act. */
   const gate = (how: object) => (system: SystemTemp) => ({ entry: GATE, args: gateArgs(system, how).args });
   it.each<[string, (system: SystemTemp) => Parameters<typeof launched>[0], number, string, string[]?]>([
-    ["it runs nothing and ends well", () => ({ args: ["0", "unrecorded"] }), 0, "none"],
-    ["an exception before the first row", gate({ pkg: "/no/such/package" }), 1, "none"],
-    ["a row ends the process with 1", gate({ second: 1 }), 1, "none"],
-    ["a row ends the process with 0", gate({ second: 0 }), 0, "none"],
-    ["an exception after the verdict", gate({ late: true }), 1, "0"],
-    ["the record cannot be read", () => ({ args: ["0"] }), 0, "none", ["readFileSync"]],
-  ])("a gate that started and ended without a verdict is 3, and says that rows may have run: %s", async (_name, o, ended, recorded, failing) => {
+    ["it runs nothing and ends well", () => ({ args: ["0", "take"] }), 0, "the status it recorded: none"],
+    ["an exception before the first row", gate({ pkg: "/no/such/package" }), 1, "the status it recorded: none"],
+    ["a row ends the process with 1", gate({ second: 1 }), 1, "the status it recorded: none"],
+    ["a row ends the process with 0", gate({ second: 0 }), 0, "the status it recorded: none"],
+    ["an exception after the verdict", gate({ late: true }), 1, "the status it recorded: 0"],
+    ["the record cannot be read", () => ({ args: ["0"] }), 0, "the status it recorded: none", ["readFileSync"]],
+    ["a directory is where the record belongs", gate({ spoils: "directory" }), 3, "the status it recorded: none"],
+    ["a row removes the sign that the gate has its directory", gate({ spoils: "sign" }), 0, "nothing in its directory says whether it started"],
+    ["the directory names another launcher, and no gate took it over", () => ({ args: ["0", "forge"] }), 0, "nothing in its directory says whether it started"],
+    ["the gate took it over, and the launcher's process id is there again", () => ({ args: ["0", "take", "again"] }), 0, "the status it recorded: none"],
+  ])("a gate that ended without a verdict is 3, and says that rows may have run: %s", async (_name, o, ended, why, failing) => {
     const system = standIn();
     const { status, stderr } = await launched({ system, ...o(system) }, {}, failing);
-    expect({ status, last: stderr.split("\n").at(-2) }).toEqual({ status: 3, last: `release-gate: INCOMPLETE: the gate ended with status ${ended} and without a verdict (the status it recorded: ${recorded}); rows may have run` });
+    expect({ status, last: stderr.split("\n").at(-2) }).toEqual({ status: 3, last: `release-gate: INCOMPLETE: the gate ended with status ${ended} and without a verdict (${why}); rows may have run` });
     expect(stderr).not.toContain("NOT STARTED");
+    expect(readdirSync(system.real)).toEqual([]);
+  });
+
+  it("a link where the record belongs is not written through, and what it leads to is no record", async () => {
+    const system = standIn();
+    const outside = join(dirname(system.real), "outside");
+    writeFileSync(outside, "keep");
+    const { status, stderr } = await launched({ system, ...gate({ spoils: "link" })(system) });
+    expect({ status, last: stderr.split("\n").at(-2) }).toEqual({ status: 3, last: "release-gate: INCOMPLETE: the gate ended with status 3 and without a verdict (the status it recorded: keep); rows may have run" });
+    expect(stderr).toContain("release-gate: the status 0 could not be recorded: EEXIST");
+    expect(readFileSync(outside, "utf-8")).toBe("keep");
     expect(readdirSync(system.real)).toEqual([]);
   });
 
@@ -279,7 +315,8 @@ function rootIn(system: SystemTemp, files: Record<string, string> = {}): { env: 
 /** What createScenario needs of a gate root. Only a launch gives a real one. */
 function gateRootIn(system: SystemTemp): GateRoot {
   const { root, env } = rootIn(system);
-  return { root, tmpdir: `${env.TMPDIR}/t`, bytes: 0, limit: 0, inherited: null };
+  const { dev, ino } = lstatSync(root);
+  return { root, dev, ino, tmpdir: `${env.TMPDIR}/t`, bytes: 0, limit: 0, inherited: null };
 }
 
 describe("the gate runs only in the directory launch made for it", { timeout: 120_000 }, () => {
@@ -316,12 +353,12 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
     expect(Buffer.byteLength(`${system.alias}/sXXXXXX/t`)).toBeGreaterThan(budget);
     const r = await launched({ system, entry: TAKE, args: [] });
     expect(r).toMatchObject({ status: 0, stderr: "" });
-    const saw = JSON.parse(r.stdout) as { refusals: object; before: string[]; taken: GateRoot; after: string[]; again: object };
+    const saw = JSON.parse(r.stdout) as { refusals: object; before: string[]; taken: GateRoot; made: Pick<GateRoot, "dev" | "ino">; after: string[]; again: object };
     expect(saw.refusals).toEqual(Object.fromEntries(Object.entries(REFUSED).map(([what, why]) => [what, { refused: expect.stringContaining(why.replace("LIMIT", String(budget))) }])));
     for (const { refused } of Object.values(saw.refusals) as { refused: string }[]) expect(refused).toMatch(/; start the gate with scripts\/release-gate\/run\.mjs$/);
     const name = basename(saw.taken.root);
     const tmpdir = `${system.alias}/${name}/t`;
-    expect(saw.taken).toEqual({ root: join(system.real, name), tmpdir, bytes: Buffer.byteLength(tmpdir), limit: Buffer.byteLength(tmpdir), inherited: null });
+    expect(saw.taken).toEqual({ root: join(system.real, name), ...saw.made, tmpdir, bytes: Buffer.byteLength(tmpdir), limit: Buffer.byteLength(tmpdir), inherited: null });
     expect(saw).toMatchObject({ before: ["launcher.pid", TSX_CACHE], after: ["taken.pid", TSX_CACHE], again: { refused: expect.stringContaining(" was not made for this process: ENOENT") } });
   });
 

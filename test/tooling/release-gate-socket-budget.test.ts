@@ -15,21 +15,34 @@
  *   command; (b) a call of .listen on anything but TCP, which is a number, a
  *   name such as port, PORT, relayPort or RELAY_PORT, or options that have a
  *   port and nothing that is or can be a path; (c) an object with a sockPath
- *   member. In code that is given as text, only a number or the name `port`
- *   counts as TCP, and white space can stand anywhere in the call.
+ *   member.
+ * - A string or a template that has a .listen or a sockPath in it is read as code,
+ *   and (b) and (c) hold there as they do in the file. What a template puts in as
+ *   JSON.stringify(value) counts as that value. Each .listen and each sockPath in
+ *   such a text has to be one that these rules judge, the name in a call or of a
+ *   member of an object. Any other is reported, such as one in what reads there as
+ *   a label, a comment, a regular expression or a string: a string in a text is
+ *   not read as code of its own. In a text that cannot be read, each is reported:
+ *   one with a syntax error, one with anything else put in, and one with JSON put
+ *   in where it is no value of its own. Only the quoted name of a member that (c)
+ *   judges in the file is no such text.
  * - An expectation, an error and the name of a row or a suite only say the word
- *   and are no places. A table of rows is one, because it hands the word on.
+ *   tsx and are no places. A table of rows is one, because it hands the word on.
  * - It is checked only when the value that counts is itself the call of
  *   tsxTmpdir or openedSocket: the last TMPDIR of the last env in the call's
  *   own options, the argument or the last path of a listen, the last sockPath.
  *   A branch, a name, a spread or a computed member after it: not checked.
- * - The options of a start are the one object around the command line that can
- *   have an env, and from there out to the argument there are only members by
- *   name; a branch, a list or a spread on that way is reported, and so is a
- *   second such object. When the command line is an argument of its own, the
- *   options are another argument itself, and only one may be left that could be
- *   them. The command line, a list and process.execPath cannot, with no object in
- *   them or in what a name for the command line holds.
+ * - The options of a start are the innermost object around the command line that
+ *   can have an env, and from there out to the argument there are only members by
+ *   name; a branch, a list or a spread on that way is reported. When the command
+ *   line is an argument of its own, the options are another argument itself, and
+ *   only one may be left that could be them. The command line, a list and
+ *   process.execPath cannot, with no object in them or in what a name for the
+ *   command line holds.
+ * - In the argument that holds the command line, or in the options argument when
+ *   the command line is an argument of its own, the options are the only object
+ *   that can have an env, apart from what is inside the options' own env. Any
+ *   other such object is reported, wherever it sits.
  * - An object with a sockPath is checked only as an argument of startProxy or
  *   main, which open it. One that a name holds, or that goes into another object
  *   or call, can lose its path there.
@@ -42,8 +55,10 @@
  *   sockPath.
  * Its limits: a child that a script starts when a test runs that script; a
  * command line, or code as text, put together at run time; a command line
- * imported from outside test/; shell scripts; a listen or a sockPath in another
- * form, such as server["listen"](path) or options.sockPath = path.
+ * imported from outside test/; another env that a start gets by a name or from a
+ * call, beside the checked one; shell scripts; a listen in another form, such as
+ * server["listen"](path); outside a text also server.listen.call(server, path)
+ * and options.sockPath = path.
  * The scan is the only control. What it misses is not caught at run time: node
  * cuts a socket path that is too long without an error. Such a test can pass on
  * the cut name. It can fail when two names are the same up to the cut: the
@@ -81,8 +96,8 @@ const PASSES = new Set([
 ]);
 /** tsx's command line in a text: the word, alone or with the CLI's file after it. Not a file's ending, a name that goes on after the word, another file of the package or the loader. */
 const TSX = /(?<!--import[ =]|\.)\btsx(?:\/(?:dist\/)?cli(?:\.\w+)?)?\b(?![-/])/;
-/** The same in code that is given as text: a listen on anything but a number or `port`, and a sockPath member. */
-const LISTENS = /\.\s*listen\s*\((?!\s*(?:\d+|port)\s*[,)])\s*|\bsockPath["']?\s*(?::\s*|(?=[,}]))/g;
+/** The words that (b) and (c) are about, in a text: a listen after its dot, with white space or comments between, and sockPath. */
+const WORDS = /\.(?:\s|\/\*.*?\*\/|\/\/.*?\n)*listen\b|\bsockPath\b/gs;
 
 /** A member's name, quoted or not; undefined for a spread and for a computed name, which can be any. */
 const nameOf = (p: ts.ObjectLiteralElementLike): string | undefined => (p.name === undefined || ts.isComputedPropertyName(p.name) ? undefined : p.name.text);
@@ -93,6 +108,8 @@ function last(o: ts.ObjectLiteralExpression, name: string): ts.Expression | unde
 }
 const isCallOf = (n: ts.Node, name: string): n is ts.CallExpression => ts.isCallExpression(n) && n.expression.getText() === name;
 const isCheck = (n: ts.Node | undefined, by: string): boolean => n !== undefined && isCallOf(n, by) && n.arguments[0]?.getText() === "import.meta.url";
+/** `n` is itself an argument of startProxy or main, which open their sockPath, called by that name or as a member. */
+const isForProxy = (n: ts.Node): boolean => ts.isCallExpression(n.parent) && /(?:^|\.)(?:startProxy|main)$/.test(n.parent.expression.getText());
 const isPath = (n: ts.Node): n is ts.CallExpression => ts.isCallExpression(n) && /^(?:path\.)?(?:join|resolve)$/.test(n.expression.getText());
 const isPort = (n: ts.Node): boolean => ts.isNumericLiteral(n) || ((ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && /(?:^|\.)(?:port|PORT)$|Port$|_PORT$/.test(n.getText()));
 
@@ -120,13 +137,14 @@ function isStartChecked(start: ts.CallExpression | ts.NewExpression, from: ts.No
   // The command line, a list and process.execPath cannot be the options, unless an object is in them. One argument has to be left.
   const [own, ...others] = given.filter((a) => some(a, ts.isObjectLiteralExpression) || (isAround(a) ? inObject : !(ts.isArrayLiteralExpression(a) || a.getText() === "process.execPath")));
   if (own === undefined || others.length > 0) return false;
-  // It is the options or, when the command line is in it, has them: the one object around that line which can have an env, a member by its name.
+  // It is the options or, when the command line is in it, has them: the innermost object around that line which can have an env, a member by its name.
   const around: ts.Node[] = [];
   for (let n: ts.Node = isAround(own) ? from : own; n !== start; n = n.parent) around.push(n);
-  const [options, ...more] = around.filter(mayHaveEnv);
-  if (options === undefined || more.length > 0 || !around.slice(around.indexOf(options)).every((n) => ts.isObjectLiteralExpression(n) || ts.isPropertyAssignment(n))) return false;
+  const options = around.find(mayHaveEnv);
+  if (options === undefined || !around.slice(around.indexOf(options)).every((n) => ts.isObjectLiteralExpression(n) || ts.isPropertyAssignment(n))) return false;
   const env = last(options, "env");
-  return env !== undefined && ts.isObjectLiteralExpression(env) && isCheck(last(env, "TMPDIR"), "tsxTmpdir");
+  const hasOther = (n: ts.Node): boolean => n !== env && ((n !== options && mayHaveEnv(n)) || ts.forEachChild(n, hasOther) === true);
+  return env !== undefined && ts.isObjectLiteralExpression(env) && isCheck(last(env, "TMPDIR"), "tsxTmpdir") && !hasOther(own);
 }
 
 /** `to` only says what it is given: an expectation, an error, and a row or a suite that is given the text itself, its name. A table of rows hands it on. */
@@ -135,16 +153,40 @@ function isOnlySaid(to: ts.CallExpression | ts.NewExpression, given: ts.Node): b
   return /^(?:expect|Error)\b/.test(by) || (/^(?:it|describe)\b/.test(by) && ts.isStringLiteralLike(given));
 }
 
+const treeOf = (name: string, code: string): ts.SourceFile => ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true);
+function nodesOf(tree: ts.SourceFile): ts.Node[] {
+  const nodes: ts.Node[] = [];
+  const add = (n: ts.Node): void => { nodes.push(n); ts.forEachChild(n, add); };
+  add(tree);
+  return nodes;
+}
+/** A program of that tree alone. */
+function programOf(tree: ts.SourceFile): ts.Program {
+  const options: ts.CompilerOptions = { allowJs: true, noLib: true, noResolve: true };
+  return ts.createProgram([tree.fileName], options, { ...ts.createCompilerHost(options), getSourceFile: (name) => (name === tree.fileName ? tree : undefined) });
+}
+
+/** The nodes of code. In a text, `values` has what a template puts in, by the node that stands for it. */
+type Code = { nodes: ts.Node[]; values: Map<ts.Node, ts.Expression> };
+/** `text` read as code; a string `$put<i>` in it stands for `puts[i]`. Undefined: it cannot be read so, see the top. */
+function readText(text: string, puts: ts.Expression[]): Code | undefined {
+  const tree = treeOf("text.ts", text);
+  const nodes = nodesOf(tree);
+  const values: Code["values"] = new Map();
+  for (const n of nodes) {
+    // A string that is a member's name is no value.
+    const put = ts.isStringLiteral(n) && (n.parent as ts.NamedDeclaration).name !== n ? puts[Number(/^\$put(\d+)$/.exec(n.text)?.[1])] : undefined;
+    if (put !== undefined && isCallOf(put, "JSON.stringify") && put.arguments.length === 1) values.set(n, put.arguments[0]!);
+  }
+  return values.size < puts.length || programOf(tree).getSyntacticDiagnostics(tree).length > 0 ? undefined : { nodes, values };
+}
+
 /** The places of one file, by the rules at the top: how many there are, and where the unchecked ones are. */
 function socketPlaces(file: string, code: string): { opens: number; unchecked: string[] } {
-  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
-  const options: ts.CompilerOptions = { allowJs: true, noLib: true, noResolve: true };
-  const check = () => ts.createProgram([file], options, { ...ts.createCompilerHost(options), getSourceFile: (name) => (name === file ? source : undefined) }).getTypeChecker();
+  const source = treeOf(file, code);
+  const nodes = nodesOf(source);
   // Most files hold no command line in a name, and then need none.
   let checker: ts.TypeChecker | undefined;
-  const nodes: ts.Node[] = [];
-  const collect = (n: ts.Node): void => { nodes.push(n); ts.forEachChild(n, collect); };
-  collect(source);
 
   let opens = 0;
   const unchecked: string[] = [];
@@ -154,7 +196,7 @@ function socketPlaces(file: string, code: string): { opens: number; unchecked: s
   };
 
   const symbolOf = (n: ts.Node) => {
-    checker ??= check();
+    checker ??= programOf(source).getTypeChecker();
     if (ts.isShorthandPropertyAssignment(n.parent)) return checker.getShorthandAssignmentValueSymbol(n.parent);
     return ts.isExportSpecifier(n.parent) ? checker.getExportSpecifierLocalTargetSymbol(n.parent) : checker.getSymbolAtLocation(n);
   };
@@ -169,31 +211,44 @@ function socketPlaces(file: string, code: string): { opens: number; unchecked: s
     const held = to.name;
     for (const use of nodes) if (ts.isIdentifier(use) && use !== held && use.text === held.text && symbolOf(use) === symbolOf(held)) follow(use, bare, inObject || some(n, ts.isObjectLiteralExpression));
   };
-  const listen = (n: ts.CallExpression, at: ts.Expression): void => {
-    if (!ts.isObjectLiteralExpression(at)) return isPort(at) || isCallOf(at, "bareSocketName") ? undefined : place(n, isCheck(at, "openedSocket"));
-    const names = at.properties.map(nameOf);
-    if (!names.includes("port") || names.includes("path") || names.includes(undefined)) place(n, isCheck(last(at, "path"), "openedSocket"));
-  };
-  /** Code given as text, in pieces, with what a template puts between them. The checked path comes right after, as JSON; later there is no spread, and nothing is put in but JSON. */
-  const inText = (n: ts.Node, pieces: string[], put: ts.Expression[]): void => pieces.forEach((piece, i) => {
-    const isJson = (x: ts.Expression | undefined): x is ts.CallExpression => x !== undefined && isCallOf(x, "JSON.stringify");
-    const stays = put.slice(i + 1).every(isJson) && !pieces.slice(i + 1).some((p) => p.includes("..."));
-    for (const m of piece.matchAll(LISTENS)) {
-      const next = m.index + m[0].length === piece.length ? put[i] : undefined;
-      place(n, stays && isJson(next) && isCheck(next.arguments[0], "openedSocket"));
+  /** Rules (b) and (c) in the file, or in the text that `textAt` has, which is what is reported then. Gives the names that they judged. */
+  const openings = (code: Code, textAt?: ts.Node): ts.Node[] => {
+    const judged: ts.Node[] = [];
+    const valueOf = (n: ts.Expression | undefined): ts.Expression | undefined => (n && code.values.get(n)) ?? n;
+    const listen = (n: ts.Node, at: ts.Expression): void => {
+      if (!ts.isObjectLiteralExpression(at)) return isPort(at) || isCallOf(at, "bareSocketName") ? undefined : place(n, isCheck(at, "openedSocket"));
+      const names = at.properties.map(nameOf);
+      if (!names.includes("port") || names.includes("path") || names.includes(undefined)) place(n, isCheck(valueOf(last(at, "path")), "openedSocket"));
+    };
+    for (const n of code.nodes) {
+      const at = textAt ?? n;
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "listen") {
+        judged.push(n.expression.name);
+        if (n.arguments[0] !== undefined) listen(at, valueOf(n.arguments[0])!);
+      }
+      const paths = ts.isObjectLiteralExpression(n) ? n.properties.filter((p) => nameOf(p) === "sockPath") : [];
+      judged.push(...paths.map((p) => p.name!));
+      if (paths.length > 0 && !isCallOf(n.parent, "startRelay")) {
+        const path = valueOf(last(n as ts.ObjectLiteralExpression, "sockPath"));
+        if (path === undefined || !ts.isStringLiteralLike(path)) place(at, isForProxy(n) && isCheck(path, "openedSocket"));
+      }
     }
-  });
+    return judged;
+  };
+  /** The same for a text of the file. Each of the words in it has to be a name that the rules judged. */
+  const inText = (n: ts.Node, text: string, puts: ts.Expression[]): void => {
+    const ends = [...text.matchAll(WORDS)].map((m) => m.index + m[0].length);
+    if (ends.length === 0) return;
+    const code = readText(text, puts);
+    const judged = code === undefined ? [] : openings(code, n);
+    for (const end of ends) if (!judged.some((x) => x.getStart() < end && end <= x.getEnd())) place(n, false);
+  };
 
+  const judged = openings({ nodes, values: new Map() });
   for (const n of nodes) {
     if (isCommand(n)) follow(n, ts.isStringLiteralLike(n) && n.text === "tsx", false);
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "listen" && n.arguments[0] !== undefined) listen(n, n.arguments[0]);
-    if (ts.isObjectLiteralExpression(n) && n.properties.some((p) => nameOf(p) === "sockPath") && !isCallOf(n.parent, "startRelay")) {
-      const path = last(n, "sockPath");
-      const isGiven = isCallOf(n.parent, "startProxy") || isCallOf(n.parent, "main");
-      if (path === undefined || !ts.isStringLiteralLike(path)) place(n, isGiven && isCheck(path, "openedSocket"));
-    }
-    if (ts.isStringLiteralLike(n)) inText(n, [n.text], []);
-    if (ts.isTemplateExpression(n)) inText(n, [n.head.text, ...n.templateSpans.map((x) => x.literal.text)], n.templateSpans.map((x) => x.expression));
+    if (ts.isStringLiteralLike(n) && !judged.includes(n)) inText(n, n.text, []);
+    if (ts.isTemplateExpression(n)) inText(n, n.head.text + n.templateSpans.map((x, i) => `"$put${i}"${x.literal.text}`).join(""), n.templateSpans.map((x) => x.expression));
   }
   return { opens, unchecked };
 }
@@ -256,6 +311,7 @@ describe("the table of socket paths holds to the test files", () => {
   const swap = (from: string | RegExp, to: string) => (code: string) => code.replace(from, to);
   const CHECK = /TMPDIR: (tsxTmpdir\(import\.meta\.url, [\w.]+(?:\(\))?\))/;
   const IN_TEXT = 'JSON.stringify(openedSocket(import.meta.url, join(root, "s", "p.sock")))';
+  const CHECKED = "JSON.stringify(openedSocket(import.meta.url, path))";
   it.each([
     ["one of several starts without its check", "test/tooling/onboarding-eval-judge-runner.test.ts", swap(/\{ \.\.\.envFor\(r\), TMPDIR: [^}]+\}/, "envFor(r)")],
     ["a deeper TMPDIR, with the check under another name", "test/tooling/t538-s5a-variants.test.ts", swap(CHECK, 'TMPDIR: join(dir, "deep"), CHECKED: $1')],
@@ -278,6 +334,9 @@ describe("the table of socket paths holds to the test files", () => {
     ["the same in a spread", "test/tooling/t538-fault-race.test.ts", add("start({ ...{ command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }, ...options });")],
     ["a start whose options are a member of its argument, without its check", "test/tooling/t538-2b-serve.test.ts", swap("HOME: d, TMPDIR: tsxTmpdir(import.meta.url, d) }", "HOME: d, TMPDIR: d }")],
     ["an environment around the checked one", "test/tooling/t538-fault-race.test.ts", add("start({ worker: { command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }, env });")],
+    ["an environment in a member beside the checked one", "test/tooling/t538-fault-race.test.ts", add("start({ command: TSX, options: { env }, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["an environment in the list of arguments, beside the checked one", "test/tooling/t538-fault-race.test.ts", add("start({ command: TSX, args: [{ env }], env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["an environment in another member of the options, with the command an argument of its own", "test/tooling/t538-fault-race.test.ts", add("spawn(TSX, [script], { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) }, other: { env } });")],
     ["a check under a computed name", "test/tooling/t538-fault-race.test.ts", add("spawn(TSX, [script], { env: { [name]: tsxTmpdir(import.meta.url, tmpdir()) } });")],
     ["an environment beside the checked one", "test/tooling/t538-fault-race.test.ts", add("start({ command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }, { env });")],
     ["options that are spread beside the command, inside those with the checked environment", "test/tooling/t538-fault-race.test.ts", add("start({ worker: { ...options, command: TSX }, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
@@ -332,11 +391,29 @@ describe("the table of socket paths holds to the test files", () => {
     ["a listen there over several lines", "test/tooling/t538-proxy.test.ts", add("const code = `server.\n  listen\n  (\n    path)`;")],
     ["a listen there on a name that only begins like a port", "test/tooling/t538-proxy.test.ts", add('const code = "server.listen(port.path)";')],
     ["a path under the member's own name there, before a check", "test/tooling/t538-proxy.test.ts", add("const code = `startProxy({ sockPath,${JSON.stringify(openedSocket(import.meta.url, path))}: 1 })`;")],
+    ["a checked path there in an object beside another, which can replace it", "test/tooling/t538-proxy.test.ts", add(`const code = \`startProxy(Object.assign({ sockPath: \${${CHECKED}} }, options))\`;`)],
+    ["a longer path than the checked one there", "test/tooling/t538-proxy.test.ts", add(`const code = \`server.listen (\${${CHECKED}} + '.backup')\`;`)],
+    ["another path after the check there", "test/tooling/t538-proxy.test.ts", add(`const code = \`startProxy({ sockPath: \${${CHECKED}} || other })\`;`)],
+    ["a listen there with a comment before the parenthesis", "test/tooling/t538-proxy.test.ts", add('const code = "server.listen/* here */(path)";')],
+    ["a listen there that is an optional call", "test/tooling/t538-proxy.test.ts", add('const code = "server.listen?.(path)";')],
+    ["a listen in a string there, between a port and a proxy with its check", "test/tooling/t538-proxy.test.ts", add(`const code = \`one.listen(0); run('two.listen(path)'); startProxy({ sockPath: \${${CHECKED}} });\`;`)],
+    ["a listen in what only reads as a comment there", "test/tooling/t538-proxy.test.ts", add("const code = 'ls /tmp/*.sock; node -e \"server.listen(path)\"; echo */';")],
+    ["an object's text, which reads as a block with a label", "test/tooling/t538-proxy.test.ts", add('const code = "{ sockPath: path }";')],
+    ["code in a member's name", "test/tooling/t538-proxy.test.ts", add("const lines = { 'server.listen(path)': run };")],
+    ["a text that ends before the path", "test/tooling/t538-proxy.test.ts", add('const code = "server.listen(" + JSON.stringify(path) + ")";')],
+    ["the same with comments after the dot", "test/tooling/t538-proxy.test.ts", add('const code = "server. // one\\n /* two */ listen(" + JSON.stringify(path) + ")";')],
+    ["something put in there as a value that is not JSON", "test/tooling/t538-proxy.test.ts", add(`const code = \`startProxy({ sockPath: \${${CHECKED}}, logPath: \${log} })\`;`)],
+    ["JSON put in there as a member's name, after the path", "test/tooling/t538-proxy.test.ts", add(`const code = \`startProxy({ sockPath: \${${CHECKED}}, \${JSON.stringify(name)}: other })\`;`)],
+    ["JSON put into a string there", "test/tooling/t538-proxy.test.ts", add("const code = `startProxy({ sockPath: '${JSON.stringify(path)}' })`;")],
+    ["a check there in JSON that a function can change", "test/tooling/t538-proxy.test.ts", add("const code = `server.listen(${JSON.stringify(openedSocket(import.meta.url, path), change)})`;")],
   ])("finds %s", (_name, file, change) => {
     const code = text(file);
     const changed = change(code);
     expect(changed).not.toBe(code);
-    expect([socketPlaces(file, code).unchecked.length, socketPlaces(file, changed).unchecked.length]).toEqual([0, 1]);
+    const { unchecked } = socketPlaces(file, changed);
+    expect([socketPlaces(file, code).unchecked.length, unchecked.length]).toEqual([0, 1]);
+    // It names the line of what was added.
+    if (changed.startsWith(code)) expect(Number(unchecked[0]!.split(":")[1])).toBeGreaterThan(code.split("\n").length);
   });
 
   it.each([
@@ -350,6 +427,8 @@ describe("the table of socket paths holds to the test files", () => {
     ["options with a port", 0, "test/bus/codex-app-server.test.ts", 'one.listen({ port: 0, host: "127.0.0.1" }); two.listen({ port });'],
     ["ports in code that is given as text, with white space", 0, "test/tooling/t538-proxy.test.ts", 'const code = `one.listen (\n  0, host); two.listen( port );`;'],
     ["a check there after white space", 1, "test/tooling/t538-proxy.test.ts", 'const code = `server.listen (\n  ${JSON.stringify(openedSocket(import.meta.url, join(root, "s", "p.sock")))})`;'],
+    ["a proxy there with its own check, in a module", 1, "test/tooling/t538-proxy.test.ts", `const code = \`import { startProxy } from \${JSON.stringify(file)};\\nstartProxy({ sockPath: \${${CHECKED}} });\`;`],
+    ["a check there in options, and a port", 1, "test/tooling/t538-proxy.test.ts", `const code = \`one.listen({ path: \${${CHECKED}} }); two.listen(\${JSON.stringify(port)});\`;`],
     ["names of ports", 0, "test/bus/codex-app-server.test.ts", "one.listen(testPort); two.listen(TEST_PORT); three.listen(other.address().port);"],
   ])("lets %s through", (_name, more, file, line) => {
     const { opens, unchecked } = socketPlaces(file, text(file));

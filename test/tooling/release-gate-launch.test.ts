@@ -395,7 +395,8 @@ describe("the run says where its temporary files are", { timeout: 120_000 }, () 
     expect(t).toMatchObject({ root: join(system.real, basename(t.root)), tmpdir, bytes: Buffer.byteLength(tmpdir), inherited: (given as { TMPDIR?: string }).TMPDIR === undefined ? null : here((given as { TMPDIR: string }).TMPDIR) });
     const line = `TMPDIR for the suite: ${tmpdir} (${t.bytes} bytes, at most ${t.limit}); inherited TMPDIR, never used: ${here(says)}`;
     expect(r.stdout.split("\n").slice(0, 2)).toEqual([`release-gate: temporary root ${t.root} (removed when the gate returns; LEFT on a signal or kill: then remove it by hand once no child remains)`, `release-gate: ${line}`]);
-    expect(md).toContain(`Temporary root ${t.root}, removed when the gate returned. ${line}.\n`);
+    // The report is written while the directory still exists, so it says what will be done with it, never that it was.
+    expect(md).toContain(`Temporary root ${t.root}: removed after the gate returns, or a line on stderr says why not; left when a signal ends the run. ${line}.\n`);
     expect(readdirSync(poisoned)).toEqual([]);
     expect(readdirSync(system.real)).toEqual([]);
   });

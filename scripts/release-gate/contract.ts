@@ -159,7 +159,7 @@ export function renderMarkdown(report: GateReport): string {
     "",
   ];
   for (const r of report.rows) if (r.detail.length > 0) lines.push(`- ${r.id}: ${r.detail.join("; ")}`);
-  if (report.tempRoot) lines.push("", `Temporary root ${report.tempRoot.root}, removed when the gate returned. ${describeTmpdir(report.tempRoot)}.`);
+  if (report.tempRoot) lines.push("", `Temporary root ${report.tempRoot.root}: removed after the gate returns, or a line on stderr says why not; left when a signal ends the run. ${describeTmpdir(report.tempRoot)}.`);
   lines.push("", `Long timeouts needed: ${report.longTimeout.length === 0 ? "none" : report.longTimeout.join(", ")}`, "", report.summary, "");
   return lines.join("\n");
 }

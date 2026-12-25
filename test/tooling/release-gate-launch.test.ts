@@ -41,9 +41,9 @@ function standIn(name = "a"): SystemTemp {
 
 interface Ran { readonly status: number | null; readonly stdout: string; readonly stderr: string }
 /** A child whose home directory is a stand-in too: without one the gate finds the real one, and looks for evidence there. */
-function node(args: readonly string[], env: Record<string, string> = {}): Promise<Ran> {
+function node(args: readonly string[], env: Record<string, string> = {}, timeout = 60_000): Promise<Ran> {
   return new Promise((done, failed) => {
-    const child = spawn(process.execPath, [...args], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    const child = spawn(process.execPath, [...args], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout });
     let [stdout, stderr] = ["", ""];
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
@@ -54,8 +54,8 @@ function node(args: readonly string[], env: Record<string, string> = {}): Promis
 /** The stand-ins are longer than the real limit allows, so the limit is out of the way. */
 const limit = 1000;
 /** One launch in a process of its own, in which the functions of node:fs named in `failing` fail. An environment given for the gate gets the stand-in home as well. */
-const launched = (o: { system?: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number; env?: Record<string, string> }, env?: Record<string, string>, failing: string[] = []) =>
-  node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit, ...o, ...(o.env && { env: { HOME: home, ...o.env } }) }), ...failing], env);
+const launched = (o: { system?: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number; env?: Record<string, string> }, env?: Record<string, string>, failing: string[] = [], timeout?: number) =>
+  node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit, ...o, ...(o.env && { env: { HOME: home, ...o.env } }) }), ...failing], env, timeout);
 const NOT_STARTED = "release-gate: NOT STARTED: ";
 /** The gate fixture's arguments: where it runs, what else it does (gate.ts), and reports and evidence beside the stand-in directory. */
 const gateArgs = (system: SystemTemp, how: object = {}) => {
@@ -166,7 +166,11 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     expect(r.stderr).toContain(`Error: ${home}\n`);
   });
 
-  /** Unless its directory shows that the gate never had it, rows may have run. Its status is a verdict only when it recorded the same one there, as its last act. */
+  /**
+   * Unless its directory shows that the gate never had it, rows may have run. Its status is a verdict only when it
+   * recorded the same one there, as its last act. The link that a row leaves leads to a file with the status 0 in it.
+   * The deadline is short because a launcher that waits for a FIFO never ends.
+   */
   const gate = (how: object) => (system: SystemTemp) => ({ entry: GATE, args: gateArgs(system, how).args });
   it.each<[string, (system: SystemTemp) => Parameters<typeof launched>[0], number, string, string[]?]>([
     ["it runs nothing and ends well", () => ({ args: ["0", "take"] }), 0, "the status it recorded: none"],
@@ -174,25 +178,34 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     ["a row ends the process with 1", gate({ second: 1 }), 1, "the status it recorded: none"],
     ["a row ends the process with 0", gate({ second: 0 }), 0, "the status it recorded: none"],
     ["an exception after the verdict", gate({ late: true }), 1, "the status it recorded: 0"],
-    ["the record cannot be read", () => ({ args: ["0"] }), 0, "the status it recorded: none", ["readFileSync"]],
-    ["a directory is where the record belongs", gate({ spoils: "directory" }), 3, "the status it recorded: none"],
-    ["a row removes the sign that the gate has its directory", gate({ spoils: "sign" }), 0, "nothing in its directory says whether it started"],
+    ["nothing in its directory can be read", () => ({ args: ["0"] }), 0, "nothing in its directory says whether it started", ["readSync"]],
+    ["a directory is where the record belongs", gate({ leaves: ["directory", "status"] }), 3, "the status it recorded: none"],
+    ["a link is where the record belongs", gate({ leaves: ["link", "status"], second: 0 }), 0, "the status it recorded: none"],
+    ["a FIFO is where the record belongs", gate({ leaves: ["fifo", "status"], second: 0 }), 0, "the status it recorded: none"],
+    ["a long text is where the record belongs, and 16 bytes of it are read", gate({ leaves: ["long text", "status"], second: 0 }), 0, "the status it recorded: 0000000000000000"],
+    ["a row removes the sign that the gate has its directory", gate({ leaves: ["nothing", "taken.pid"] }), 0, "nothing in its directory says whether it started"],
+    ["a link is where that sign was", gate({ leaves: ["link", "taken.pid"] }), 0, "nothing in its directory says whether it started"],
+    ["a FIFO is where that sign was", gate({ leaves: ["fifo", "taken.pid"] }), 0, "nothing in its directory says whether it started"],
     ["the directory names another launcher, and no gate took it over", () => ({ args: ["0", "forge"] }), 0, "nothing in its directory says whether it started"],
+    ["the directory names this launcher through a link, and no gate took it over", () => ({ args: ["0", "linked"] }), 0, "nothing in its directory says whether it started"],
     ["the gate took it over, and the launcher's process id is there again", () => ({ args: ["0", "take", "again"] }), 0, "the status it recorded: none"],
   ])("a gate that ended without a verdict is 3, and says that rows may have run: %s", async (_name, o, ended, why, failing) => {
     const system = standIn();
-    const { status, stderr } = await launched({ system, ...o(system) }, {}, failing);
+    const outside = join(dirname(system.real), "outside");
+    writeFileSync(outside, "0");
+    const { status, stderr } = await launched({ system, ...o(system) }, {}, failing, 20_000);
     expect({ status, last: stderr.split("\n").at(-2) }).toEqual({ status: 3, last: `release-gate: INCOMPLETE: the gate ended with status ${ended} and without a verdict (${why}); rows may have run` });
     expect(stderr).not.toContain("NOT STARTED");
     expect(readdirSync(system.real)).toEqual([]);
+    expect(readFileSync(outside, "utf-8")).toBe("0");
   });
 
   it("a link where the record belongs is not written through, and what it leads to is no record", async () => {
     const system = standIn();
     const outside = join(dirname(system.real), "outside");
     writeFileSync(outside, "keep");
-    const { status, stderr } = await launched({ system, ...gate({ spoils: "link" })(system) });
-    expect({ status, last: stderr.split("\n").at(-2) }).toEqual({ status: 3, last: "release-gate: INCOMPLETE: the gate ended with status 3 and without a verdict (the status it recorded: keep); rows may have run" });
+    const { status, stderr } = await launched({ system, ...gate({ leaves: ["link", "status"] })(system) });
+    expect({ status, last: stderr.split("\n").at(-2) }).toEqual({ status: 3, last: "release-gate: INCOMPLETE: the gate ended with status 3 and without a verdict (the status it recorded: none); rows may have run" });
     expect(stderr).toContain("release-gate: the status 0 could not be recorded: EEXIST");
     expect(readFileSync(outside, "utf-8")).toBe("keep");
     expect(readdirSync(system.real)).toEqual([]);
@@ -344,6 +357,7 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
     "a root of another user": PRIVATE,
     "a root made for another process": " was made by process 1, not by this one's parent;",
     "a root that does not say who it was made for": " was not made for this process: ENOENT",
+    "a root that says it through a link": " was not made for this process: ELOOP",
   };
 
   it("takes it once, and nothing that differs from it in one thing; a refusal uses nothing up", async () => {

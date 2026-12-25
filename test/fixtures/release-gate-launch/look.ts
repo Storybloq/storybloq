@@ -25,6 +25,10 @@ const ACTS: Record<string, () => void> = {
   record: () => (status = recordStatus(taken, status)),
   forge: () => writeFileSync(join(root, "launcher.pid"), "1"),
   again: () => writeFileSync(join(root, "launcher.pid"), String(process.ppid)),
+  linked: () => {
+    renameSync(join(root, "launcher.pid"), other);
+    symlinkSync(other, join(root, "launcher.pid"));
+  },
   away: () => renameSync(root, kept),
   back: () => symlinkSync(kept, root),
   other: () => renameSync(other, root),

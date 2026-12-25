@@ -12,10 +12,11 @@
 //   4. tries to remove the directory when the gate returns. One that cannot be removed is left and named on stderr. When
 //      what is at its path is no longer that directory, nothing is removed and stderr names the path.
 // The gate's status is passed on only when the directory is still at its path, with the sign and a record of that same
-// status in it. A launch that does not get as far as starting node, and a gate that ended while the directory still said
-// that none had taken it over, is "release-gate: NOT STARTED: <why>" on stderr and exit status 3. Any other end, but for
-// the signal below, is no verdict, whatever the status says: "release-gate: INCOMPLETE: <what>" on stderr and exit
-// status 3, because rows may have run.
+// status in it. Each of these files counts only as a regular file: anything else that a row left at its name, such as a
+// link, is no sign and no record. A launch that does not get as far as starting node, and a gate that ended while the
+// directory still said that none had taken it over, is "release-gate: NOT STARTED: <why>" on stderr and exit status 3.
+// Any other end, but for the signal below, is no verdict, whatever the status says: "release-gate: INCOMPLETE: <what>"
+// on stderr and exit status 3, because rows may have run.
 //
 // The suite STARTS with TMPDIR inside that directory. A child that a test starts with an environment that leaves TMPDIR
 // out writes to the shared /tmp all the same: that is a defect of the test, and the gate does not detect it.
@@ -25,7 +26,7 @@
 // it after checking that no child remains. A run ended before that line leaves one without naming it: s and six
 // characters. A later run never touches an earlier run's directory.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdirLimit } from "./socket-budget.mjs";
@@ -36,6 +37,8 @@ const LOADER = join(PKG, "node_modules", "tsx", "dist", "loader.mjs");
 const SUITE = "t";
 /** In the root: the file with the launcher's process id, its name once the gate has taken the root over, and the gate's status. */
 const [GIVEN, TAKEN, ENDED] = ["launcher.pid", "taken.pid", "status"];
+/** The most bytes read of any of them: more than a process id or a status has. */
+const LONGEST = 16;
 
 /** The real path of the directory `p` leads to, or null. */
 const realDirOrNull = (p) => {
@@ -93,12 +96,24 @@ const isStill = (path, made) => {
   }
 };
 
-/** The text of the file `name` in `root`; empty when there is none that can be read. */
-const textIn = (root, name) => {
+/** The text of `name` in `root`, one of the three files, to LONGEST bytes. Only a regular file is read: no link is followed, and a FIFO is not waited for. */
+function read(root, name) {
+  const fd = openSync(join(root, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    return readFileSync(join(root, name), "utf-8");
+    if (!fstatSync(fd).isFile()) throw new Error(`${join(root, name)} is not a regular file`);
+    const bytes = Buffer.alloc(LONGEST);
+    return bytes.toString("utf-8", 0, readSync(fd, bytes));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The same, or null when there is no such file or it cannot be read. */
+const readOrNull = (root, name) => {
+  try {
+    return read(root, name);
   } catch {
-    return "";
+    return null;
   }
 };
 
@@ -167,11 +182,11 @@ export function launch({ entry, args = [], cwd = PKG, env = process.env, system 
     // What the directory says counts only while it is the one made above, so nothing in it is read before that is known.
     let why = `${root} is no longer the directory this run made`;
     if (isStill(root, made)) {
-      if (existsSync(join(root, TAKEN))) {
-        const recorded = textIn(root, ENDED);
+      if (readOrNull(root, TAKEN) !== null) {
+        const recorded = readOrNull(root, ENDED);
         if (recorded === String(r.status)) return r.status;
         why = `the status it recorded: ${recorded || "none"}`;
-      } else if (textIn(root, GIVEN) === String(process.pid)) {
+      } else if (readOrNull(root, GIVEN) === String(process.pid)) {
         return notStarted(r.error ? `node could not be started: ${r.error.message}` : `it ended with status ${r.status} and the gate had not taken ${root} over`);
       } else {
         why = "nothing in its directory says whether it started";
@@ -213,7 +228,7 @@ export function adoptGateRoot(env = process.env, system = systemTempDir(), limit
   try {
     const { uid, mode, dev, ino } = lstatSync(root);
     if (uid !== process.geteuid() || (mode & 0o077) !== 0) return refuse(`${root} is not private to this user`);
-    const given = readFileSync(join(root, GIVEN), "utf-8");
+    const given = read(root, GIVEN);
     if (given !== String(process.ppid)) return refuse(`${root} was made by process ${given}, not by this one's parent`);
     renameSync(join(root, GIVEN), join(root, TAKEN));
     const tmpdir = `${env.TMPDIR}/${SUITE}`;

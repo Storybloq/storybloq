@@ -51,6 +51,8 @@ refusals["a root made for another process"] = take();
 writeFileSync(pid, mine);
 renameSync(pid, `${pid}.away`);
 refusals["a root that does not say who it was made for"] = take();
+symlinkSync(`${pid}.away`, pid);
+refusals["a root that says it through a link"] = take();
 renameSync(`${pid}.away`, pid);
 
 const before = readdirSync(root).sort();

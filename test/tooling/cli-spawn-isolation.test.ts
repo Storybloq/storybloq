@@ -23,8 +23,9 @@
  * prevented.
  */
 import { describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -151,7 +152,7 @@ describe("E2ECliFixture.minimalEnv (E1)", () => {
     Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'" });
     try {
       expect(f.minimalEnv({ PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1" })).toEqual({
-        PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1", NO_UPDATE_NOTIFIER: "1", npm_config_update_notifier: "false",
+        PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1", NO_UPDATE_NOTIFIER: "1", npm_config_update_notifier: "false", NODE_V8_COVERAGE: "",
         HOME: f.home, USERPROFILE: f.home, CODEX_HOME: f.codexHome, STORYBLOQ_GLOBAL_DIR: f.globalDir, XDG_CONFIG_HOME: f.xdgConfigHome,
       });
       expect(() => f.minimalEnv({ HOME: "/elsewhere" })).toThrow(/HOME is not permitted/);
@@ -160,6 +161,21 @@ describe("E2ECliFixture.minimalEnv (E1)", () => {
       await f.cleanup();
     }
   });
+
+  it("a child started with it sees no coverage directory when this process has one, unless the caller names one", async () => {
+    const f = await E2ECliFixture.create();
+    const [suites, own] = [join(f.root, "suite-coverage"), join(f.root, "own-coverage")];
+    const sees = (extra: Record<string, string>): string =>
+      spawnSync(process.execPath, ["-p", "JSON.stringify(process.env.NODE_V8_COVERAGE)"], { cwd: f.root, encoding: "utf-8", env: f.minimalEnv({ TMPDIR: f.root, ...extra }) }).stdout.trim();
+    vi.stubEnv("NODE_V8_COVERAGE", suites);
+    try {
+      expect([sees({}), sees({ NODE_V8_COVERAGE: own })]).toEqual(['""', JSON.stringify(own)]);
+      expect([suites, own].map((dir) => existsSync(dir))).toEqual([false, true]);
+    } finally {
+      vi.unstubAllEnvs();
+      await f.cleanup();
+    }
+  }, 60_000);
 });
 
 describe("E2ECliFixture.env drops the redirecting variables from the inherited environment (INHERITED_SCRUB)", () => {

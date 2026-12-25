@@ -144,7 +144,7 @@ describe("check-duplicate-test-names on a small package", () => {
     const run = async (program: string, args: string[], extra: Record<string, string> = {}, cwd = root): Promise<Ended> => {
       const [out, err]: [Buffer[], Buffer[]] = [[], []];
       const options: GroupRunOptions = {
-        command: process.execPath, args: [program, ...args], cwd, env: e2e.minimalEnv({ PATH: process.env.PATH!, NODE_V8_COVERAGE: "", ...extra, TMPDIR: tmp }), timeoutMs: 45_000,
+        command: process.execPath, args: [program, ...args], cwd, env: e2e.minimalEnv({ PATH: process.env.PATH!, ...extra, TMPDIR: tmp }), timeoutMs: 45_000,
         onStdout: (c) => { out.push(c); }, onStderr: (c) => { err.push(c); },
       };
       const kept = `a process of this run could still be in ${e2e.root}`;

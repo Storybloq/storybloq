@@ -154,11 +154,12 @@ export class E2ECliFixture {
 
   /**
    * A MINIMAL environment: exactly the fixture's HOME, USERPROFILE, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and
-   * XDG_CONFIG_HOME plus the caller's `extra`; nothing is inherited from the parent process. For call sites that
-   * must stay hermetic (no ambient GIT_CONFIG_COUNT/KEY_N/VALUE_N or GIT_CONFIG_PARAMETERS, no client identity
-   * variables), so the caller names every variable the child sees, PATH included. `extra` cannot widen the
-   * isolation boundary: the protected keys are refused, and a git escape variable (GIT_DIR, GIT_WORK_TREE, ...) is
-   * accepted only as a path contained in this fixture's root (assertContainedGitPath); env() removes them entirely.
+   * XDG_CONFIG_HOME, three settings that turn the update notifiers and node's coverage off, and the caller's `extra`;
+   * nothing is inherited from the parent process. For call sites that must stay hermetic (no ambient
+   * GIT_CONFIG_COUNT/KEY_N/VALUE_N or GIT_CONFIG_PARAMETERS, no client identity variables), so the caller names every
+   * other variable the child sees, PATH included. `extra` cannot widen the isolation boundary: the protected keys are
+   * refused, and a git escape variable (GIT_DIR, GIT_WORK_TREE, ...) is accepted only as a path contained in this
+   * fixture's root (assertContainedGitPath); env() removes them entirely.
    */
   minimalEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     for (const key of PROTECTED_ENV_VARS) {
@@ -175,6 +176,8 @@ export class E2ECliFixture {
       // As in env(): no child contacts the npm registry unless the caller says so (NO_UPDATE_NOTIFIER: "").
       NO_UPDATE_NOTIFIER: "1",
       npm_config_update_notifier: "false",
+      // Node hands this process's coverage directory on to a child whose environment does not have this name.
+      NODE_V8_COVERAGE: "",
       ...extra,
       HOME: this.home,
       USERPROFILE: this.home,

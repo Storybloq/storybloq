@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { initProject } from "../../src/core/init.js";
-import { runInGroup } from "../../src/core/process-group.js";
+import { runInGroup, type GroupRun, type GroupRunOptions } from "../../src/core/process-group.js";
 import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -68,21 +68,24 @@ describe("ISS-1524: loading src/mcp/index.ts starts a server", () => {
       const entries = (): string[] => (readdirSync(join(board, ".story"), { recursive: true }) as string[]).sort();
       const before = entries();
       // A server that did start could not reach the checkout's board: it looks for one from its working directory upward, which is this scratch board; the two variables that name another are not in this environment, and test/setup.ts removes them.
-      // It could also keep the listing from ending, and a worker can outlive the listing. So the listing has a process group of its own: at the deadline, or when the listing ends, all that is left of it is stopped and waited for.
+      // It could also keep the listing from ending, and a worker can outlive the listing. So the listing has a POSIX process group of its own: at the deadline, or when the listing ends, all that is left of the group is stopped and waited for. Windows has no such group: there only the listing itself is stopped, at the deadline, and what outlives it is neither stopped nor looked for.
       let [stdout, stderr] = ["", ""];
-      gone = false;
-      const { exitCode, timedOut, cleanup, cleanupDetail } = await runInGroup({
+      const options: GroupRunOptions = {
         command: process.execPath, args: [join(PKG, "node_modules", "vitest", "vitest.mjs"), "list", "--root", PKG, "--maxWorkers=4", ...DEGRADED],
         cwd: board, env: e2e.minimalEnv({ PATH: process.env.PATH!, TMPDIR: tmp }), timeoutMs: 45_000,
         onStdout: (c) => { stdout += c; }, onStderr: (c) => { stderr += c; },
-      });
-      gone = cleanup === "confirmed";
+      };
+      gone = false;
+      let run: GroupRun;
+      try { run = await runInGroup(options); } catch (cause) { throw new Error(`a process of the listing could still be in ${e2e.root}`, { cause }); }
+      gone = run.cleanup === "confirmed";
+      const { exitCode, timedOut, cleanupDetail } = run;
       expect({ exitCode, timedOut, cleanupDetail }, `in ${e2e.root}: ${stderr}`).toEqual({ exitCode: 0, timedOut: false, cleanupDetail: null });
       expect(DEGRADED.filter((file) => !stdout.includes(`${file} > `))).toEqual([]);
       expect(`${stdout}${stderr}`).not.toContain("MCP server running");
       expect(entries()).toEqual(before);
     } finally {
-      // The fixture stays when a process of the listing could still be in it.
+      // The fixture stays when what the call started was not seen gone.
       if (gone) await e2e.cleanup();
     }
   }, 60_000);

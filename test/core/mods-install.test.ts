@@ -18,6 +18,7 @@
  * M-NO-DEAD-RECLAIM, M-NO-STALE-TAKEOVER, M-RELEASE-ANY, M-RECLAIM-AUTO, M-RECLAIM-DEAD-AUTO, M-NO-PATH-TRACK, M-RECOPY-ALWAYS.
  */
 import { describe, it, expect, beforeEach, afterEach, onTestFinished } from "vitest";
+import { getHooks } from "vitest/suite";
 import { mkdir, writeFile, readFile, rm, chmod, readdir, lstat, symlink } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -25,25 +26,26 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { CLAUDE_PATH_ENV, claudeValidate, resolveClaude } from "../helpers/claude-validate.js";
-import { E2ECliFixture } from "../helpers/e2e-cli.js";
+import { E2ECliFixture, PROTECTED_ENV_VARS } from "../helpers/e2e-cli.js";
 
 /**
  * T-577 B: installMods runs in process, so the rows point every config root the product reads at the temp dir, not
  * HOME alone; an inherited CODEX_HOME took the Codex skill refresh to the developer's ~/.codex.
  */
-const CONFIG_VARS = ["HOME", "CODEX_HOME", "STORYBLOQ_GLOBAL_DIR", "XDG_CONFIG_HOME"] as const;
-type SavedConfig = Partial<Record<(typeof CONFIG_VARS)[number], string>>;
+type SavedConfig = Partial<Record<(typeof PROTECTED_ENV_VARS)[number], string>>;
+/** Called before a setup's first step that can fail, so its teardown always has the snapshot to restore. */
 function pointConfigAt(dir: string): SavedConfig {
   const saved: SavedConfig = {};
-  for (const key of CONFIG_VARS) saved[key] = process.env[key];
+  for (const key of PROTECTED_ENV_VARS) saved[key] = process.env[key];
   process.env.HOME = dir;
+  process.env.USERPROFILE = dir;
   process.env.CODEX_HOME = join(dir, ".codex");
   process.env.STORYBLOQ_GLOBAL_DIR = join(dir, "global");
   process.env.XDG_CONFIG_HOME = join(dir, ".config");
   return saved;
 }
 function restoreConfig(saved: SavedConfig): void {
-  for (const key of CONFIG_VARS) {
+  for (const key of PROTECTED_ENV_VARS) {
     const value = saved[key];
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -115,6 +117,49 @@ async function snapshotTree(root: string, prefix = ""): Promise<Map<string, stri
   return out;
 }
 
+/** Names of the variables that differ from `then`; names only, so a failure prints no value. */
+function changedSince(then: NodeJS.ProcessEnv): string[] {
+  return [...new Set([...Object.keys(then), ...Object.keys(process.env)])].filter((key) => process.env[key] !== then[key]);
+}
+
+describe("the scratch homes of this file", () => {
+  it("every config root is pointed below the directory, and put back", () => {
+    const before = { ...process.env };
+    const dir = join(tmpdir(), "never-made");
+    const saved = pointConfigAt(dir);
+    const outside = PROTECTED_ENV_VARS.filter((key) => !process.env[key]?.startsWith(dir));
+    restoreConfig(saved);
+    expect(outside).toEqual([]);
+    expect(changedSince(before)).toEqual([]);
+  });
+
+  it("a setup that fails still gets its own environment back, in every describe", async ({ task }) => {
+    const before = { ...process.env };
+    const aFile = fileURLToPath(import.meta.url);
+    const checked: string[] = [];
+    try {
+      for (const suite of task.file.tasks) {
+        const hooks = suite.type === "suite" ? getHooks(suite) : undefined;
+        if (!hooks?.beforeEach?.length) continue;
+        // Values no earlier test had, so a snapshot left over from one shows; and no directory can be made in a file.
+        Object.assign(process.env, { HOME: `/home-${checked.length}`, PATH: `/path-${checked.length}`, TMPDIR: aFile, TMP: aFile, TEMP: aFile });
+        const found = { ...process.env };
+        await expect(Promise.resolve().then(() => hooks.beforeEach[0]!(undefined as never, undefined as never)), suite.name).rejects.toMatchObject({ code: "ENOTDIR" });
+        // The teardown's rm answers ENOTDIR as well, there; nothing before it may fail.
+        await expect(Promise.resolve().then(() => hooks.afterEach[0]!(undefined as never, undefined as never)), suite.name).rejects.toMatchObject({ code: "ENOTDIR" });
+        expect(changedSince(found), suite.name).toEqual([]);
+        checked.push(suite.name);
+      }
+    } finally {
+      for (const key of changedSince(before)) {
+        if (before[key] === undefined) delete process.env[key];
+        else process.env[key] = before[key];
+      }
+    }
+    expect(checked.length).toBeGreaterThanOrEqual(5);
+  });
+});
+
 describe("renderInstallModule (T-507 D)", () => {
   it("answers the absolute path as a string literal, JSON-escaped", async () => {
     const { renderInstallModule } = await import("../../src/core/mods-install.js");
@@ -151,8 +196,8 @@ describe("installMods (T-507 D)", () => {
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-${randomUUID()}`);
-    await mkdir(tempDir, { recursive: true });
     originalHome = pointConfigAt(tempDir);
+    await mkdir(tempDir, { recursive: true });
   });
 
   afterEach(async () => {
@@ -648,8 +693,8 @@ describe("installMods self-overlap guard (ISS-1234)", () => {
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-overlap-${randomUUID()}`);
-    await mkdir(tempDir, { recursive: true });
     originalHome = pointConfigAt(tempDir);
+    await mkdir(tempDir, { recursive: true });
   });
 
   afterEach(async () => {
@@ -714,9 +759,9 @@ describe("the version-marker refresh re-resolves the binary (pen hold 1, T-507)"
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-refresh-${randomUUID()}`);
-    await mkdir(tempDir, { recursive: true });
     originalHome = pointConfigAt(tempDir);
     originalPath = process.env.PATH;
+    await mkdir(tempDir, { recursive: true });
     // A stale Claude skill install, as skill-version-marker.test.ts sets one up.
     const skillDir = join(tempDir, ".claude", "skills", "story");
     await mkdir(skillDir, { recursive: true });
@@ -838,9 +883,9 @@ describe("setup-skill wires the Mods copy (T-507 D)", () => {
 
   beforeEach(async () => {
     tempDir = join(tmpdir(), `storybloq-mods-setup-${randomUUID()}`);
-    await mkdir(join(tempDir, ".claude"), { recursive: true });
     originalHome = pointConfigAt(tempDir);
     originalPath = process.env.PATH;
+    await mkdir(join(tempDir, ".claude"), { recursive: true });
     // Shims: a storybloq the resolver finds, and a claude whose `mcp add` succeeds, so the
     // handler runs its whole path inside this HOME (settings.json, .claude.json, skills/).
     const shims = join(tempDir, "shims");
@@ -914,8 +959,8 @@ describe("modsDir follows CLAUDE_CONFIG_DIR (ISS-1270)", () => {
 
   beforeEach(async () => {
     home = join(tmpdir(), `storybloq-mods-1270-${randomUUID()}`);
-    await mkdir(home, { recursive: true });
     saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    await mkdir(home, { recursive: true });
     process.env.HOME = home;
     process.env.USERPROFILE = home;
     delete process.env.CLAUDE_CONFIG_DIR;

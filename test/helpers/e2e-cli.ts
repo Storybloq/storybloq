@@ -25,7 +25,7 @@ import { assertFixtureCwd, GIT_ESCAPE_VARS } from "./git-fixture.js";
 const pkgRoot = resolve(fileURLToPath(import.meta.url), "../../..");
 export const CLI_PATH = join(pkgRoot, "dist", "cli.js");
 
-const PROTECTED_ENV_VARS = ["HOME", "USERPROFILE", "CODEX_HOME", "STORYBLOQ_GLOBAL_DIR", "XDG_CONFIG_HOME"] as const;
+export const PROTECTED_ENV_VARS = ["HOME", "USERPROFILE", "CODEX_HOME", "STORYBLOQ_GLOBAL_DIR", "XDG_CONFIG_HOME"] as const;
 
 /**
  * Variables dropped from the INHERITED environment in env() (an explicit override still reaches the child). Each

@@ -21,6 +21,7 @@ export const WIDEST_PID = "9999999";
  */
 export const SOCKET_PATHS = [
   { file: "test/autonomous/cancellation-intent.test.ts", dir: "/sbq-XXXXXX", tsx: true, real: false },
+  { file: "test/autonomous/cancellation-intent.test.ts", dir: "/s-XXXXXX/sbq-XXXXXX", tsx: true, real: false },
   { file: "test/autonomous/lens-harness/coverage-review-lock.test.ts", dir: "", tsx: true, real: false },
   { file: "test/bus/codex-app-server.test.ts", dir: "/t489-ws-XXXXXX/app-server-control.sock", tsx: false, real: false },
   { file: "test/cli/session-guard-fallback.test.ts", dir: "/n-XXXXXX", tsx: true, real: false },

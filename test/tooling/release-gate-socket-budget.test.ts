@@ -28,7 +28,7 @@ describe("the table of socket paths holds to the test files", () => {
     const made = `"${first!.replace(/X{6}$/, "")}"`;
     const line = code.split("\n").find((l) => l.includes(made)) ?? "";
     expect(line, `${made} is no longer what ${e.file} makes`).not.toBe("");
-    for (const name of rest) expect(code, `${name} below ${made}`).toContain(`"${name}"`);
+    for (const name of rest) expect(code, `${name} below ${made}`).toContain(`"${name.replace(/X{6}$/, "")}"`);
     // The real spelling is longer: a test that starts to resolve TMPDIR needs its entry to say so.
     expect(/realpathSync\(mkdtempSync\(/.test(e.real ? code : line)).toBe(e.real);
   });
@@ -64,12 +64,23 @@ describe("the limit on TMPDIR", () => {
     ["a directory account's ten-digit uid", 1896053708, 8, 53],
     ["a longer alias expansion", 501, 20, 48],
     ["both", 1896053708, 20, 41],
-    ["one spelling only: the paths below the real spelling are no longer the longest", 501, 0, 63],
+    ["one spelling only: the paths below the real spelling are no longer the longest", 501, 0, 62],
   ])("%s", (_name, uid, extra, limit) => {
     expect(tmpdirLimit({ uid, alias: spelled(48), real: spelled(48 + extra) })).toBe(limit);
     const longest = (room: number) => Math.max(...socketPaths(room, uid, extra).map(bytes));
     expect(longest(limit)).toBe(SOCKET_PATH_LIMIT);
     expect(longest(limit + 1)).toBe(SOCKET_PATH_LIMIT + 1);
+  });
+
+  it("cancellation-intent's children have room in both of their directories, with one spelling to the last byte", () => {
+    // Built here and not from the table: a directory that the table lacks would be missing here too.
+    const ordinary = (room: number) => bytes(join(spelled(room), "sbq-XXXXXX", "tsx-501", "9999999.pipe"));
+    const nested = (room: number) => bytes(join(spelled(room), "s-XXXXXX", "sbq-XXXXXX", "tsx-501", "9999999.pipe"));
+    expect([nested(62), nested(63)]).toEqual([103, 104]);
+    for (const [extra, limit] of [[0, 62], [8, 60]] as const) {
+      expect(tmpdirLimit({ uid: 501, alias: spelled(48), real: spelled(48 + extra) })).toBe(limit);
+      expect(Math.max(ordinary(limit), nested(limit))).toBeLessThanOrEqual(SOCKET_PATH_LIMIT);
+    }
   });
 
   it("counts bytes, not characters", () => {

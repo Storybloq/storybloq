@@ -35,7 +35,6 @@ import {
   CANCELLATION_SHUTDOWN_ARTIFACT,
   type CancellationIntent,
 } from "../../src/autonomous/session-types.js";
-import { systemTempDir } from "../../scripts/release-gate/launch.mjs";
 
 const TID = "aaaaaaaa-1111-4222-8333-444444444444";
 const TID2 = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -232,30 +231,31 @@ async function until(predicate: () => boolean, ms: number): Promise<boolean> {
   return true;
 }
 
-/** True when a tsx child whose TMPDIR is a fresh directory under `base` can open its socket. */
-function fitsSocket(base: string): boolean {
-  if (process.platform === "win32") return true;
+/** How long the socket path of a tsx child is whose TMPDIR is a fresh directory under `base`. */
+function socketBytes(base: string): number {
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return Buffer.byteLength(join(base, "sbq-XXXXXX", `tsx-${uid}`, "9999999.pipe")) <= SOCKET_PATH_LIMIT;
+  return Buffer.byteLength(join(base, "sbq-XXXXXX", `tsx-${uid}`, "9999999.pipe"));
 }
+
+/** True when that child can open its socket. */
+const fitsSocket = (base: string): boolean => process.platform === "win32" || socketBytes(base) <= SOCKET_PATH_LIMIT;
 
 /**
  * This file's own directory for what its rows make when TMPDIR is too long for a socket: the children's directories
- * and the overlong TMPDIR itself. It is made before any row changes TMPDIR, under the TMPDIR the file started with, or
- * under the system's own directory (per-user on macOS) when that one is itself too long.
+ * and the overlong TMPDIR itself. It is made before any row changes TMPDIR, under the TMPDIR the file started with and
+ * never anywhere else.
  */
 let shortParent = "";
 beforeAll(() => {
-  const start = tmpdir();
-  const base = fitsSocket(join(start, "s-XXXXXX")) ? start : systemTempDir()?.alias;
-  if (base === undefined) throw new Error("no temporary directory is short enough for a tsx child's socket");
-  shortParent = mkdtempSync(join(base, "s-"));
+  shortParent = mkdtempSync(join(tmpdir(), "s-"));
   retained.paths.add(shortParent);
 });
 
-/** A fresh TMPDIR for one child, short enough for tsx's socket path. */
+/** A fresh TMPDIR for one child, short enough for tsx's socket path. There is none when the file itself started with a TMPDIR that is too long: then no child is started. */
 function shortChildTmp(): string {
-  const dir = mkdtempSync(join(fitsSocket(tmpdir()) ? tmpdir() : shortParent, "sbq-"));
+  const base = [tmpdir(), shortParent].find(fitsSocket);
+  if (base === undefined) throw new Error(`a tsx child's socket below ${shortParent} would have a path of ${socketBytes(shortParent)} bytes, and ${SOCKET_PATH_LIMIT} fit: start this file with a shorter TMPDIR`);
+  const dir = mkdtempSync(join(base, "sbq-"));
   childTmpDirs.push(dir);
   retained.paths.add(dir);
   return dir;
@@ -956,11 +956,18 @@ describe("T-450 6b: a stale temp can never reach through to a published record",
 
   // ISS-1386: the tsx children themselves.
 
-  it("a tsx child starts under a TMPDIR too long for its socket", async () => {
-    const holder = mkdtempSync(join(shortParent, "long-"));
-    const long = join(holder, "p".repeat(110 - holder.length - 1));
+  /** A directory whose path is 110 bytes, in a fresh one named `name` below this file's own. */
+  function overlong(name: string): { holder: string; long: string } {
+    const holder = mkdtempSync(join(shortParent, name));
+    const long = join(holder, "p".repeat(110 - Buffer.byteLength(holder) - 1));
     mkdirSync(long);
     expect(Buffer.byteLength(long)).toBe(110);
+    return { holder, long };
+  }
+
+  // The second parent has more bytes than characters.
+  it.each(["long-", "l\u00f6\u00f6ng-"])("a tsx child starts under a TMPDIR too long for its socket, below %s", async (name) => {
+    const { holder, long } = overlong(name);
     // What this row must leave alone: a folder it did not make beside this file's directory and, because tsx removes
     // <TMPDIR>/tsx when it starts, a folder of that name beside the children's directories and in the overlong TMPDIR.
     const beside = mkdtempSync(join(dirname(shortParent), "sbq-beside-"));
@@ -996,6 +1003,22 @@ describe("T-450 6b: a stale temp can never reach through to a published record",
       rmSync(beside, { recursive: true, force: true });
     }
   }, 40_000);
+
+  it("no tsx child is started when the TMPDIR this file started with is too long itself: the bytes are named, and no other directory is used", () => {
+    const { holder, long } = overlong("long-");
+    const saved = { env: process.env.TMPDIR, own: shortParent, dirs: childTmpDirs.length, children: children.length };
+    process.env.TMPDIR = long;
+    shortParent = long;
+    try {
+      expect(() => spawnTsx([fixture("tsx-marker.ts"), join(sessDir, "never")])).toThrow(`would have a path of ${socketBytes(long)} bytes, and 103 fit`);
+      expect([childTmpDirs.length, children.length, readdirSync(long)]).toEqual([saved.dirs, saved.children, []]);
+    } finally {
+      shortParent = saved.own;
+      if (saved.env === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved.env;
+      rmSync(holder, { recursive: true, force: true });
+    }
+  });
 
   it("a child that fails shows its stderr in the failure message", async () => {
     const marker = join(sessDir, "never");

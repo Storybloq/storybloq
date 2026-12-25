@@ -1,39 +1,60 @@
-// Fails when any test file collects two tests with the same full name (the file plus "describe > ... > title"):
-// a duplicate name makes a result, an exception entry or a rerun filter ambiguous. It lists the package with
-// `vitest list --json`, which collects every module (globalSetup and module top-level code run) but runs no test
-// body, under a sealed environment, and groups the listing by file and full name.
+// Fails when any test file collects two tests with the same full name: the describe titles and the test title joined
+// with single spaces, as Vitest's JSON reporter writes it and the release gate reads it. Two such tests make a result,
+// an exception entry or a rerun filter ambiguous. The package is collected through Vitest's API, in a process of its
+// own under a sealed environment: global setups, setup files, modules and describe callbacks run, tests and hooks do not.
 //
-// Contract (the release gate relies on it):
-//   node scripts/check-duplicate-test-names.mjs [test files...]
-//     No arguments: the whole package (about 94 s at load 9 on 2026-12-08). Files: only those, as vitest's
-//     filters take them (paths relative to the package root).
+// Contract (for the release gate):
+//   node scripts/check-duplicate-test-names.mjs [--inventory <file>] [test files...]
+//     No files: the whole package (310 s at load 76 to 97 on 2026-12-25). Files: only those, each the path of one test
+//     file from the package root.
+//     --inventory <file>: a new file. With exit 0 and exit 1 it has what was collected as JSON, skipped tests included:
+//     {"files": [<path>], "tests": [{"file": <path>, "titles": [<describe>, ..., <test>], "skipped": <boolean>}]}.
 //   Exit 0: no duplicate. The last stdout line is
 //     "check-duplicate-test-names: <F> files, <T> tests, 0 duplicated names".
 //   Exit 1: duplicates. One stdout line per duplicated name,
 //     "DUPLICATE <count> <file> > <full name>", sorted by file then name, then the summary line with the count.
-//   Exit 2: no verdict. The listing was refused (run inside a vitest process: it must not run beside the suite),
-//     vitest exited non-zero, or its output did not parse. One stderr line names which, prefixed
-//     "check-duplicate-test-names: ".
-//   Environment: the listing runs with HOME, CODEX_HOME, STORYBLOQ_GLOBAL_DIR and XDG_CONFIG_HOME in a fresh temp
-//   directory, CLAUDE_CONFIG_DIR removed, GIT_CONFIG_NOSYSTEM=1, npm's cache and config in the temp directory,
-//   offline, no update notifier; the temp directory is removed afterwards. Nothing else is changed.
+//   Exit 2: no verdict, and nothing on stdout. One stderr line for each reason, prefixed "check-duplicate-test-names: ":
+//     it was started inside a vitest process (it must not run beside the suite), an argument is not a test file of the
+//     package, a module or Vitest failed, the collected files are not exactly the ones asked for (without any: every
+//     test/**/*.test.ts outside test/fixtures), a file has no test, an entry is malformed, or the inventory could not be
+//     written.
+//   In these lines a line break that is part of a title or an argument is written as \n.
+//   What Vitest and the collected modules print goes to stderr.
+//   Environment: the collection gets PATH, LANG, TERM, TZ, SHELL, USER and LOGNAME from the caller and nothing else.
+//   HOME, the clients', git's, npm's and the XDG directories and TMPDIR are in a fresh temp directory; npm is offline,
+//   and update notifiers are off. So a test that exists only with something of the caller's, such as an installed old
+//   build, is not collected. The directory is removed at the end, unless the script is killed; if that fails, a stderr
+//   line names it and the exit code stays. The global setups write in the package what they write for the suite: the
+//   evaluation bundle, when it is not current.
+//   There is no time limit. A caller that sets one has to stop the whole process group: the collection is a process of
+//   its own, and does not end with this one.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
+const SELF = fileURLToPath(import.meta.url);
+const PKG = join(dirname(SELF), "..");
 const NAME = "check-duplicate-test-names";
+/** The first argument of the second process, which collects. For main() only: it does not seal anything itself. */
+const COLLECT = "--collect";
+
+/** A test's full name as Vitest's JSON reporter writes it, where an empty test title adds nothing. */
+const fullName = (titles) => (titles.at(-1) === "" ? titles.slice(0, -1) : titles).join(" ");
+
+const firstLine = (e) => `${e?.name ?? "Error"}: ${e?.message ?? e}`.split("\n")[0];
+
+const oneLine = (text) => `${text.replaceAll("\n", "\\n")}\n`;
 
 /**
- * The duplicated full names of a listing: each (file, name) that occurs more than once, with its count, sorted by
+ * The duplicated full names of a listing: each (file, full name) that occurs more than once, with its count, sorted by
  * file then name. The same name in two different files is not a duplicate.
  */
-export function findDuplicateTestNames(entries) {
+export function findDuplicateTestNames(tests) {
   const counts = new Map();
-  for (const e of entries) {
-    const key = JSON.stringify([e.file, e.name]);
+  for (const t of tests) {
+    const key = JSON.stringify([t.file, fullName(t.titles)]);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const out = [];
@@ -45,63 +66,140 @@ export function findDuplicateTestNames(entries) {
   return out.sort((a, b) => (a.file === b.file ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.file < b.file ? -1 : 1));
 }
 
-/** The sealed environment for the listing, rooted at `root`. */
+/** Every reason why a listing gives no verdict; none when it is well formed, without errors, and has exactly the expected files, each with a test. */
+export function listingProblems(expected, listing) {
+  const lists = [listing?.files, listing?.errors, listing?.tests];
+  if (!lists.every(Array.isArray)) return ["there is no listing, or it is malformed"];
+  const [files, errors, tests] = lists;
+  const problems = [...errors];
+  if (expected.length === 0) problems.push("the package has no test file");
+  const times = new Map(expected.map((f) => [f, 0]));
+  for (const f of files) {
+    if (times.has(f)) times.set(f, times.get(f) + 1);
+    else problems.push(`collected, but not expected: ${f}`);
+  }
+  for (const [f, n] of times) if (n !== 1) problems.push(n === 0 ? `not collected: ${f}` : `collected ${n} times: ${f}`);
+  const withTest = new Set();
+  for (const t of tests) {
+    const named = Array.isArray(t?.titles) && t.titles.every((x) => typeof x === "string") && fullName(t.titles).trim() !== "";
+    if (named && times.has(t.file) && typeof t.skipped === "boolean") withTest.add(t.file);
+    else problems.push(`malformed entry: ${JSON.stringify(t)}`);
+  }
+  for (const f of files) if (!withTest.has(f)) problems.push(`no test in ${f}`);
+  return problems;
+}
+
+/** The collection's whole environment: a few variables of the caller; home, temp, client, git, npm and XDG paths are below `root`. */
 export function sealedListEnv(root, base = process.env) {
-  const env = { ...base };
-  delete env.CLAUDE_CONFIG_DIR;
+  const env = {};
+  for (const name of ["PATH", "LANG", "TERM", "TZ", "SHELL", "USER", "LOGNAME"]) if (base[name] !== undefined) env[name] = base[name];
+  const tmp = join(root, "tmp");
   return {
     ...env,
     HOME: root,
     USERPROFILE: root,
+    TMPDIR: tmp,
+    TMP: tmp,
+    TEMP: tmp,
     CODEX_HOME: join(root, ".codex"),
     STORYBLOQ_GLOBAL_DIR: join(root, "global"),
     XDG_CONFIG_HOME: join(root, ".config"),
+    XDG_CACHE_HOME: join(root, ".cache"),
+    XDG_DATA_HOME: join(root, ".local", "share"),
+    XDG_STATE_HOME: join(root, ".local", "state"),
+    GIT_CONFIG_GLOBAL: join(root, ".gitconfig"),
     GIT_CONFIG_NOSYSTEM: "1",
     npm_config_cache: join(root, "npm-cache"),
     npm_config_userconfig: join(root, "npmrc"),
     npm_config_globalconfig: join(root, "npmrc-global"),
     npm_config_offline: "true",
     npm_config_update_notifier: "false",
+    NO_UPDATE_NOTIFIER: "1",
+    // As Vitest's own command sets them before it reads its configuration.
+    TEST: "true",
+    VITEST: "true",
+    NODE_ENV: "test",
   };
 }
 
-function fail(message) {
-  process.stderr.write(`${NAME}: ${message}\n`);
+/** The package's test files, found without Vitest by the rule of vitest.config.ts. */
+function testFiles() {
+  const inTest = readdirSync(join(PKG, "test"), { recursive: true });
+  return inTest.filter((f) => f.endsWith(".test.ts") && !/^fixtures\/|(^|\/)node_modules\//.test(f)).map((f) => `test/${f}`);
+}
+
+/** What the second process does: it collects the asked files, or all, and writes the listing to file descriptor 3. */
+async function collect(asked) {
+  const { createVitest } = await import("vitest/node");
+  // Vitest keeps what a module prints through console to itself when it only collects, unless it is told not to take it.
+  const vitest = await createVitest("test", { watch: false, maxWorkers: 4, disableConsoleIntercept: true });
+  const pathOf = (m) => relative(PKG, m.moduleId);
+  const found = await vitest.globTestSpecifications();
+  const { testModules, unhandledErrors } = await vitest.collectTests(found.filter((s) => asked.length === 0 || asked.includes(pathOf(s))));
+  const [errors, tests] = [unhandledErrors.map(firstLine), []];
+  for (const m of testModules) {
+    const file = pathOf(m);
+    const walk = (parent, titles) => {
+      errors.push(...parent.errors().map((e) => `${file}: ${firstLine(e)}`));
+      for (const child of parent.children) {
+        if (child.type === "suite") walk(child, [...titles, child.name]);
+        else tests.push({ file, titles: [...titles, child.name], skipped: child.result().state === "skipped" });
+      }
+    };
+    walk(m, []);
+  }
+  writeFileSync(3, JSON.stringify({ files: testModules.map(pathOf), errors, tests }));
+  await vitest.exit(true);
+}
+
+/** Exit code 2 and its stderr lines. */
+function noVerdict(reasons) {
+  for (const reason of reasons) process.stderr.write(oneLine(`${NAME}: ${reason}`));
   return 2;
 }
 
-export function main(files) {
+export function main(args) {
   if (process.env.VITEST !== undefined || process.env.VITEST_WORKER_ID !== undefined) {
-    return fail("refused: it runs inside a vitest process, and it must not run beside the suite");
+    return noVerdict(["refused: it runs inside a vitest process, and it must not run beside the suite"]);
   }
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "dup-test-names-")));
+  let root = null;
   try {
-    const r = spawnSync(join(PKG, "node_modules", ".bin", "vitest"), ["list", "--json", "--maxWorkers=4", ...files], {
-      cwd: PKG,
-      env: sealedListEnv(root),
-      encoding: "utf-8",
-      maxBuffer: 1 << 30,
-    });
-    if (r.error !== undefined) return fail(`vitest list did not start: ${r.error.message}`);
-    if (r.status !== 0) return fail(`vitest list exited ${r.status ?? `on ${r.signal}`}: ${(r.stderr ?? "").trim().split("\n").at(-1) ?? ""}`);
-    let entries;
+    const [inventory, asked] = args[0] === "--inventory" && args.length > 1 ? [args[1], args.slice(2)] : [null, args];
+    const all = testFiles();
+    const unknown = asked.filter((f) => !all.includes(f));
+    if (unknown.length > 0) return noVerdict(unknown.map((f) => `not a test file of this package: ${f}`));
+    const expected = asked.length === 0 ? all : all.filter((f) => asked.includes(f));
+    root = mkdtempSync(join(tmpdir(), "dup-test-names-"));
+    const env = sealedListEnv(root);
+    mkdirSync(env.TMPDIR);
+    const r = spawnSync(process.execPath, [SELF, COLLECT, ...asked], { cwd: PKG, env, stdio: ["ignore", 2, 2, "pipe"], encoding: "utf-8", maxBuffer: 1 << 30 });
+    let listing = null;
     try {
-      entries = JSON.parse(r.stdout);
-      if (!Array.isArray(entries)) throw new Error("not an array");
-    } catch (e) {
-      return fail(`vitest list output did not parse (${e.message})`);
+      listing = JSON.parse(r.output[3]);
+    } catch {
+      // The collection wrote none, or not all of it. How it ended is said below.
     }
-    const rel = entries.map((e) => ({ file: relative(PKG, e.file), name: e.name }));
-    const dups = findDuplicateTestNames(rel);
-    for (const d of dups) process.stdout.write(`DUPLICATE ${d.count} ${d.file} > ${d.name}\n`);
-    const fileCount = new Set(rel.map((e) => e.file)).size;
-    process.stdout.write(`${NAME}: ${fileCount} files, ${rel.length} tests, ${dups.length} duplicated names\n`);
+    const problems = listingProblems(expected, listing);
+    if (r.status !== 0) problems.push(`the collection ended with ${r.error?.message ?? r.signal ?? `exit ${r.status}`}`);
+    if (problems.length > 0) return noVerdict(problems);
+    const { files, tests } = listing;
+    if (inventory !== null) writeFileSync(inventory, `${JSON.stringify({ files, tests })}\n`, { flag: "wx" });
+    const dups = findDuplicateTestNames(tests);
+    for (const d of dups) process.stdout.write(oneLine(`DUPLICATE ${d.count} ${d.file} > ${d.name}`));
+    process.stdout.write(`${NAME}: ${files.length} files, ${tests.length} tests, ${dups.length} duplicated names\n`);
     return dups.length === 0 ? 0 : 1;
+  } catch (e) {
+    return noVerdict([firstLine(e)]);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    try {
+      if (root !== null) rmSync(root, { recursive: true, force: true });
+    } catch (e) {
+      process.stderr.write(oneLine(`${NAME}: the temp directory ${root} was left in place: ${firstLine(e)}`));
+    }
   }
 }
 
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(SELF)) {
+  if (process.argv[2] !== COLLECT) process.exitCode = main(process.argv.slice(2));
+  else await collect(process.argv.slice(3)).catch((e) => process.exit(noVerdict([firstLine(e)])));
 }

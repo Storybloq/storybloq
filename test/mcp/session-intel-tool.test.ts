@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initProject } from "../../src/core/init.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
-import { registerDegradedTools } from "../../src/mcp/index.js";
+import { registerDegradedTools } from "../../src/mcp/degraded-tools.js";
 import { processEra } from "../../src/core/session-intel/process-era.js";
 import { SID, assistantRecord, writeTranscript } from "../core/session-intel-fixtures.js";
 

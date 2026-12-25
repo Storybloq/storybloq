@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initProject } from "../../src/core/init.js";
 import { registerAllTools, registerSessionGuardTool } from "../../src/mcp/tools.js";
-import { registerDegradedTools } from "../../src/mcp/index.js";
+import { registerDegradedTools } from "../../src/mcp/degraded-tools.js";
 import { toolSchema } from "./tool-schema-helpers.js";
 
 /**

@@ -19,7 +19,7 @@ import { handleSetupApply, handleSetupReport } from "../../../src/cli/commands/s
 import { handleTicketCreate, handleTicketUpdate } from "../../../src/cli/commands/ticket.js";
 import { parseSetupMeta } from "../../../src/core/setup-meta.js";
 import { registerAllTools } from "../../../src/mcp/tools.js";
-import { registerDegradedTools } from "../../../src/mcp/index.js";
+import { registerDegradedTools } from "../../../src/mcp/degraded-tools.js";
 import { COMMANDS, MCP_TOOLS } from "../../../src/cli/commands/reference.js";
 import { shouldSkipHousekeeping } from "../../../src/cli/housekeeping.js";
 import { reportBoardWrite } from "../../../src/core/board-git-state.js";

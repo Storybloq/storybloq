@@ -11,7 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
-import { registerDegradedTools } from "../../src/mcp/index.js";
+import { registerDegradedTools } from "../../src/mcp/degraded-tools.js";
 import { landToolCall } from "../../src/mcp/land-tool.js";
 import { runLand } from "../../src/core/land-run.js";
 import { writeLandingReceipt } from "../../src/cli/commands/land.js";

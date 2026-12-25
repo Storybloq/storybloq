@@ -74,8 +74,8 @@ const PLAN_1B_FUNCTIONS: readonly string[] = [
   "src/cli/register.ts#registerSessionCommand",
   "src/cli/register.ts#runCatalogWrite",
   "src/core/limit-retirement.ts#runLimitRetirement",
+  "src/mcp/degraded-tools.ts#swapToFullSurface",
   "src/mcp/index.ts#<module>",
-  "src/mcp/index.ts#swapToFullSurface",
 ];
 
 /**
@@ -88,7 +88,7 @@ const CONTAINED_CATCHES: readonly string[] = [
   "src/cli/commands/session-compact.ts#handleSessionLimitStop#catch#1",
   "src/cli/commands/session-compact.ts#handleSessionResumePrompt#catch#6",
   "src/cli/housekeeping.ts#preCommandHousekeeping#catch#4",
-  "src/mcp/index.ts#swapToFullSurface#catch#3",
+  "src/mcp/degraded-tools.ts#swapToFullSurface#catch#3",
 ];
 
 /**

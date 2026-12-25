@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, symlinkSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { E2ECliFixture, CLI_PATH } from "../helpers/e2e-cli.js";
@@ -80,9 +80,9 @@ interface Exchange {
   readonly stderr: string;
 }
 
-/** Spawns the CLI with `args`, sends one initialize request and returns the server's name. */
-async function initializeExchange(args: string[], env: Record<string, string> = {}): Promise<Exchange> {
-  const child = spawn(process.execPath, [CLI_PATH, ...args], {
+/** Spawns the CLI, or a link to it, with `args`, sends one initialize request and returns the server's name. */
+async function initializeExchange(args: string[], env: Record<string, string> = {}, cli = CLI_PATH): Promise<Exchange> {
+  const child = spawn(process.execPath, [cli, ...args], {
     cwd: project,
     env: fixture.env(env),
     stdio: ["pipe", "pipe", "pipe"],
@@ -136,6 +136,12 @@ async function initializeExchange(args: string[], env: Record<string, string> = 
 describe("ISS-1278: the entry mode end to end", () => {
   it("storybloq --mcp starts the MCP server", async () => {
     expect((await initializeExchange(["--mcp"])).serverName).toBe("storybloq");
+  });
+
+  it("storybloq --mcp starts it through a link, which is what npm installs as the command (ISS-1524)", async () => {
+    const link = join(fixture.root, "storybloq");
+    symlinkSync(CLI_PATH, link);
+    expect((await initializeExchange(["--mcp"], { TMPDIR: fixture.root }, link)).serverName).toBe("storybloq");
   });
 
   it("the Codex registration form starts the MCP server", async () => {

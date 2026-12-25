@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { initProject } from "../../src/core/init.js";
 import { registerAllTools } from "../../src/mcp/tools.js";
-import { registerDegradedTools } from "../../src/mcp/index.js";
+import { registerDegradedTools } from "../../src/mcp/degraded-tools.js";
 
 /**
  * T-502: `storybloq_health` is in BOTH tool sets, because the no-project case

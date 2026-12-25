@@ -23,12 +23,13 @@
  *   tsxTmpdir or openedSocket: the last TMPDIR of the last env in the call's
  *   own options, the argument or the last path of a listen, the last sockPath.
  *   A branch, a name, a spread or a computed member after it: not checked.
- * - The options of a start are one of its arguments or, by its name, a member of
- *   that argument: in a branch, a list or a spread they are not checked. Nor are
- *   they when a second object around the command line can have an env, or when a
- *   second argument could be the options. Only the command line, a list and
- *   process.execPath cannot be, with no object in them or in what a name for the
- *   command line holds.
+ * - The options of a start are the one object around the command line that can
+ *   have an env, and from there out to the argument there are only members by
+ *   name; a branch, a list or a spread on that way is reported, and so is a
+ *   second such object. When the command line is an argument of its own, the
+ *   options are another argument itself, and only one may be left that could be
+ *   them. The command line, a list and process.execPath cannot, with no object in
+ *   them or in what a name for the command line holds.
  * - An object with a sockPath is checked only as an argument of startProxy or
  *   main, which open it. One that a name holds, or that goes into another object
  *   or call, can lose its path there.
@@ -274,6 +275,8 @@ describe("the table of socket paths holds to the test files", () => {
     ["the same after a logical or", "test/tooling/t538-fault-race.test.ts", add("start(options || { command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
     ["the same in a member of the options", "test/tooling/t538-fault-race.test.ts", add("start({ worker: quick ? { command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } } : other });")],
     ["the same in a list", "test/tooling/t538-fault-race.test.ts", add("start([{ command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }]);")],
+    ["the same in a spread", "test/tooling/t538-fault-race.test.ts", add("start({ ...{ command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }, ...options });")],
+    ["a start whose options are a member of its argument, without its check", "test/tooling/t538-2b-serve.test.ts", swap("HOME: d, TMPDIR: tsxTmpdir(import.meta.url, d) }", "HOME: d, TMPDIR: d }")],
     ["an environment around the checked one", "test/tooling/t538-fault-race.test.ts", add("start({ worker: { command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }, env });")],
     ["a check under a computed name", "test/tooling/t538-fault-race.test.ts", add("spawn(TSX, [script], { env: { [name]: tsxTmpdir(import.meta.url, tmpdir()) } });")],
     ["an environment beside the checked one", "test/tooling/t538-fault-race.test.ts", add("start({ command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }, { env });")],

@@ -3,12 +3,13 @@
  * child is sealed only when no inherited one, in any case, is left beside the sealed values.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { E2ECliFixture } from "./e2e-cli.js";
 import { npmSealedEnv } from "./npm-sealed-env.js";
 
 const TEST_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -98,17 +99,24 @@ describe("npmSealedEnv", () => {
     expect(npmStarts("a.ts", `execFileSync("npm", ["test"], ${options}); // spawn("npm", [], { env: npm.env })`)).toEqual([env]);
   });
 
-  it("listing this file makes nothing in TMPDIR", () => {
-    const own = mkdtempSync(join(tmpdir(), "npm-list-"));
-    const npm = npmSealedEnv({ TMPDIR: own });
+  it("listing this file leaves nothing in TMPDIR and does not take its parent's HOME or NODE_OPTIONS", async () => {
+    const e2e = await E2ECliFixture.create();
     try {
-      const file = "test/helpers/npm-sealed-env.test.ts";
-      const listed = execFileSync("npx", ["vitest", "list", file], { cwd: join(TEST_DIR, ".."), encoding: "utf-8", env: npm.env });
+      const [own, theirs] = [join(e2e.root, "tmp"), join(e2e.root, "theirs")];
+      mkdirSync(own);
+      const made = statSync(own).mtimeMs;
+      // A listing runs the package's global setup, which makes directories in TMPDIR, removes them again, and reads the clients' files below HOME. Each of these two values would stop it.
+      mkdirSync(join(theirs, ".claude", "settings.json"), { recursive: true });
+      vi.stubEnv("HOME", theirs);
+      vi.stubEnv("NODE_OPTIONS", `--import=${join(theirs, "none.mjs")}`);
+      const [pkg, file] = [join(TEST_DIR, ".."), "test/helpers/npm-sealed-env.test.ts"];
+      const listed = execFileSync(process.execPath, [join(pkg, "node_modules", "vitest", "vitest.mjs"), "list", file], { cwd: pkg, encoding: "utf-8", env: e2e.minimalEnv({ PATH: process.env.PATH!, TMPDIR: own }) });
       expect(listed).toContain(`${file} > npmSealedEnv > `);
-      expect(readdirSync(own).filter((name) => name.startsWith("npm-"))).toEqual([]);
+      expect(readdirSync(own)).toEqual([]);
+      expect(statSync(own).mtimeMs, "the setup's directories came and went there").toBeGreaterThan(made);
     } finally {
-      npm.cleanup();
-      rmSync(own, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+      await e2e.cleanup();
     }
   }, 60_000);
 });

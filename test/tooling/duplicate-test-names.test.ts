@@ -3,7 +3,7 @@
  * environment and, on small packages of their own that hold a copy of the script, what it collects and how it ends.
  * They do not collect this whole package, which takes minutes.
  */
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -245,6 +245,17 @@ describe.skip("all of it", () => { it("inside", () => {}); });
     expect(r, r.stderr).toMatchObject({ status: 0, stdout: `${NAME}: 1 files, 1 tests, 0 duplicated names\n` });
     expect(said(r)).toEqual(readdirSync(p.tmp).map((left) => `the temp directory ${join(p.tmp, left)} was left in place: Error: in use`));
     expect(readdirSync(p.tmp)).toHaveLength(1);
+  }, 60_000);
+
+  it("refuses --collect from anyone but itself, before it loads Vitest", async () => {
+    const p = pkg({});
+    // Whoever looks for Vitest here ends with another reason.
+    unlinkSync(join(p.root, "node_modules", "vitest"));
+    const start = 'const [script, options] = process.argv.slice(1); const r = require("node:child_process").spawnSync(process.execPath, [script, "--collect"], JSON.parse(options)); process.stdout.write(r.output[3] ?? ""); process.exitCode = r.status;';
+    const from = (third: "pipe" | "ignore", env?: NodeJS.ProcessEnv) => p.run("-e", [start, p.script, JSON.stringify({ stdio: ["ignore", 1, 2, third], env })]);
+    const PATH = process.env.PATH!;
+    const results = await Promise.all([p.check(["--collect"]), p.check(["--collect", "test/a.test.ts"]), from("pipe"), from("pipe", { PATH, TMPDIR: p.tmp }), from("ignore", sealedListEnv(p.tmp, { PATH }))]);
+    expect(results).toEqual(results.map(() => ({ status: 2, stdout: "", stderr: `${NAME}: refused: --collect is for the process that this script starts itself\n` })));
   }, 60_000);
 
   it("a caller's coverage directory gets nothing of the collection, and one of this suite's own run nothing of what a row starts", async () => {

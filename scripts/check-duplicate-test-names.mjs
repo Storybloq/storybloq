@@ -14,10 +14,10 @@
 //   Exit 1: duplicates. One stdout line per duplicated name,
 //     "DUPLICATE <count> <file> > <full name>", sorted by file then name, then the summary line with the count.
 //   Exit 2: no verdict, and nothing on stdout. One stderr line for each reason, prefixed "check-duplicate-test-names: ":
-//     it was started inside a vitest process (it must not run beside the suite), an argument is not a test file of the
-//     package, a module or Vitest failed, the collected files are not exactly the ones asked for (without any: every
-//     test/**/*.test.ts outside test/fixtures), a file has no test, an entry is malformed, or the temp directory or the
-//     inventory could not be written.
+//     it was started inside a vitest process (it must not run beside the suite), or with --collect, which is for the
+//     process that it starts itself; an argument is not a test file of the package, a module or Vitest failed, the
+//     collected files are not exactly the ones asked for (without any: every test/**/*.test.ts outside test/fixtures), a
+//     file has no test, an entry is malformed, or the temp directory or the inventory could not be written.
 //   In these lines a line break that is part of a title or an argument is written as \n.
 //   What Vitest and the collected modules print goes to stderr.
 //   Environment: the collection gets PATH, LANG, TERM, TZ, SHELL, USER and LOGNAME from the caller and nothing else.
@@ -29,7 +29,7 @@
 //   There is no time limit. A caller that sets one has to stop the whole process group: the collection is a process of
 //   its own, and does not end with this one.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ import { fileURLToPath } from "node:url";
 const SELF = fileURLToPath(import.meta.url);
 const PKG = join(dirname(SELF), "..");
 const NAME = "check-duplicate-test-names";
-/** The first argument of the second process, which collects. For main() only: it does not seal anything itself. */
+/** The first argument of the second process, which collects. It seals nothing itself, so it goes on only when main() started it. */
 const COLLECT = "--collect";
 
 /** A test's full name as Vitest's JSON reporter writes it, where an empty test title adds nothing. */
@@ -130,8 +130,24 @@ function testFiles() {
   return inTest.filter((f) => f.endsWith(".test.ts") && !/^fixtures\/|(^|\/)node_modules\//.test(f)).map((f) => `test/${f}`);
 }
 
+/** Whether main() started this process: the environment is the sealed one of its HOME, and descriptor 3 takes output. */
+function startedByMain() {
+  try {
+    if (!Object.entries(sealedListEnv(process.env.HOME)).every(([name, value]) => process.env[name] === value)) return false;
+    // An empty write, and no stat: node 22.18 follows no link to a package while the last stat was of a socket.
+    writeSync(3, "");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** What the second process does: it collects the asked files, or all, and writes the listing to file descriptor 3. */
 async function collect(asked) {
+  if (!startedByMain()) {
+    process.exitCode = noVerdict([`refused: ${COLLECT} is for the process that this script starts itself`]);
+    return;
+  }
   const { createVitest } = await import("vitest/node");
   // Vitest keeps what a module prints through console to itself when it only collects, unless it is told not to take it.
   const vitest = await createVitest("test", { watch: false, maxWorkers: 4, disableConsoleIntercept: true });

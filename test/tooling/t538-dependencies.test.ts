@@ -22,11 +22,16 @@ const sha = (p: string): string => createHash("sha256").update(readFileSync(p)).
 const put = (p: string, text: string): void => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); };
 const pkg = (name: string, extra: Record<string, unknown> = {}): string => `${JSON.stringify({ name, version: "1.0.0", private: true, ...extra }, null, 2)}\n`;
 
-/** A lockfile for `dir` from its package.json, written by npm offline (its packages are local folders). */
+/**
+ * A lockfile for `dir` from its package.json, written by npm offline (its packages are local folders). npm switches
+ * node's compile cache on, which lives in TMPDIR: without one of its own it would be the shared /tmp.
+ */
 function lock(dir: string, home: string): void {
   const npm = join(dirname(process.execPath), "npm");
+  const temp = join(home, "tmp");
+  mkdirSync(temp, { recursive: true });
   const r = spawnSync(npm, ["install", "--package-lock-only", "--ignore-scripts", "--offline", "--no-audit", "--no-fund"], {
-    cwd: dir, encoding: "utf-8", env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, npm_config_cache: join(home, "cache") },
+    cwd: dir, encoding: "utf-8", env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: temp, npm_config_cache: join(home, "cache") },
   });
   expect(r.status, r.stderr).toBe(0);
 }

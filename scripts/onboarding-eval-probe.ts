@@ -14,6 +14,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REQUEST_MAX_BYTES } from "./onboarding-eval-review.js";
@@ -150,6 +151,7 @@ export interface ProbeReportOptions { readonly deadlineMs?: number; readonly scr
  * link anywhere at or below it is refused, anchors the folder around the read, reads the leaf without following
  * it, and prints a bounded copy. The collector runs in its own group under a deadline; one past it, one that
  * fails or one whose stop is not confirmed is a problem, never a report. An absent report is `report: null`.
+ * TMPDIR is this process's own: without one tsx reads and fills its compile cache in the shared /tmp.
  */
 export async function readProbeReport(path: string, o: ProbeReportOptions = {}): Promise<{ readonly report: Buffer | null; readonly problem: string | null }> {
   let dir: string;
@@ -162,7 +164,7 @@ export async function readProbeReport(path: string, o: ProbeReportOptions = {}):
   const cap = 4 * REQUEST_MAX_BYTES;
   const r = await runInGroup({
     command: process.execPath, args: [...(o.execArgv ?? ["--import", "tsx"]), o.script ?? join(PKG, "scripts", "onboarding-eval-collect.ts"), "probe-report", dir, basename(path)], cwd: PKG,
-    env: { PATH: "/usr/bin:/bin", LANG: "C" }, timeoutMs: deadlineMs, stdin: Buffer.alloc(0),
+    env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir(), LANG: "C" }, timeoutMs: deadlineMs, stdin: Buffer.alloc(0),
     onStdout: (c) => { len += c.length; if (len <= cap) out.push(c); },
   });
   if (r.timedOut) return { report: null, problem: `probe: the report collector passed its ${deadlineMs} ms deadline and was stopped` };

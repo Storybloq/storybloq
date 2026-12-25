@@ -118,11 +118,13 @@ const PLAN = [
 
 /**
  * The environment for this file's `npm pack` children: the fixture's HOME and config dirs, npm's cache, user and
- * global config inside the fixture, offline, no update notifier, so npm writes nothing outside it.
+ * global config and its TMPDIR (where it keeps node's compile cache) inside the fixture, offline, no update
+ * notifier, so npm writes nothing outside it.
  */
 function npmEnv(): Record<string, string> {
   return e2e.minimalEnv({
     PATH: process.env.PATH ?? "",
+    TMPDIR: e2e.root,
     npm_config_cache: join(e2e.root, "npm-cache"),
     npm_config_userconfig: join(e2e.root, "npmrc"),
     npm_config_globalconfig: join(e2e.root, "npmrc-global"),

@@ -305,6 +305,13 @@ describe("8 step 3: the report is read through the collector, never followed", (
     expect(r).toEqual({ report: null, problem: "probe: the report collector passed its 1500 ms deadline and was stopped" });
   }, 30_000);
 
+  it("the collector gets this process's temp directory, so tsx leaves the shared /tmp alone", async () => {
+    const t = targets();
+    const marker = join(tmp(), "tmpdir");
+    await readProbeReport(join(t.reportDir, "probe-x.json"), { script: collectorScript(`writeFileSync(${JSON.stringify(marker)}, process.env.TMPDIR ?? "not set");`) });
+    expect(readFileSync(marker, "utf-8")).toBe(tmpdir());
+  });
+
   it.each(refused)("the Codex wrapper: a %s at the report path fails the probe, though a passing report is there to follow", async (kind, re) => {
     const t = targets();
     const problems = await codexProbe({ codexBin: "/usr/bin/false", node: process.execPath, targets: t, env: {}, deadlineMs: 30_000,

@@ -4,16 +4,20 @@
 // entries and deletes the folder an older tsx used. So this file is plain JavaScript, and in this order it
 //   1. finds the system's per-user temporary directory without reading TMPDIR, and refuses one that sits below a client
 //      or ledger directory, or that is too long for the sockets the suite opens (socket-budget.mjs);
-//   2. makes one private directory in it, and proves that the system's own spelling of the path leads there;
-//   3. runs the gate under tsx's loader with that directory as TMPDIR, and removes it when the gate returns.
-// A refusal is "release-gate: NOT STARTED: <why>" on stderr and exit status 3, with nothing left behind.
+//   2. makes one private directory in it, writes its own process id there, and proves that the system's own spelling of
+//      the path leads there;
+//   3. runs the gate under tsx's loader with that directory as TMPDIR. The gate takes the directory over as its first
+//      step (adoptGateRoot), which leaves the sign that it started;
+//   4. removes the directory when the gate returns, if it is still the one it made.
+// A refusal, or a gate that ended without that sign, is "release-gate: NOT STARTED: <why>" on stderr and exit status 3,
+// with nothing left behind.
 //
 // RESIDUAL (T-570 slice 3, ruling U2): there is no signal supervisor. When the gate or this process is ended by a
 // signal the directory is LEFT, possibly with running children. The run's first line names it, and the operator removes
 // it after checking that no child remains. A run ended before that line leaves one without naming it: s and six
 // characters. A later run never touches an earlier run's directory.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdirLimit } from "./socket-budget.mjs";
@@ -22,10 +26,14 @@ const PKG = fileURLToPath(new URL("../..", import.meta.url));
 const LOADER = join(PKG, "node_modules", "tsx", "dist", "loader.mjs");
 /** The suite's TMPDIR inside the root. Both names are short: every byte comes out of the room its sockets have. */
 const SUITE = "t";
+/** The file in the root that carries the launcher's process id, and its name once the gate has taken the root over. */
+const [GIVEN, TAKEN] = ["launcher.pid", "taken.pid"];
 
-const realOrNull = (p) => {
+/** The real path of the directory `p` leads to, or null. */
+const realDirOrNull = (p) => {
   try {
-    return realpathSync(p);
+    const real = realpathSync(p);
+    return statSync(real).isDirectory() ? real : null;
   } catch {
     return null;
   }
@@ -42,8 +50,8 @@ export function systemTempDir() {
     const g = spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf-8", env: { PATH: "/usr/bin:/bin" }, timeout: 10_000 });
     alias = g.status === 0 ? g.stdout.trim().replace(/\/+$/, "") : "";
   }
-  const real = isAbsolute(alias) ? realOrNull(alias) : null;
-  return real !== null && statSync(real).isDirectory() ? { alias, real } : null;
+  const real = isAbsolute(alias) ? realDirOrNull(alias) : null;
+  return real === null ? null : { alias, real };
 }
 
 /** The first of `dir` and its ancestors that holds a .claude or .story directory, or null. */
@@ -67,8 +75,21 @@ function unusable(system, limit) {
 
 const limitOf = (system) => (system === null ? 0 : tmpdirLimit({ uid: process.geteuid(), ...system }));
 
+/** Removes the directory `made`, found at `root`. Anything else at that path stays, and so does one that will not go: then `say` names it. */
+function remove(root, made, say) {
+  try {
+    const now = lstatSync(root);
+    if (now.dev !== made?.dev || now.ino !== made.ino) return say(`${root} is not the directory this run made: it is NOT removed`);
+    rmSync(root, { recursive: true, force: true });
+  } catch (e) {
+    say(`${root} could not be removed: ${e.message}`);
+  }
+}
+
 /**
  * Runs the TypeScript file `entry` under tsx's loader in a temporary directory of its own; returns the exit status.
+ * The status is the gate's own only when the directory carries the sign that the gate took it over: an entry that does
+ * not load ends with 1 and one that does nothing ends with 0, and neither is a verdict.
  * `system` and `limit` are for the tests, which run it in a directory that stands in for the system's.
  */
 export function launch({ entry, args = [], cwd = PKG, env = process.env, system = systemTempDir(), limit = limitOf(system) }) {
@@ -83,43 +104,65 @@ export function launch({ entry, args = [], cwd = PKG, env = process.env, system 
   } catch (e) {
     return notStarted(`no directory could be made in ${system.real}: ${e.message}`);
   }
-  const tmpdir = `${system.alias}/${basename(root)}`;
-  if (realOrNull(tmpdir) !== root) {
-    rmdirSync(root);
-    return notStarted(`${tmpdir} does not lead to ${root}, the directory just made`);
-  }
-  const r = spawnSync(process.execPath, ["--import", pathToFileURL(LOADER).href, entry, ...args], {
-    cwd,
-    stdio: "inherit",
-    env: { ...env, TMPDIR: tmpdir, RELEASE_GATE_ROOT: root, RELEASE_GATE_INHERITED_TMPDIR: JSON.stringify(env.TMPDIR ?? null) },
-  });
-  if (r.signal) {
-    say(`ended by ${r.signal}: ${root} is LEFT; remove it by hand once no child of the run remains`);
-    return 3;
-  }
+  let made;
+  let keep = false;
   try {
-    rmSync(root, { recursive: true, force: true });
+    made = lstatSync(root);
+    writeFileSync(join(root, GIVEN), String(process.pid));
+    const tmpdir = `${system.alias}/${basename(root)}`;
+    if (realDirOrNull(tmpdir) !== root) return notStarted(`${tmpdir} does not lead to ${root}, the directory just made`);
+    const r = spawnSync(process.execPath, ["--import", pathToFileURL(LOADER).href, entry, ...args], {
+      cwd,
+      stdio: "inherit",
+      env: { ...env, TMPDIR: tmpdir, RELEASE_GATE_ROOT: root, RELEASE_GATE_INHERITED_TMPDIR: JSON.stringify(env.TMPDIR ?? null) },
+    });
+    if (r.signal) {
+      keep = true;
+      say(`ended by ${r.signal}: ${root} is LEFT; remove it by hand once no child of the run remains`);
+      return 3;
+    }
+    if (r.error) return notStarted(`node could not be started: ${r.error.message}`);
+    if (!existsSync(join(root, TAKEN))) return notStarted(`it ended with status ${r.status} and there is no sign in ${root} that the gate took it over`);
+    return r.status;
   } catch (e) {
-    say(`${root} could not be removed: ${e.message}`);
+    return notStarted(`the launch failed: ${e.message}`);
+  } finally {
+    if (!keep) remove(root, made, say);
   }
-  return r.status ?? notStarted(`node could not be started: ${r.error?.message}`);
 }
 
 /**
  * The directory `launch` made for this process, or why there is none. The gate takes nothing else, so it cannot run on
- * a TMPDIR it inherited. `tmpdir` is the suite's, in the system's spelling; createScenario makes it.
+ * a TMPDIR it inherited, in a directory that was there before, or in the one an interrupted run left. What launch
+ * checked is checked again, and the directory must carry the process id of this process's parent: only the launch that
+ * started this process can have written it. Taking the directory over is the last step, and it works once; a refusal
+ * changes nothing. `tmpdir` is the suite's, in the system's spelling; createScenario makes it.
  */
-export function adoptGateRoot(env = process.env, system = systemTempDir()) {
+export function adoptGateRoot(env = process.env, system = systemTempDir(), limit = limitOf(system)) {
+  const refuse = (why) => ({ refused: `${why}; start the gate with scripts/release-gate/run.mjs` });
+  const problem = unusable(system, limit);
+  if (problem !== null) return refuse(problem);
   const root = env.RELEASE_GATE_ROOT ?? "";
   const name = basename(root);
-  try {
-    const inherited = JSON.parse(env.RELEASE_GATE_INHERITED_TMPDIR ?? "");
-    if (/^s[A-Za-z0-9]{6}$/.test(name) && root === join(system.real, name) && env.TMPDIR === `${system.alias}/${name}` && realOrNull(env.TMPDIR) === root) {
-      const tmpdir = `${env.TMPDIR}/${SUITE}`;
-      return { root, tmpdir, bytes: Buffer.byteLength(tmpdir), limit: limitOf(system), inherited };
-    }
-  } catch {
-    // Not started by launch: the refusal below.
+  if (!/^s[A-Za-z0-9]{6}$/.test(name) || root !== join(system.real, name) || env.TMPDIR !== `${system.alias}/${name}` || realDirOrNull(env.TMPDIR) !== root) {
+    return refuse("this process has no temporary directory of its own");
   }
-  return { refused: "this process has no temporary directory of its own; start the gate with scripts/release-gate/run.mjs" };
+  let inherited;
+  try {
+    inherited = JSON.parse(env.RELEASE_GATE_INHERITED_TMPDIR ?? "");
+  } catch {
+    // Neither a path nor null: refused below.
+  }
+  if (inherited !== null && typeof inherited !== "string") return refuse("the inherited TMPDIR was not recorded");
+  try {
+    const { uid, mode } = lstatSync(root);
+    if (uid !== process.geteuid() || (mode & 0o077) !== 0) return refuse(`${root} is not private to this user`);
+    const given = readFileSync(join(root, GIVEN), "utf-8");
+    if (given !== String(process.ppid)) return refuse(`${root} was made by process ${given}, not by this one's parent`);
+    renameSync(join(root, GIVEN), join(root, TAKEN));
+  } catch (e) {
+    return refuse(`${root} was not made for this process: ${e.message}`);
+  }
+  const tmpdir = `${env.TMPDIR}/${SUITE}`;
+  return { root, tmpdir, bytes: Buffer.byteLength(tmpdir), limit, inherited };
 }

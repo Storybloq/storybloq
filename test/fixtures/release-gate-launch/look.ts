@@ -1,16 +1,28 @@
-// T-570 slice 3 (1b): run-main.ts for the tests. Prints what it was given, then ends with the status or signal named,
-// after making a directory of the second name that cannot be emptied.
-import { chmodSync, mkdirSync, readdirSync } from "node:fs";
+// T-570 slice 3 (1b): run-main.ts for the tests. Prints what it was given, takes its directory over as the gate does,
+// and ends with the status or signal named. A second name says what it does to that directory first: "stuck" makes a
+// part of it that cannot be emptied; "moved" and "link" put another directory, or a link to one, in its place.
+import { chmodSync, mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { adoptGateRoot } from "../../../scripts/release-gate/launch.mjs";
 
-const { TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR } = process.env;
-process.stdout.write(JSON.stringify({ TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR, inside: readdirSync(TMPDIR!), beside: readdirSync(dirname(RELEASE_GATE_ROOT!)) }));
+const { TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR } = process.env as Record<string, string>;
+const root = RELEASE_GATE_ROOT!;
+const system = { real: dirname(root), alias: dirname(TMPDIR!) };
+process.stdout.write(JSON.stringify({ TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR, inside: readdirSync(TMPDIR!), beside: readdirSync(system.real) }));
+const taken = adoptGateRoot(process.env, system, 1000);
+if ("refused" in taken) throw new Error(taken.refused);
 // tsx expires its cache and deletes its old folder a moment after it starts. Give it that moment.
 await new Promise((r) => setTimeout(r, 200));
-const [, , end, stuck] = process.argv as [string, string, string, string?];
-if (stuck !== undefined) {
-  mkdirSync(join(TMPDIR!, stuck, "in"), { recursive: true });
-  chmodSync(join(TMPDIR!, stuck), 0o500);
+const [, , end, change] = process.argv as [string, string, string, string?];
+if (change === "stuck") {
+  mkdirSync(join(root, change, "in"), { recursive: true });
+  chmodSync(join(root, change), 0o500);
+} else if (change !== undefined) {
+  renameSync(root, join(system.real, "kept"));
+  const other = change === "link" ? join(dirname(system.real), "other") : root;
+  mkdirSync(other);
+  writeFileSync(join(other, "keep.txt"), "keep");
+  if (change === "link") symlinkSync(other, root);
 }
 if (end.startsWith("SIG")) process.kill(process.pid, end as NodeJS.Signals);
 else process.exit(Number(end));

@@ -267,18 +267,19 @@ export function writeReport(dir: string, report: GateReport, extra: { decoys: Re
 }
 
 /**
- * The gate, inside the temporary directory launch.mjs made for this process (T-570 slice 3, 1b); launch.mjs also
- * removes it, whatever happens here. `system` and `runners` are for the tests.
+ * The gate, inside the temporary directory launch.mjs made for this process (T-570 slice 3, 1b). Taking it over comes
+ * first: that is how launch.mjs knows that the gate started, and it removes the directory whatever happens here.
+ * `system`, `limit` and `runners` are for the tests.
  */
-export async function main(argv: readonly string[], pkgDir: string, opts: { system?: ReturnType<typeof systemTempDir>; runners?: typeof liveRunners } = {}): Promise<number> {
+export async function main(argv: readonly string[], pkgDir: string, opts: { system?: ReturnType<typeof systemTempDir>; limit?: number; runners?: typeof liveRunners } = {}): Promise<number> {
   const notStarted = (why: string): number => {
     process.stderr.write(`release-gate: NOT STARTED: ${why}\n`);
     return 3;
   };
+  const gateRoot = adoptGateRoot(process.env, opts.system, opts.limit);
+  if ("refused" in gateRoot) return notStarted(gateRoot.refused);
   const o = parseGateArgs(argv, pkgDir);
   if ("refused" in o) return notStarted(o.refused);
-  const gateRoot = adoptGateRoot(process.env, opts.system);
-  if ("refused" in gateRoot) return notStarted(gateRoot.refused);
   let s: Scenario;
   try {
     s = createScenario(`gate-${o.phase}`, process.env, { gateRoot });

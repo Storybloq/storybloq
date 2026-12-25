@@ -7,23 +7,26 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isInside } from "../../scripts/release-gate/evidence.js";
-import { createScenario, scenarioEnv, writeShim } from "../../scripts/release-gate/isolate.js";
-import { adoptGateRoot, clientAncestor, systemTempDir, type GateRoot, type SystemTemp } from "../../scripts/release-gate/launch.mjs";
+import { createScenario, fileHashes, scenarioEnv, writeShim } from "../../scripts/release-gate/isolate.js";
+import { clientAncestor, systemTempDir, type GateRoot, type SystemTemp } from "../../scripts/release-gate/launch.mjs";
 import { tmpdirLimit } from "../../scripts/release-gate/socket-budget.mjs";
 import type { GateReport } from "../../scripts/release-gate/contract.js";
 
 const PKG = fileURLToPath(new URL("../..", import.meta.url));
 const FIXTURES = join(PKG, "test", "fixtures", "release-gate-launch");
-const [DRIVE, LOOK, GATE] = ["drive.mjs", "look.ts", "gate.ts"].map((f) => join(FIXTURES, f)) as [string, string, string];
+const [DRIVE, LOOK, GATE, TAKE] = ["drive.mjs", "look.ts", "gate.ts", "take.ts"].map((f) => join(FIXTURES, f)) as [string, string, string, string];
 const TSX_CACHE = `tsx-${process.geteuid!()}`;
 
 let area = "";
+let home = "";
 beforeAll(() => {
   area = mkdtempSync(join(systemTempDir()!.real, "rgl-"));
+  home = join(area, "home");
+  mkdirSync(home);
 });
 afterAll(() => rmSync(area, { recursive: true, force: true }));
 
@@ -37,9 +40,10 @@ function standIn(name = "a"): SystemTemp {
 }
 
 interface Ran { readonly status: number | null; readonly stdout: string; readonly stderr: string }
+/** A child whose home directory is a stand-in too: without one the gate finds the real one, and looks for evidence there. */
 function node(args: readonly string[], env: Record<string, string> = {}): Promise<Ran> {
   return new Promise((done, failed) => {
-    const child = spawn(process.execPath, [...args], { cwd: PKG, env: { PATH: process.env.PATH, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    const child = spawn(process.execPath, [...args], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
     let [stdout, stderr] = ["", ""];
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
@@ -47,10 +51,17 @@ function node(args: readonly string[], env: Record<string, string> = {}): Promis
     child.on("close", (status) => done({ status, stdout, stderr }));
   });
 }
-/** One launch in a process of its own. The stand-ins are longer than the real limit allows, so `limit` is out of the way. */
-const launched = (o: { system: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number }, env?: Record<string, string>) =>
-  node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit: 1000, ...o })], env);
+/** The stand-ins are longer than the real limit allows, so the limit is out of the way. */
+const limit = 1000;
+/** One launch in a process of its own, in which the functions of node:fs named in `failing` fail. */
+const launched = (o: { system?: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number; env?: Record<string, string> }, env?: Record<string, string>, failing: string[] = []) =>
+  node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit, ...o }), ...failing], env);
 const NOT_STARTED = "release-gate: NOT STARTED: ";
+/** The gate fixture's arguments: where it runs, and reports and evidence beside the stand-in directory. */
+const gateArgs = (system: SystemTemp, used?: true) => {
+  const beside = dirname(system.real);
+  return { reports: join(beside, "reports"), evidence: join(beside, "evidence"), args: [JSON.stringify({ system, limit, used }), "--phase", "pre-bump", "--report", join(beside, "reports"), "--evidence", join(beside, "evidence")] };
+};
 
 describe("launch: one directory, made before tsx starts and removed after the gate returns", { timeout: 120_000 }, () => {
   it("the gate runs with that directory as TMPDIR, tsx keeps its cache there, and nothing else is added beside it", async () => {
@@ -60,7 +71,7 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     const saw = JSON.parse(r.stdout) as Record<string, string> & { inside: string[]; beside: string[] };
     const name = basename(saw.RELEASE_GATE_ROOT!);
     expect(name).toMatch(/^s[A-Za-z0-9]{6}$/);
-    expect(saw).toMatchObject({ RELEASE_GATE_ROOT: join(system.real, name), TMPDIR: `${system.alias}/${name}`, inside: [TSX_CACHE], beside: [name] });
+    expect(saw).toMatchObject({ RELEASE_GATE_ROOT: join(system.real, name), TMPDIR: `${system.alias}/${name}`, inside: ["launcher.pid", TSX_CACHE], beside: [name] });
     expect(readdirSync(system.real)).toEqual([]);
   });
 
@@ -69,7 +80,7 @@ describe("launch: one directory, made before tsx starts and removed after the ga
   it.each([
     ["a run that completes", { args: ["0"] }, 0],
     ["a run the gate refuses", { args: ["3"] }, 3],
-    ["a run whose entry does not load", { entry: join(FIXTURES, "none.ts") }, 1],
+    ["a run whose entry does not load", { entry: join(FIXTURES, "none.ts") }, 3],
     ["a run refused before tsx starts", { limit: 10 }, 3],
   ])("%s leaves everything that was beside its directory", async (_name, o, status) => {
     const system = standIn();
@@ -104,10 +115,27 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     expect(r).toMatchObject({ status: 2, stderr: expect.stringContaining(`release-gate: ${saw.RELEASE_GATE_ROOT} could not be removed: `) });
   });
 
-  it("a gate that never started is 3, and nothing is left", async () => {
+  it.each([["another directory", "moved"], ["a link to another directory", "link"]])("%s in its place is not removed, and the run says so", async (_name, change) => {
     const system = standIn();
-    const r = await launched({ system, cwd: join(area, "nowhere") });
-    expect(r).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}node could not be started: `) });
+    const r = await launched({ system, args: ["0", change] });
+    const root = (JSON.parse(r.stdout) as { RELEASE_GATE_ROOT: string }).RELEASE_GATE_ROOT;
+    expect(r).toMatchObject({ status: 3, stderr: expect.stringContaining(`release-gate: ${root} is not the directory this run made: it is NOT removed\n`) });
+    expect(readFileSync(join(root, "keep.txt"), "utf-8")).toBe("keep");
+    expect(lstatSync(root).isSymbolicLink()).toBe(change === "link");
+    expect(readdirSync(system.real).sort()).toEqual(["kept", basename(root)]);
+  });
+
+  /** The gate takes its directory over as its first step. Whatever ends before that has run no row, whatever its status. */
+  it.each<[string, Parameters<typeof launched>[0], string, string[]?]>([
+    ["node cannot be started", { cwd: "/no/such/directory" }, "node could not be started: "],
+    ["node refuses the arguments", { args: ["a\0b"] }, "the launch failed: "],
+    ["the process id cannot be written", {}, "the launch failed: writeFileSync was made to fail", ["writeFileSync"]],
+    ["something loaded before the entry fails", { env: { PATH: process.env.PATH!, NODE_OPTIONS: "--import=file:///no/such/module.mjs" } }, "it ended with status 1 "],
+    ["the entry does not load", { entry: join(FIXTURES, "none.ts") }, "it ended with status 1 "],
+    ["the entry does nothing and ends well", { entry: join(PKG, "scripts", "release-gate", "socket-budget.mjs") }, "it ended with status 0 "],
+  ])("a gate that never started is 3, and nothing is left: %s", async (_name, o, why, failing) => {
+    const system = standIn();
+    expect(await launched({ system, ...o }, {}, failing)).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}${why}`) });
     expect(readdirSync(system.real)).toEqual([]);
   });
 });
@@ -142,6 +170,12 @@ describe("launch refuses, and makes nothing", { timeout: 120_000 }, () => {
     expect(r).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}no directory could be made in ${gone}: ENOENT`) });
   });
 
+  it("a system directory that is gone when it is looked at", async () => {
+    // The real system directory, so the limit is one nothing can meet.
+    const r = await launched({ limit: 1 }, {}, ["statSync"]);
+    expect(r).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}the system temporary directory could not be resolved`) });
+  });
+
   it("a checkout without tsx", async () => {
     const bare = join(dirname(standIn().real), "scripts", "release-gate");
     mkdirSync(bare, { recursive: true });
@@ -169,6 +203,18 @@ describe("launch refuses, and makes nothing", { timeout: 120_000 }, () => {
     expect(await refused({ real: system.real, alias: other.alias })).toMatch(/ does not lead to .*, the directory just made\n$/);
     expect(readdirSync(other.real)).toEqual([]);
   });
+
+  it("such an alias when the directory cannot be removed either: both are said, and the directory is named", async () => {
+    const [system, other] = [standIn(), standIn()];
+    const r = await launched({ system: { real: system.real, alias: other.alias } }, {}, ["rmSync", "rmdirSync"]);
+    const root = join(system.real, readdirSync(system.real)[0]!);
+    expect(r).toMatchObject({ status: 3, stdout: "" });
+    expect(r.stderr.split("\n")).toEqual([
+      `${NOT_STARTED}${other.alias}/${basename(root)} does not lead to ${root}, the directory just made`,
+      `release-gate: ${root} could not be removed: rmSync was made to fail`,
+      "",
+    ]);
+  });
 });
 
 describe("the system's directory is found without TMPDIR", () => {
@@ -193,42 +239,94 @@ describe("the system's directory is found without TMPDIR", () => {
   });
 });
 
-/** The gate root as `launch` leaves it for the gate. */
-function rootIn(system: SystemTemp): { env: Record<string, string>; root: string } {
+/** A directory of the kind launch makes, and an environment that names it. No launch made it. */
+function rootIn(system: SystemTemp, files: Record<string, string> = {}): { env: Record<string, string>; root: string } {
   const root = mkdtempSync(join(system.real, "s"));
+  for (const [f, content] of Object.entries(files)) writeFileSync(join(root, f), content);
   return { root, env: { RELEASE_GATE_ROOT: root, TMPDIR: `${system.alias}/${basename(root)}`, RELEASE_GATE_INHERITED_TMPDIR: "null" } };
+}
+/** What createScenario needs of a gate root. Only a launch gives a real one. */
+function gateRootIn(system: SystemTemp): GateRoot {
+  const { root, env } = rootIn(system);
+  return { root, tmpdir: `${env.TMPDIR}/t`, bytes: 0, limit: 0, inherited: null };
 }
 
 describe("the gate runs only in the directory launch made for it", { timeout: 120_000 }, () => {
-  it("adopts it, and refuses every start that has none", () => {
+  /** Why adoptGateRoot refuses each thing take.ts changes. Everything else about the directory is as launch made it. */
+  const [NONE, INHERITED, PRIVATE] = ["this process has no temporary directory of its own;", "the inherited TMPDIR was not recorded;", " is not private to this user;"];
+  const REFUSED: Record<string, string> = {
+    "no root": NONE,
+    "a root that is gone": NONE,
+    "a root in another directory": NONE,
+    "a link to a root in another directory": NONE,
+    "a name launch does not give": NONE,
+    "the root in its other spelling": NONE,
+    "a spelling that leads to another directory": NONE,
+    "the inherited TMPDIR recorded as undefined": INHERITED,
+    "the inherited TMPDIR recorded as ": INHERITED,
+    "the inherited TMPDIR recorded as {": INHERITED,
+    "the inherited TMPDIR recorded as 7": INHERITED,
+    "the inherited TMPDIR recorded as {}": INHERITED,
+    "no system directory": "the system temporary directory could not be resolved ",
+    "one byte over the limit": " bytes and the limit is ",
+    "no limit given": " bytes and the limit is LIMIT: ",
+    "a system directory below .claude": "/.claude; the gate will not run its suite below a client or ledger directory",
+    "a root of mode 740": PRIVATE,
+    "a root of mode 701": PRIVATE,
+    "a root of another user": PRIVATE,
+    "a root made for another process": " was made by process 1, not by this one's parent;",
+    "a root that does not say who it was made for": " was not made for this process: ENOENT",
+  };
+
+  it("takes it once, and nothing that differs from it in one thing; a refusal uses nothing up", async () => {
     const system = standIn();
-    const { env, root } = rootIn(system);
-    const tmpdir = `${system.alias}/${basename(root)}/t`;
-    expect(adoptGateRoot(env, system)).toEqual({ root, tmpdir, bytes: Buffer.byteLength(tmpdir), limit: tmpdirLimit({ uid: process.geteuid!(), ...system }), inherited: null });
-    const other = rootIn(standIn());
-    mkdirSync(join(system.real, "long-name"));
-    symlinkSync(other.root, join(system.real, basename(other.root)));
-    for (const [why, bad] of Object.entries({
-      "no root": { RELEASE_GATE_ROOT: undefined },
-      "a root in another directory": other.env,
-      "a link to a root in another directory": { RELEASE_GATE_ROOT: other.root, TMPDIR: `${system.alias}/${basename(other.root)}` },
-      "a directory launch does not name": { RELEASE_GATE_ROOT: join(system.real, "long-name"), TMPDIR: `${system.alias}/long-name` },
-      "a TMPDIR that is not the root": { TMPDIR: system.alias },
-      "a root that is gone": { RELEASE_GATE_ROOT: join(system.real, "sAAAAAA"), TMPDIR: `${system.alias}/sAAAAAA` },
-      "no word on the inherited TMPDIR": { RELEASE_GATE_INHERITED_TMPDIR: undefined },
-    })) expect(adoptGateRoot({ ...env, ...bad }, system), why).toEqual({ refused: expect.stringContaining("scripts/release-gate/run.mjs") });
-    expect(adoptGateRoot(env, null)).toEqual({ refused: expect.any(String) });
+    const r = await launched({ system, entry: TAKE, args: [] });
+    expect(r).toMatchObject({ status: 0, stderr: "" });
+    const saw = JSON.parse(r.stdout) as { refusals: object; before: string[]; taken: GateRoot; after: string[]; again: object };
+    const budget = tmpdirLimit({ uid: process.geteuid!(), ...system });
+    expect(saw.refusals).toEqual(Object.fromEntries(Object.entries(REFUSED).map(([what, why]) => [what, { refused: expect.stringContaining(why.replace("LIMIT", String(budget))) }])));
+    for (const { refused } of Object.values(saw.refusals) as { refused: string }[]) expect(refused).toMatch(/; start the gate with scripts\/release-gate\/run\.mjs$/);
+    const name = basename(saw.taken.root);
+    const tmpdir = `${system.alias}/${name}/t`;
+    expect(saw.taken).toEqual({ root: join(system.real, name), tmpdir, bytes: Buffer.byteLength(tmpdir), limit: Buffer.byteLength(tmpdir), inherited: null });
+    expect(saw).toMatchObject({ before: ["launcher.pid", TSX_CACHE], after: ["taken.pid", TSX_CACHE], again: { refused: expect.stringContaining(" was not made for this process: ENOENT") } });
   });
 
-  it("the gate started without launch, or in a root already used, is refused before any row", async () => {
+  it.each<[string, string, (system: SystemTemp) => Promise<{ env: Record<string, string>; root: string }>]>([
+    ["with nothing that says where", NONE, async (system) => ({ ...rootIn(system), env: {} })],
+    ["in a directory that was there before, every value matching", " was not made for this process: ENOENT", async (system) => rootIn(system, { "keep.txt": "keep" })],
+    ["in one made for another process", " was made by process 1, not by this one's parent;", async (system) => rootIn(system, { "launcher.pid": "1" })],
+    ["in the one an interrupted run left, which has no directory for the suite", " was not made for this process: ENOENT", async (system) => {
+      const { RELEASE_GATE_ROOT: root, TMPDIR } = JSON.parse((await launched({ system, args: ["SIGKILL"] })).stdout) as Record<string, string>;
+      return { root: root!, env: { RELEASE_GATE_ROOT: root!, TMPDIR: TMPDIR!, RELEASE_GATE_INHERITED_TMPDIR: "null" } };
+    }],
+  ])("started without launch %s, the gate is refused before any row and changes nothing there", async (_name, why, make) => {
     const system = standIn();
+    const { env, root } = await make(system);
     const loader = pathToFileURL(join(PKG, "node_modules", "tsx", "dist", "loader.mjs")).href;
-    const used = rootIn(system);
-    mkdirSync(join(used.root, "t"));
-    const direct = (env: Record<string, string>) => node(["--import", loader, GATE, JSON.stringify(system), "--phase", "pre-bump", "--report", join(area, "none")], env);
-    expect(await direct({ TMPDIR: used.env.TMPDIR! })).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}this process has no temporary directory of its own`) });
-    expect(await direct(used.env)).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(`${NOT_STARTED}no scenario could be made in ${used.root}: EEXIST`) });
-    expect(existsSync(join(area, "none"))).toBe(false);
+    const contents = () => [readdirSync(root, { recursive: true }).sort(), fileHashes(root)];
+    const before = contents();
+    const { args, reports, evidence } = gateArgs(system);
+    // tsx keeps no cache here, so whatever is new in that directory is the gate's doing.
+    expect(await node(["--import", loader, GATE, ...args], { TSX_DISABLE_CACHE: "1", ...env })).toMatchObject({ status: 3, stdout: "", stderr: expect.stringContaining(why) });
+    expect(contents()).toEqual(before);
+    expect([reports, evidence].map((d) => existsSync(d))).toEqual([false, false]);
+  });
+
+  it("a gate that refuses its arguments has started: its own reason is the only one given", async () => {
+    const system = standIn();
+    const r = await launched({ system, entry: GATE, args: [...gateArgs(system).args, "--phase", "nope"] });
+    expect(r).toEqual({ status: 3, stdout: "", stderr: `${NOT_STARTED}--phase must be pre-bump, candidate or registry\n` });
+    expect(readdirSync(system.real)).toEqual([]);
+  });
+
+  it("a scenario that cannot be made is refused before any row, and nothing is left", async () => {
+    const system = standIn();
+    const { args, reports } = gateArgs(system, true);
+    const r = await launched({ system, entry: GATE, args });
+    expect(r).toMatchObject({ status: 3, stdout: "", stderr: expect.stringMatching(/^release-gate: NOT STARTED: no scenario could be made in .*: EEXIST.*\n$/) });
+    expect(existsSync(reports)).toBe(false);
+    expect(readdirSync(system.real)).toEqual([]);
   });
 
   it("launch replaces a root left in the environment, and leaves that directory alone", async () => {
@@ -241,7 +339,7 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
 
   it("one root serves one scenario: it lives inside, hands every child the short TMPDIR, and a second is refused", () => {
     const system = standIn();
-    const gateRoot = adoptGateRoot(rootIn(system).env, system) as GateRoot;
+    const gateRoot = gateRootIn(system);
     const s = createScenario("one", { ...process.env, TMPDIR: "/elsewhere" }, { gateRoot });
     expect(dirname(s.root)).toBe(gateRoot.root);
     expect(s.env.TMPDIR).toBe(gateRoot.tmpdir);
@@ -252,7 +350,7 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
 
   it("containment is by real path under either spelling: inside is inside, a link out and a longer name are not", () => {
     const system = standIn();
-    const gateRoot = adoptGateRoot(rootIn(system).env, system) as GateRoot;
+    const gateRoot = gateRootIn(system);
     const s = createScenario("both", process.env, { gateRoot });
     const aliased = (p: string) => p.replace(system.real, system.alias);
     mkdirSync(join(s.root, "bin"));
@@ -285,11 +383,14 @@ describe("the run says where its temporary files are", { timeout: 120_000 }, () 
     mkdirSync(poisoned, { recursive: true });
     mkdirSync(join(dirname(poisoned), ".claude"));
     const here = (v: string) => v.replace("POISONED", poisoned);
-    const reports = join(dirname(system.real), "reports");
-    const r = await launched({ system, entry: GATE, args: [JSON.stringify(system), "--phase", "pre-bump", "--report", reports] }, Object.fromEntries(Object.entries(given).map(([k, v]) => [k, here(v)])));
+    const { reports, evidence, args } = gateArgs(system);
+    const r = await launched({ system, entry: GATE, args }, Object.fromEntries(Object.entries(given).map(([k, v]) => [k, here(v)])));
     expect(r).toMatchObject({ status: 0, stderr: "" });
     const [json, md] = readdirSync(reports).sort().map((f) => readFileSync(join(reports, f), "utf-8")) as [string, string];
-    const t = (JSON.parse(json) as GateReport).tempRoot!;
+    const report = JSON.parse(json) as GateReport;
+    for (const row of report.rows) expect(row.detail).toEqual([evidence, home]);
+    expect([evidence, home].map((p) => isInside(p, area))).toEqual([true, true]);
+    const t = report.tempRoot!;
     const tmpdir = `${system.alias}/${basename(t.root)}/t`;
     expect(t).toMatchObject({ root: join(system.real, basename(t.root)), tmpdir, bytes: Buffer.byteLength(tmpdir), inherited: (given as { TMPDIR?: string }).TMPDIR === undefined ? null : here((given as { TMPDIR: string }).TMPDIR) });
     const line = `TMPDIR for the suite: ${tmpdir} (${t.bytes} bytes, at most ${t.limit}); inherited TMPDIR, never used: ${here(says)}`;

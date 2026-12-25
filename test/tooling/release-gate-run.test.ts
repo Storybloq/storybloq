@@ -5,12 +5,13 @@
  * a fixture. No whole package runs here; the registry is never contacted.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { createScenario, disposeScenario, fileHashes, runInScenario, type Scenario } from "../../scripts/release-gate/isolate.js";
+import { systemTempDir } from "../../scripts/release-gate/launch.mjs";
 import { rowsFor, type GateReport, type RowResult } from "../../scripts/release-gate/contract.js";
 import {
   CLIENT_CHECK_KINDS, EXCEPTIONS_KIND, readAcceptedExceptions, REAL_BOARD_KIND, rowOwnerEvidence, sha256,
@@ -88,16 +89,33 @@ describe("the entry refuses before running anything", () => {
     expect(r.stdout).toBe("");
   }, 180_000);
 
-  it("run.mjs (1b): with a poisoned inherited TMPDIR, a launch leaves that directory EMPTY", () => {
-    const s = scenario();
-    const poisoned = join(s.root, "Developer", "work", "tmp");
-    mkdirSync(join(s.root, "Developer", ".claude"), { recursive: true });
+  it("run.mjs (1b): with a poisoned TMPDIR, in this process too, nothing is made there or beside it, not even for a moment", () => {
+    // Found the way the launcher finds it: a scenario() is made below TMPDIR, which is the directory this row is about.
+    const own = mkdtempSync(join(systemTempDir()!.real, "rgl-"));
+    dirs.push(own);
+    const parent = join(own, "Developer");
+    const poisoned = join(parent, "work", "tmp");
+    mkdirSync(join(parent, ".claude"), { recursive: true });
     mkdirSync(poisoned, { recursive: true });
-    const r = spawnSync(process.execPath, [join(PKG, "scripts", "release-gate", "run.mjs"), "--phase", "registry", "--version", "1.20.0"], { cwd: PKG, env: { ...s.env, TMPDIR: poisoned }, encoding: "utf-8", timeout: 120_000 });
-    // The refused start runs run-main.ts under tsx, so the loader did start and compile.
-    expect(r.status).toBe(3);
-    expect(r.stderr).toMatch(/NOT STARTED: the registry phase contacts the npm registry/);
-    expect(readdirSync(poisoned)).toEqual([]);
+    // A directory's time changes when an entry comes or goes, so one that is made and removed again is seen as well.
+    const state = () => ["", ...(readdirSync(parent, { recursive: true }) as string[]).sort()].map((p) => `${p} ${lstatSync(join(parent, p), { bigint: true }).mtimeNs}`);
+    const before = state();
+    expect(before.map((x) => x.split(" ")[0])).toEqual(["", ".claude", "work", "work/tmp"]);
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = poisoned;
+    try {
+      const home = join(own, "home");
+      mkdirSync(home);
+      const r = spawnSync(process.execPath, [join(PKG, "scripts", "release-gate", "run.mjs"), "--phase", "registry", "--version", "1.20.0"], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir() }, encoding: "utf-8", timeout: 120_000 });
+      // The refused start runs run-main.ts under tsx, so the loader did start and compile.
+      expect(r.status).toBe(3);
+      expect(r.stderr).toMatch(/NOT STARTED: the registry phase contacts the npm registry/);
+      expect(tmpdir()).toBe(poisoned);
+      expect(state()).toEqual(before);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
   }, 180_000);
 });
 

@@ -12,7 +12,7 @@
  * malformed or partial report is a failure, never a pass.
  */
 import { randomBytes, createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -142,7 +142,8 @@ export interface ProbeTargets { readonly roots: readonly string[]; readonly outs
 export const PROBE_REPORT_DEADLINE_MS = 30_000;
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-export interface ProbeReportOptions { readonly deadlineMs?: number; readonly script?: string; readonly execArgv?: readonly string[] }
+/** `scratch`: the collector's own directory, which stays the caller's. Without one a private directory is made for the read. */
+export interface ProbeReportOptions { readonly deadlineMs?: number; readonly script?: string; readonly execArgv?: readonly string[]; readonly scratch?: string }
 
 /**
  * The report, read by the collector process (`probe-report`), never here: the sandboxed process writes into the
@@ -151,7 +152,9 @@ export interface ProbeReportOptions { readonly deadlineMs?: number; readonly scr
  * link anywhere at or below it is refused, anchors the folder around the read, reads the leaf without following
  * it, and prints a bounded copy. The collector runs in its own group under a deadline; one past it, one that
  * fails or one whose stop is not confirmed is a problem, never a report. An absent report is `report: null`.
- * TMPDIR is this process's own: without one tsx reads and fills its compile cache in the shared /tmp.
+ * HOME and TMPDIR are a directory of the collector's own, never this process's TMPDIR, which can be a measured or a
+ * shared one: tsx expires its cache there and deletes the folder an older tsx used. One made for the read is removed
+ * when the collector's stop is confirmed, and left when it is not.
  */
 export async function readProbeReport(path: string, o: ProbeReportOptions = {}): Promise<{ readonly report: Buffer | null; readonly problem: string | null }> {
   let dir: string;
@@ -162,11 +165,13 @@ export async function readProbeReport(path: string, o: ProbeReportOptions = {}):
   const out: Buffer[] = [];
   let len = 0;
   const cap = 4 * REQUEST_MAX_BYTES;
+  const own = o.scratch ?? mkdtempSync(join(tmpdir(), "t538-report-"));
   const r = await runInGroup({
     command: process.execPath, args: [...(o.execArgv ?? ["--import", "tsx"]), o.script ?? join(PKG, "scripts", "onboarding-eval-collect.ts"), "probe-report", dir, basename(path)], cwd: PKG,
-    env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir(), LANG: "C" }, timeoutMs: deadlineMs, stdin: Buffer.alloc(0),
+    env: { PATH: "/usr/bin:/bin", HOME: own, TMPDIR: own, LANG: "C" }, timeoutMs: deadlineMs, stdin: Buffer.alloc(0),
     onStdout: (c) => { len += c.length; if (len <= cap) out.push(c); },
   });
+  if (o.scratch === undefined && r.cleanup === "confirmed") rmSync(own, { recursive: true, force: true });
   if (r.timedOut) return { report: null, problem: `probe: the report collector passed its ${deadlineMs} ms deadline and was stopped` };
   if (r.cleanup !== "confirmed") return { report: null, problem: "probe: the report collector's stop was not confirmed" };
   if (r.exitCode !== 0) return { report: null, problem: `probe: the report collector failed (${r.spawnError ?? r.exitCode ?? r.signal})` };

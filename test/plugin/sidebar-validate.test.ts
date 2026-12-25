@@ -3,7 +3,7 @@ import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { CALLS, EVENTS, CLIENT_API_VERSION } from "../../plugins/storybloq/hooks/client-api.js";
 import { MOD_VERSION } from "../../plugins/storybloq/hooks/sidebar.js";
-import { CLAUDE_PATH_ENV, claudeValidate, locateClaude, resolveClaude } from "../helpers/claude-validate.js";
+import { claudeVersion, locateClaude, validateWith } from "../helpers/claude-validate.js";
 import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 /**
@@ -18,8 +18,8 @@ import { E2ECliFixture } from "../helpers/e2e-cli.js";
  * being read-only.
  *
  * The scan is static and needs no session, no network and no authentication,
- * but it does need the client on PATH. Where it is absent (a CI box with no
- * Claude Code) the check cannot run and says so rather than passing quietly.
+ * but it does need the client. Where it is absent (a CI box with no Claude
+ * Code) the check cannot run and says so rather than passing quietly.
  */
 
 const PLUGIN_DIR = join(__dirname, "..", "..", "plugins", "storybloq");
@@ -61,17 +61,15 @@ const FORBIDDEN_CALLS = ["$.fs.write", "$.process.run", "$.mcp.call"];
  * still have passed.
  *
  * T-577 B: the client is the named one (ISS-1408: STORYBLOQ_TEST_CLAUDE, else
- * the claude beside node), started only inside the describe's beforeAll, with
- * the fixture's HOME and an empty CLAUDE_CONFIG_DIR the fixture owns; never the
- * developer's ~/.claude or ~/.claude.json. Validation needs no login.
+ * the claude beside node), chosen once, when the file is collected, and started
+ * only inside the describe's beforeAll, with the fixture's HOME and an empty
+ * CLAUDE_CONFIG_DIR the fixture owns; never the developer's ~/.claude or
+ * ~/.claude.json. Validation needs no login.
  */
 function clientEnv(fx: E2ECliFixture): NodeJS.ProcessEnv {
   const configDir = join(fx.root, "claude-config");
   mkdirSync(configDir, { recursive: true });
-  const named: Record<string, string> = { PATH: process.env.PATH ?? "", CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" };
-  const chosen = process.env[CLAUDE_PATH_ENV];
-  if (chosen !== undefined) named[CLAUDE_PATH_ENV] = chosen;
-  return fx.minimalEnv(named);
+  return fx.minimalEnv({ PATH: process.env.PATH ?? "", CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" });
 }
 
 /**
@@ -182,14 +180,11 @@ export function pinVerdict(installedText: string, pinText: string, strict: boole
 
 // Located without starting it: collecting this file launches nothing (T-577 B).
 const located = locateClaude(process.env);
-const available = located.found;
 
 describe("sidebar Mod contract, as the client scans it (T-508)", () => {
-  if (!available) {
-    it("needs the claude client on PATH to read the contract", () => {
-      expect.fail(
-        "claude is not on PATH, so `claude plugin validate` cannot be run and the Mod's hooks and calls are unchecked",
-      );
+  if (!located.found) {
+    it("needs the claude client to read the contract", () => {
+      expect.fail(`${located.reason}, so \`claude plugin validate\` cannot be run and the Mod's hooks and calls are unchecked`);
     });
     return;
   }
@@ -200,10 +195,9 @@ describe("sidebar Mod contract, as the client scans it (T-508)", () => {
   beforeAll(async () => {
     e2e = await E2ECliFixture.create();
     const env = clientEnv(e2e);
-    const claude = resolveClaude(env);
-    if (!claude.found) throw new Error(claude.reason);
-    version = claude.version;
-    output = claudeValidate(PLUGIN_DIR, env);
+    // No minimum version here: the pin row below is the one that judges the version, and the pin may be older than it.
+    version = claudeVersion(located.path, env);
+    output = validateWith({ path: located.path, version }, PLUGIN_DIR, env);
   });
   afterAll(async () => {
     await e2e?.cleanup();

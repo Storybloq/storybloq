@@ -2,15 +2,18 @@
  * ISS-1408: `claude plugin validate`, run against one named client so that a
  * stale claude earlier on PATH can never stand in for it. The client is
  * STORYBLOQ_TEST_CLAUDE when set (an absolute path), else the claude installed
- * beside the node running the tests; PATH is never searched. Its version is
- * read before validation, and the same path is then executed. A failure names
- * the path, its version and what validate printed, since a bare execFileSync
- * failure reports only "Command failed".
+ * beside the node running the tests; PATH is never searched. Its links are
+ * resolved, and it must be in an installation this suite already runs code
+ * from (installations, below); that same file is then executed. Its version is
+ * read before validation. A failure names the path, its version and what
+ * validate printed, since a bare execFileSync failure reports only "Command
+ * failed".
  */
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * The version this suite was proven against, not a researched minimum: the
@@ -21,16 +24,19 @@ export const MIN_CLAUDE_VERSION = "2.1.303";
 
 export const CLAUDE_PATH_ENV = "STORYBLOQ_TEST_CLAUDE";
 
-export type ClaudeResolution =
-  | { readonly found: true; readonly path: string; readonly version: string }
-  | { readonly found: false; readonly reason: string };
+export interface Claude {
+  readonly path: string;
+  readonly version: string;
+}
+type NotFound = { readonly found: false; readonly reason: string };
+export type ClaudeResolution = (Claude & { readonly found: true }) | NotFound;
 
 function firstLine(text: string): string {
   return text.split("\n").find((line) => line.trim().length > 0)?.trim() ?? "";
 }
 
 function atLeast(version: string, floor: string): boolean {
-  const a = version.split(".").map(Number);
+  const a = version.split(".").map((part) => parseInt(part, 10));
   const b = floor.split(".").map(Number);
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return (a[i] ?? 0) > (b[i] ?? 0);
   return true;
@@ -46,52 +52,81 @@ function executable(path: string): boolean {
 }
 
 /**
- * Names the client WITHOUT starting it (T-577 B): STORYBLOQ_TEST_CLAUDE when set, else the claude beside node; an
- * existence and execute-bit check only, so a probe at collection launches nothing. Every problem but "nothing found"
- * throws, as resolveClaude does.
+ * Where a client may be: the directory of the node running the tests, the packages npm installed for that node, and
+ * this package's own node_modules (where a client of one version can be installed for a run). An override is
+ * inherited, so it could lead anywhere, a real ~/.claude included.
  */
-export function locateClaude(env: NodeJS.ProcessEnv, nodePath: string = process.execPath): { readonly found: true; readonly path: string } | { readonly found: false; readonly reason: string } {
-  const configured = env[CLAUDE_PATH_ENV];
-  const besideNode = join(dirname(nodePath), "claude");
-  let path: string;
-  if (configured !== undefined && configured !== "") {
-    if (!isAbsolute(configured)) throw new Error(`${CLAUDE_PATH_ENV} must be an absolute path, got "${configured}"`);
-    if (!executable(configured)) throw new Error(`${CLAUDE_PATH_ENV}=${configured} is not an executable file`);
-    path = configured;
-  } else if (existsSync(besideNode)) {
-    if (!executable(besideNode)) throw new Error(`${besideNode} is not an executable file`);
-    path = besideNode;
-  } else {
-    return { found: false, reason: `no claude: ${CLAUDE_PATH_ENV} is unset and ${besideNode} does not exist (PATH is not searched)` };
-  }
-  return { found: true, path };
+function installations(nodePath: string): readonly string[] {
+  const bin = dirname(nodePath);
+  return [bin, join(bin, "..", "lib", "node_modules"), join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules")];
+}
+
+function inside(dir: string, realPath: string): boolean {
+  if (!existsSync(dir)) return false;
+  const rel = relative(realpathSync(dir), realPath);
+  return rel !== "" && !isAbsolute(rel) && rel.split(sep)[0] !== "..";
 }
 
 /**
- * Names the client to run. Not found only when the variable is unset and no
- * claude sits beside node; every other problem throws, so a misconfigured or
- * outdated client fails loudly instead of being skipped or replaced.
+ * Names the client WITHOUT starting it (T-577 B): STORYBLOQ_TEST_CLAUDE when set, else the claude beside node, links
+ * resolved. It only looks at the file, so a probe at collection launches nothing. Every problem but "nothing found"
+ * throws, as resolveClaude does.
+ */
+export function locateClaude(env: NodeJS.ProcessEnv, nodePath: string = process.execPath): { readonly found: true; readonly path: string } | NotFound {
+  const configured = env[CLAUDE_PATH_ENV];
+  const besideNode = join(dirname(nodePath), "claude");
+  let named = besideNode;
+  let label = besideNode;
+  if (configured !== undefined && configured !== "") {
+    if (!isAbsolute(configured)) throw new Error(`${CLAUDE_PATH_ENV} must be an absolute path, got "${configured}"`);
+    named = configured;
+    label = `${CLAUDE_PATH_ENV}=${configured}`;
+  } else if (!existsSync(besideNode)) {
+    return { found: false, reason: `no claude: ${CLAUDE_PATH_ENV} is unset and ${besideNode} does not exist (PATH is not searched)` };
+  }
+  if (!existsSync(named)) throw new Error(`${label} is not an executable file`);
+  const path = realpathSync(named);
+  const allowed = installations(nodePath);
+  if (!allowed.some((dir) => inside(dir, path))) throw new Error(`${label} leads to ${path}, outside the installations this suite runs code from (${allowed.join(", ")})`);
+  if (!executable(path)) throw new Error(`${label} is not an executable file`);
+  return { found: true, path };
+}
+
+/** Starts the located client for its version line; throws unless that identifies Claude Code. Which versions will do is the caller's rule. */
+export function claudeVersion(path: string, env: NodeJS.ProcessEnv): string {
+  const run = spawnSync(path, ["--version"], { encoding: "utf8", env });
+  const line = firstLine(run.stdout ?? "");
+  if (run.error !== undefined || run.status !== 0 || !/^\d+\.\d+\.\d+ \(Claude Code\)$/.test(line)) {
+    throw new Error(`${path} --version did not identify Claude Code (exit ${run.status}): "${line}"`);
+  }
+  return line;
+}
+
+/**
+ * Names the client to run, at least MIN_CLAUDE_VERSION. Not found only when the
+ * variable is unset and no claude sits beside node; every other problem throws,
+ * so a misconfigured or outdated client fails loudly instead of being skipped
+ * or replaced.
  */
 export function resolveClaude(env: NodeJS.ProcessEnv, nodePath: string = process.execPath): ClaudeResolution {
   const located = locateClaude(env, nodePath);
   if (!located.found) return located;
-  const path = located.path;
-  const run = spawnSync(path, ["--version"], { encoding: "utf8", env });
-  const line = firstLine(run.stdout ?? "");
-  const match = /^(\d+\.\d+\.\d+) \(Claude Code\)$/.exec(line);
-  if (run.error !== undefined || run.status !== 0 || match === null) {
-    throw new Error(`${path} --version did not identify Claude Code (exit ${run.status}): "${line}"`);
+  const version = claudeVersion(located.path, env);
+  if (!atLeast(version, MIN_CLAUDE_VERSION)) {
+    throw new Error(`${located.path} is Claude Code ${version.split(" ")[0]}, older than the ${MIN_CLAUDE_VERSION} this suite was proven against`);
   }
-  if (!atLeast(match[1]!, MIN_CLAUDE_VERSION)) {
-    throw new Error(`${path} is Claude Code ${match[1]}, older than the ${MIN_CLAUDE_VERSION} this suite was proven against`);
-  }
-  return { found: true, path, version: line };
+  return { ...located, version };
 }
 
 /** Returns validate's stdout on exit 0; throws an Error carrying the diagnostics otherwise. */
 export function claudeValidate(dir: string, env: NodeJS.ProcessEnv, nodePath: string = process.execPath): string {
   const claude = resolveClaude(env, nodePath);
   if (!claude.found) throw new Error(claude.reason);
+  return validateWith(claude, dir, env);
+}
+
+/** The same, with a client already chosen, whatever its version. */
+export function validateWith(claude: Claude, dir: string, env: NodeJS.ProcessEnv): string {
   const run = spawnSync(claude.path, ["plugin", "validate", dir], { encoding: "utf8", env });
   if (run.error === undefined && run.status === 0) return run.stdout;
   const exit = run.error !== undefined ? `spawn error ${run.error.message}` : run.status === null ? `signal ${run.signal}` : `exit ${run.status}`;

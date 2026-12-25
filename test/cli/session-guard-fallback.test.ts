@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,9 +41,9 @@ const ownTemp = () => mkdtempSync(join(tmpdir(), "n-"));
  * Runs npm or npx in the package under a fresh fixture: its HOME and config dirs, npm's cache, user and global config
  * inside it, offline, no update notifier, so nothing is written to the developer's ~/.npm (T-577 B). It also gets a
  * TMPDIR of its own, from `makeTemp`: without one tsx keeps its cache and opens its socket in the shared /tmp. `temp`
- * is what the run left there. The fixture goes whatever happens to that TMPDIR.
+ * is what the run left there. The fixture goes whatever happens to that TMPDIR, also when `remove` fails on it.
  */
-async function sealedNpm(command: "npm" | "npx", args: string[], makeTemp = ownTemp): Promise<{ out: string; temp: string[] }> {
+async function sealedNpm(command: "npm" | "npx", args: string[], makeTemp = ownTemp, remove = (dir: string): void => rmSync(dir, { recursive: true, force: true })): Promise<{ out: string; temp: string[] }> {
   const e2e = await E2ECliFixture.create();
   try {
     const temp = makeTemp();
@@ -60,7 +60,7 @@ async function sealedNpm(command: "npm" | "npx", args: string[], makeTemp = ownT
       const out = execFileSync(command, args, { cwd: pkgRoot, encoding: "utf-8", env });
       return { out, temp: readdirSync(temp) };
     } finally {
-      rmSync(temp, { recursive: true, force: true });
+      remove(temp);
     }
   } finally {
     await e2e.cleanup();
@@ -776,24 +776,18 @@ describe("session-guard-fallback.md is generated, not hand-maintained", () => {
   });
 
   it.each([
-    ["made", () => { throw new Error("no TMPDIR for this run"); }, "no TMPDIR for this run", []],
-    ["removed", () => {
-      const temp = ownTemp();
-      mkdirSync(join(temp, "shut", "in"), { recursive: true });
-      chmodSync(join(temp, "shut"), 0o000);
-      return temp;
-    }, "EACCES", [expect.stringMatching(/^n-/)]],
-  ])("the fixture is removed when the run's TMPDIR cannot be %s", async (_what, makeTemp, message, left) => {
+    ["made", () => { throw new Error("no TMPDIR for this run"); }, undefined, "no TMPDIR for this run", []],
+    ["removed", undefined, (dir: string) => { throw new Error(`EACCES: permission denied, rmdir ${dir}`); }, "EACCES", [expect.stringMatching(/^n-/)]],
+  ])("the fixture is removed when the run's TMPDIR cannot be %s", async (_what, makeTemp, remove, message, left) => {
     const own = mkdtempSync(join(tmpdir(), "own-"));
     const saved = process.env.TMPDIR;
     process.env.TMPDIR = own;
     try {
-      await expect(sealedNpm("npm", ["--version"], makeTemp)).rejects.toThrow(message);
+      await expect(sealedNpm("npm", ["--version"], makeTemp, remove)).rejects.toThrow(message);
       expect(readdirSync(own)).toEqual(left);
     } finally {
       if (saved === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = saved;
-      for (const name of readdirSync(own)) if (existsSync(join(own, name, "shut"))) chmodSync(join(own, name, "shut"), 0o700);
       rmSync(own, { recursive: true, force: true });
     }
   });

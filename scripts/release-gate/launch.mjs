@@ -8,15 +8,15 @@
 //      the path leads there;
 //   3. runs the gate under tsx's loader with that directory as TMPDIR. The gate takes the directory over as its first
 //      step (adoptGateRoot), which leaves the sign that it started, and records its status there as its last
-//      (recordStatus);
+//      (recordStatus), in a file whose name has this process's id;
 //   4. tries to remove the directory when the gate returns. One that cannot be removed is left and named on stderr. When
 //      what is at its path is no longer that directory, nothing is removed and stderr names the path.
-// The gate's status is passed on only when the directory is still at its path, with the sign and a record of that same
-// status in it. Each of these files counts only as a regular file: anything else that a row left at its name, such as a
-// link, is no sign and no record. A launch that does not get as far as starting node, and a gate that ended while the
-// directory still said that none had taken it over, is "release-gate: NOT STARTED: <why>" on stderr and exit status 3.
-// Any other end, but for the signal below, is no verdict, whatever the status says: "release-gate: INCOMPLETE: <what>"
-// on stderr and exit status 3, because rows may have run.
+// The gate's status is passed on only when the directory is still at its path, with the sign and, under this process's
+// id, a record of that same status in it. Each of these files counts only as a regular file: anything else that a row
+// left at its name, such as a link, is no sign and no record. A launch that does not get as far as starting node, and a
+// gate that ended while the directory still said that none had taken it over, is "release-gate: NOT STARTED: <why>" on
+// stderr and exit status 3. Any other end, but for the signal below, is no verdict, whatever the status says:
+// "release-gate: INCOMPLETE: <what>" on stderr and exit status 3, because rows may have run.
 //
 // The suite STARTS with TMPDIR inside that directory. A child that a test starts with an environment that leaves TMPDIR
 // out writes to the shared /tmp all the same: that is a defect of the test, and the gate does not detect it.
@@ -35,8 +35,10 @@ const PKG = fileURLToPath(new URL("../..", import.meta.url));
 const LOADER = join(PKG, "node_modules", "tsx", "dist", "loader.mjs");
 /** The suite's TMPDIR inside the root. Both names are short: every byte comes out of the room its sockets have. */
 const SUITE = "t";
-/** In the root: the file with the launcher's process id, its name once the gate has taken the root over, and the gate's status. */
-const [GIVEN, TAKEN, ENDED] = ["launcher.pid", "taken.pid", "status"];
+/** In the root: the file with the launcher's process id, and its name once the gate has taken the root over. */
+const [GIVEN, TAKEN] = ["launcher.pid", "taken.pid"];
+/** The file there with the gate's status. It is named after the launcher that waits for it: a status that a row left under another name is no record. */
+const recordFor = (launcher) => `status.${launcher}`;
 /** The most bytes read of any of them: more than a process id or a status has. */
 const LONGEST = 16;
 
@@ -102,7 +104,10 @@ function read(root, name) {
   try {
     if (!fstatSync(fd).isFile()) throw new Error(`${join(root, name)} is not a regular file`);
     const bytes = Buffer.alloc(LONGEST);
-    return bytes.toString("utf-8", 0, readSync(fd, bytes));
+    let had = 0;
+    // A read can give less than there is. Only at the end does it give nothing.
+    for (let got = 1; got > 0 && had < LONGEST; had += got) got = readSync(fd, bytes, had, LONGEST - had);
+    return bytes.toString("utf-8", 0, had);
   } finally {
     closeSync(fd);
   }
@@ -128,14 +133,14 @@ function remove(root, made, say) {
 }
 
 /**
- * The gate's last act: it leaves its status in the root it took over, for `launch` to hold its exit status against. It
- * writes a new file or none, and none when that root is no longer at its path. A status that cannot be recorded is no
- * verdict: stderr says why, and the gate ends with 3.
+ * The gate's last act: it leaves its status in the root it took over, for the `launch` that started this process to hold
+ * its exit status against. It writes a new file or none, and none when that root is no longer at its path. A status that
+ * cannot be recorded is no verdict: stderr says why, and the gate ends with 3.
  */
 export function recordStatus(taken, status) {
   try {
     if (!isStill(taken.root, taken)) throw new Error(`${taken.root} is no longer the directory the gate took over`);
-    writeFileSync(join(taken.root, ENDED), String(status), { flag: "wx" });
+    writeFileSync(join(taken.root, recordFor(process.ppid)), String(status), { flag: "wx" });
     return status;
   } catch (e) {
     process.stderr.write(`release-gate: the status ${status} could not be recorded: ${e.message}\n`);
@@ -146,8 +151,8 @@ export function recordStatus(taken, status) {
 /**
  * Runs the TypeScript file `entry` under tsx's loader in a temporary directory of its own; returns the exit status.
  * The process's own status is passed on only when the directory is still the one made here, the gate took it over, and it
- * recorded the same status there: 1 is also what an entry that does not load ends with, and any exception, and 0 what one
- * that does nothing ends with.
+ * recorded the same status there for this process: 1 is also what an entry that does not load ends with, and any
+ * exception, and 0 what one that does nothing ends with.
  * `system` and `limit` are for the tests, which run it in a directory that stands in for the system's.
  */
 export function launch({ entry, args = [], cwd = PKG, env = process.env, system = systemTempDir(), limit = limitOf(system) }) {
@@ -183,7 +188,7 @@ export function launch({ entry, args = [], cwd = PKG, env = process.env, system 
     let why = `${root} is no longer the directory this run made`;
     if (isStill(root, made)) {
       if (readOrNull(root, TAKEN) !== null) {
-        const recorded = readOrNull(root, ENDED);
+        const recorded = readOrNull(root, recordFor(process.pid));
         if (recorded === String(r.status)) return r.status;
         why = `the status it recorded: ${recorded || "none"}`;
       } else if (readOrNull(root, GIVEN) === String(process.pid)) {

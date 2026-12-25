@@ -9,7 +9,8 @@ import { adoptGateRoot, recordStatus, type GateRoot } from "../../../scripts/rel
 const { TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR } = process.env as Record<string, string>;
 const root = RELEASE_GATE_ROOT!;
 const system = { real: dirname(root), alias: dirname(TMPDIR!) };
-process.stdout.write(JSON.stringify({ TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR, inside: readdirSync(TMPDIR!), beside: readdirSync(system.real) }));
+const record = `status.${process.ppid}`;
+process.stdout.write(JSON.stringify({ TMPDIR, RELEASE_GATE_ROOT, RELEASE_GATE_INHERITED_TMPDIR, record, inside: readdirSync(TMPDIR!), beside: readdirSync(system.real) }));
 // tsx expires its cache and deletes its old folder a moment after it starts. Give it that moment.
 await new Promise((r) => setTimeout(r, 200));
 const [, , end, ...acts] = process.argv as [string, string, string, ...string[]];
@@ -29,6 +30,7 @@ const ACTS: Record<string, () => void> = {
     renameSync(join(root, "launcher.pid"), other);
     symlinkSync(other, join(root, "launcher.pid"));
   },
+  recorded: () => writeFileSync(join(other, record), "keep"),
   away: () => renameSync(root, kept),
   back: () => symlinkSync(kept, root),
   other: () => renameSync(other, root),

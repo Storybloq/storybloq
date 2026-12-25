@@ -356,7 +356,7 @@ describe("8 step 3: the report is read through the collector, never followed", (
 
   it("a directory that cannot be made is a problem, not an exception", async () => {
     const t = targets();
-    expect(await withEnv("TMPDIR", join(t.home, "none"), () => readProbeReport(join(t.reportDir, "probe-x.json")))).toEqual({ report: null, problem: "probe: the report collector could not be run: ENOENT" });
+    expect(await withEnv("TMPDIR", join(t.home, "none"), () => readProbeReport(join(t.reportDir, "probe-x.json")))).toEqual({ report: null, problem: "probe: the report could not be collected: ENOENT" });
   });
 
   it.each<[string, (path: string) => void, Buffer | null, string]>([
@@ -375,7 +375,7 @@ describe("8 step 3: the report is read through the collector, never followed", (
   it("a run that cannot be recorded for the driver is a problem, not an exception", async () => {
     const [t, inherited] = [targets(), tmp()];
     const read = await withEnv("TMPDIR", inherited, () => withEnv(GROUPS_FILE_ENV, join(t.home, "none", "groups"), () => readProbeReport(join(t.reportDir, "probe-x.json"))));
-    expect(read).toEqual({ report: null, problem: `probe: the report collector could not be run: ENOENT; probe: ${join(inherited, readdirSync(inherited)[0]!)} is left` });
+    expect(read).toEqual({ report: null, problem: `probe: the report could not be collected: ENOENT; probe: ${join(inherited, readdirSync(inherited)[0]!)} is left` });
   });
 
   it.each(refused)("the Codex wrapper: a %s at the report path fails the probe, though a passing report is there to follow", async (kind, re) => {

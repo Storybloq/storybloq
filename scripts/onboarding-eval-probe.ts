@@ -161,7 +161,7 @@ const reason = (err: unknown): string => (err as NodeJS.ErrnoException).code ?? 
  */
 export async function readProbeReport(path: string, o: ProbeReportOptions = {}): Promise<ProbeRead> {
   const made: { dir?: string; stopped?: boolean } = {};
-  const read = await collected(path, o, made).catch((err: unknown): ProbeRead => ({ report: null, problem: `probe: the report collector could not be run: ${reason(err)}` }));
+  const read = await collected(path, o, made).catch((err: unknown): ProbeRead => ({ report: null, problem: `probe: the report could not be collected: ${reason(err)}` }));
   if (made.dir === undefined) return read;
   let left = `probe: ${made.dir} is left`;
   if (made.stopped) {

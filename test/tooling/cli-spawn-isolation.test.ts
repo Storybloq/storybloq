@@ -167,12 +167,14 @@ describe("E2ECliFixture.env drops the redirecting variables from the inherited e
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_CONFIG_KEY_12: "a.b", GIT_CONFIG_VALUE_12: "c",
     GIT_CONFIG_PARAMETERS: "'core.hookspath'='/x'", GIT_CONFIG_GLOBAL: "/real/.gitconfig", GIT_CONFIG_SYSTEM: "/etc/gitconfig", GIT_CONFIG_NOSYSTEM: "0",
     GIT_CEILING_DIRECTORIES: "/real", GIT_NAMESPACE: "ns", GIT_ALTERNATE_OBJECT_DIRECTORIES: "/real/objects", GIT_EXEC_PATH: "/real/libexec", GIT_TEMPLATE_DIR: "/real/templates",
-    npm_config_cache: "/real/.npm", npm_config_userconfig: "/real/.npmrc", npm_config_globalconfig: "/real/etc/npmrc", npm_config_prefix: "/real/prefix", NPM_CONFIG_CACHE: "/real/.npm2",
+    npm_config_cache: "/real/.npm", npm_config_userconfig: "/real/.npmrc", npm_config_globalconfig: "/real/etc/npmrc", npm_config_prefix: "/real/prefix", NPM_CONFIG_CACHE: "/real/.npm2", NPM_CONFIG_UPDATE_NOTIFIER: "true", "npm_config_update-notifier": "true",
     XDG_STATE_HOME: "/real/state", XDG_DATA_HOME: "/real/data", XDG_CACHE_HOME: "/real/cache",
     // Not scrubbed, on purpose: git and session identity, and an unrelated npm setting.
     GIT_AUTHOR_NAME: "inherited author", CLAUDE_CODE_SESSION_ID: "inherited-session", npm_config_loglevel: "warn",
   };
   const kept = ["GIT_AUTHOR_NAME", "CLAUDE_CODE_SESSION_ID", "npm_config_loglevel"];
+  /** Dropped, then set by env() itself. */
+  const defaults = ["GIT_CONFIG_NOSYSTEM", "npm_config_update_notifier"];
   async function withAmbient(body: (f: E2ECliFixture) => void): Promise<void> {
     const f = await E2ECliFixture.create();
     const saved = Object.keys(ambient).map((k) => [k, process.env[k]] as const);
@@ -185,12 +187,12 @@ describe("E2ECliFixture.env drops the redirecting variables from the inherited e
     }
   }
 
-  it("an inherited value of every listed variable, GIT_CONFIG_KEY_n / VALUE_n and npm_config_* in any case, does not reach the child", () =>
+  it("an inherited value of every listed variable, GIT_CONFIG_KEY_n / VALUE_n and npm_config_* in any case or with - for _, does not reach the child", () =>
     withAmbient((f) => {
       const env = f.env();
-      const leaked = Object.keys(ambient).filter((k) => !kept.includes(k) && k in env && k !== "GIT_CONFIG_NOSYSTEM");
+      const leaked = Object.keys(ambient).filter((k) => !kept.includes(k) && k in env && !defaults.includes(k));
       expect(leaked).toEqual([]);
-      for (const k of INHERITED_SCRUB) if (k !== "GIT_CONFIG_NOSYSTEM") expect(k in env, k).toBe(false);
+      for (const k of INHERITED_SCRUB) if (!defaults.includes(k)) expect(k in env, k).toBe(false);
     }));
 
   it("an explicit override of a listed variable still reaches the child", () =>

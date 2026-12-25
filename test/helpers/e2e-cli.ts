@@ -33,8 +33,9 @@ export const PROTECTED_ENV_VARS = ["HOME", "USERPROFILE", "CODEX_HOME", "STORYBL
  * GIT_CONFIG_GLOBAL (core.hooksPath, merge drivers), git repository and exec redirection the escape list does not
  * cover, npm's config, cache and prefix (exported by `npm test` and pointing at the real ~/.npm and ~/.npmrc), and
  * the XDG state, data and cache directories. Git and session identity variables are deliberately NOT listed.
- * env() then sets GIT_CONFIG_NOSYSTEM=1 as a fixture default (an override wins), so the system config stays unread.
- * npm reads its config variables case-insensitively, so npm_config_* is matched in any case.
+ * env() then sets GIT_CONFIG_NOSYSTEM=1 as a fixture default (an override wins), so the system config stays unread,
+ * and npm_config_update_notifier=false the same way, so npm asks no registry for a newer npm.
+ * npm reads its config variables in any case and with - for _, so npm_config_* is matched in all those spellings.
  */
 export const INHERITED_SCRUB = [
   "GIT_CONFIG_COUNT",
@@ -51,15 +52,16 @@ export const INHERITED_SCRUB = [
   "npm_config_userconfig",
   "npm_config_globalconfig",
   "npm_config_prefix",
+  "npm_config_update_notifier",
   "XDG_STATE_HOME",
   "XDG_DATA_HOME",
   "XDG_CACHE_HOME",
 ] as const;
 const SCRUB_NAMES = new Set(INHERITED_SCRUB.map((k) => (k.startsWith("npm_config_") ? k.toLowerCase() : k)));
-/** True for an inherited variable env() drops: a listed name, npm_config_* in any case, or GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n. */
+/** True for an inherited variable env() drops: a listed name, an npm_config_* one in every spelling npm reads, or GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n. */
 export function isInheritedScrub(key: string): boolean {
   if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) return true;
-  if (key.toLowerCase().startsWith("npm_config_")) return SCRUB_NAMES.has(key.toLowerCase());
+  if (key.toLowerCase().startsWith("npm_config_")) return SCRUB_NAMES.has(key.toLowerCase().replaceAll("-", "_"));
   return SCRUB_NAMES.has(key);
 }
 

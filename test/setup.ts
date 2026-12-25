@@ -93,7 +93,9 @@ delete process.env.XDG_CONFIG_HOME;
 process.env.NO_UPDATE_NOTIFIER = "1";
 // npm's own update notifier is separate: any npm child spawned in process with the inherited environment (a product
 // `npm root -g` probe, an `npm test` baseline) would start an npm@latest check whenever the HOME's npm cache has no
-// fresh stamp. Off for the suite; a test that needs it sets it for its own child.
+// fresh stamp. Off for the suite; a test that needs it sets it for its own child. npm reads the name in any letter
+// case and with - for _, and takes the last one, so every inherited spelling is removed first.
+for (const name of Object.keys(process.env)) if (/^npm_config_update[-_]notifier$/i.test(name)) delete process.env[name];
 process.env.npm_config_update_notifier = "false";
 /**
  * Suite reliability: one real macrotask between tests. Vitest's runner moves from one synchronous test to the

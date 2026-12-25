@@ -5,6 +5,8 @@
  * file is the real setup.ts, started WITH the variables set, can show the
  * scrub is wired; the control run without the setup file shows the probe
  * would see them. Same scaffold as the ISS-1220 wiring test.
+ * The same two runs show it for npm's update notifier: the child's config
+ * gives its worker two other spellings of it before any setup file is read.
  */
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -27,6 +29,10 @@ const CHILD_RUN_MS = 60_000;
 const PROBE = `import { it, expect } from "vitest";
 const atLoad = [process.env.STORYBLOQ_PROJECT_ROOT, process.env.CLAUDESTORY_PROJECT_ROOT];
 process.env.CLAUDESTORY_PROJECT_ROOT = "/set-at-module-scope";
+const notifier = Object.entries(process.env).filter(([name]) => /^npm_config_update[-_]notifier$/i.test(name));
+it("has npm's update notifier off, in one spelling", () => {
+  expect(notifier).toEqual([["npm_config_update_notifier", "false"]]);
+});
 it("inherits no project root", () => {
   expect(atLoad).toEqual([undefined, undefined]);
   expect(process.env.STORYBLOQ_PROJECT_ROOT).toBeUndefined();
@@ -44,7 +50,7 @@ function runChild(setupFiles: string[]): { status: number | null; output: string
   writeFileSync(configPath, "[core]\n\tbare = false\n", "utf-8");
   writeFileSync(
     join(dir, "vitest.config.ts"),
-    `export default { test: { root: ${JSON.stringify(dir)}, include: ["probe.test.ts"], setupFiles: ${JSON.stringify(setupFiles)} } };\n`,
+    `export default { test: { root: ${JSON.stringify(dir)}, include: ["probe.test.ts"], env: { NPM_CONFIG_UPDATE_NOTIFIER: "true", "npm_config_update-notifier": "true" }, setupFiles: ${JSON.stringify(setupFiles)} } };\n`,
     "utf-8",
   );
   writeFileSync(join(dir, "probe.test.ts"), PROBE, "utf-8");
@@ -65,14 +71,17 @@ function runChild(setupFiles: string[]): { status: number | null; output: string
 }
 
 describe("ISS-1305 (D9): the suite never inherits a pen's board", () => {
-  it("a child run started with both project-root variables set sees neither at module load, before a test or between tests", () => {
+  it("a child run started with both project-root variables set sees neither at module load, before a test or between tests, and npm's update notifier is off", () => {
     const { status, output } = runChild([REAL_SETUP]);
     expect(status, output).toBe(0);
   }, CHILD_RUN_MS);
 
-  it("CONTROL: without the setup file the same probe sees the inherited board and fails", () => {
+  it("CONTROL: without the setup file the same probe sees the inherited board and the other spellings, and fails", () => {
     const { status, output } = runChild([]);
     expect(status, output).not.toBe(0);
     expect(output).toContain("inherits no project root");
+    // Only what the failed expectation received has these two.
+    expect(output).toContain("NPM_CONFIG_UPDATE_NOTIFIER");
+    expect(output).toContain("npm_config_update-notifier");
   }, CHILD_RUN_MS);
 });

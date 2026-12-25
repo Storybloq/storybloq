@@ -25,7 +25,7 @@ export const SOCKET_PATHS = [
   { file: "test/bus/codex-app-server.test.ts", dir: "/t489-ws-XXXXXX/app-server-control.sock", tsx: false, real: false },
   { file: "test/cli/session-guard-fallback.test.ts", dir: "/n-XXXXXX", tsx: true, real: false },
   { file: "test/core/project-lock.test.ts", dir: "", tsx: true, real: false },
-  { file: "test/skill/priming-cost.test.ts", dir: "", tsx: true, real: false },
+  { file: "test/skill/priming-cost.test.ts", dir: "/pc-XXXXXX", tsx: true, real: false },
   { file: "test/tooling/onboarding-eval-judge-runner.test.ts", dir: "/jr-XXXXXX/tmp", tsx: true, real: false },
   { file: "test/tooling/t538-2b-serve.test.ts", dir: "/t538-2b-srv-XXXXXX", tsx: true, real: false },
   { file: "test/tooling/t538-client-home.test.ts", dir: "/ch-XXXXXX/tmp", tsx: true, real: true },

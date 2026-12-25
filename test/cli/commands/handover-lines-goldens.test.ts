@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { initProject } from "../../../src/core/init.js";
 import { handleSessionResumePrompt } from "../../../src/cli/commands/session-compact.js";
 import { isolateEnv, runCli, callMcp, type IsolatedEnv } from "../../fixtures/handover-lineage/harness.js";
+import { bareSocketName } from "../../helpers/socket-room.js";
 
 // A passthrough of node:fs/promises whose readdir of one chosen folder adds
 // one name that does not exist, so "a listed handover is missing at read
@@ -163,7 +164,7 @@ async function special(kind: "dir" | "socket" | "symlink"): Promise<string> {
     process.chdir(dir);
     try {
       const server = createServer();
-      await new Promise<void>((r, j) => { server.once("error", j); server.listen(SPECIAL, () => r()); });
+      await new Promise<void>((r, j) => { server.once("error", j); server.listen(bareSocketName(SPECIAL), () => r()); });
       servers.push(server);
     } finally {
       process.chdir(prev);

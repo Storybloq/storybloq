@@ -17,8 +17,8 @@ export const WIDEST_PID = "9999999";
  * Every place a test of the package opens a socket below TMPDIR. `dir` is what the test adds to TMPDIR, six X standing
  * for the characters mkdtemp chooses. `tsx`: that directory is the TMPDIR of a tsx child, which adds its own folder and
  * socket; otherwise `dir` names the socket itself. `real`: the test resolves TMPDIR to its real path first.
- * Every call that starts tsx's command line or opens a socket passes its path through test/helpers/socket-room.ts, which
- * refuses one that has no entry here; the table's own test finds those calls and holds each of them to that.
+ * Every call that starts tsx's command line or opens such a socket passes its path through test/helpers/socket-room.ts,
+ * which refuses one that has no entry here; the table's own test finds those calls and holds each of them to that.
  */
 export const SOCKET_PATHS = [
   { file: "test/autonomous/cancellation-intent.test.ts", dir: "/sbq-XXXXXX", tsx: true, real: false },

@@ -329,7 +329,7 @@ describe("8 step 3: the report is read through the collector, never followed", (
     const read = await withEnv("TMPDIR", inherited, () => readProbeReport(at, { script, ...options(inherited) }));
     for (const f of kept) expect(existsSync(join(inherited, f)), f).toBe(true);
     const [home, dir, mode] = JSON.parse(readFileSync(saw, "utf-8")) as [string, string, number];
-    return { read, home, dir, mode, inherited, left: readdirSync(inherited).filter((n) => !n.startsWith("tsx")) };
+    return { read, home, dir, mode, inherited, left: readdirSync(inherited).filter((n) => !/^tsx/.test(n)) };
   }
 
   it("the collector's home and temporary files are in the directory its caller gives it, and that stays", async () => {

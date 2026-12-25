@@ -1,11 +1,11 @@
 /**
  * T-570 slice 3 (1b): holds the sockets that the tests open to the table from which the release gate counts how long
  * TMPDIR may be (scripts/release-gate/socket-budget.mjs). A test passes the TMPDIR of every child it starts under
- * tsx's command line, and the path of every socket it opens itself, through this file, and does so in the call that
- * starts the child or opens the socket, where nothing can replace it afterwards; release-gate-socket-budget.test.ts
- * finds those calls. A path the table does not have for that test is refused before anything starts: one more
- * directory, or the real spelling of TMPDIR where the table has the given one, takes bytes that nobody has counted,
- * and node cuts a socket path that is too long without an error.
+ * tsx's command line, and the path of every socket it opens itself below TMPDIR, through this file, and does so in the
+ * call that starts the child or opens the socket, where nothing can replace it afterwards;
+ * release-gate-socket-budget.test.ts finds those calls. A path the table does not have for that test is refused before
+ * anything starts: one more directory, or the real spelling of TMPDIR where the table has the given one, takes bytes
+ * that nobody has counted, and node cuts a socket path that is too long without an error.
  */
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,3 +40,9 @@ export const tsxTmpdir = (url: string, dir: string): string => counted(testFile(
 
 /** The path of a socket that the test opens itself. */
 export const openedSocket = (url: string, path: string): string => counted(testFile(url), false, path);
+
+/** The name of a socket that the test opens in its current directory: the system gets the name alone, so TMPDIR takes no room from it. */
+export function bareSocketName(name: string): string {
+  if (!/[\\/]/.test(name)) return name;
+  throw new Error(`${name} is not a bare name: a socket's path goes through openedSocket`);
+}

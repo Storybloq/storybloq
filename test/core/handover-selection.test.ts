@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:net";
 import { TailReader, readHandoverBody } from "../../src/core/handover-selection.js";
 import { appendLineage } from "../../src/core/handover-lineage.js";
+import { bareSocketName } from "../helpers/socket-room.js";
 
 const here = resolve(fileURLToPath(import.meta.url), "..");
 const SELECTION_SRC = resolve(here, "../../src/core/handover-selection.ts");
@@ -38,7 +39,7 @@ async function socketAt(name: string): Promise<void> {
   process.chdir(hdir);
   try {
     const server = createServer();
-    await new Promise<void>((r, j) => { server.once("error", j); server.listen(name, () => r()); });
+    await new Promise<void>((r, j) => { server.once("error", j); server.listen(bareSocketName(name), () => r()); });
     servers.push(server);
   } finally {
     process.chdir(prev);

@@ -77,7 +77,7 @@ async function withProxy(opts: Opts, body: (r: Rig) => Promise<void>): Promise<v
   };
   const sock = join(root, "s", "proxy.sock");
   const { limits, addresses: _a, dns: _d, sink: _s, ...rest } = opts;
-  const p = startProxy({ sockPath: openedSocket(import.meta.url, sock), logPath, allow: [good], plain: [], privateOk: true, expiryMs: 60_000, limits: { ...DEFAULT_LIMITS, ...limits }, lookup, exit: (c: number) => { exited = c; }, ...rest });
+  const p = startProxy({ logPath, allow: [good], plain: [], privateOk: true, expiryMs: 60_000, limits: { ...DEFAULT_LIMITS, ...limits }, lookup, exit: (c: number) => { exited = c; }, ...rest, sockPath: openedSocket(import.meta.url, sock) });
   await until(() => existsSync(sock));
   const logText = (): string => readFileSync(logPath, "utf8");
   try {

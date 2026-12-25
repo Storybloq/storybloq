@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isInside } from "../../scripts/release-gate/evidence.js";
@@ -40,10 +41,13 @@ function standIn(name = "a"): SystemTemp {
 }
 
 interface Ran { readonly status: number | null; readonly stdout: string; readonly stderr: string }
-/** A child whose home directory is a stand-in too: without one the gate finds the real one, and looks for evidence there. */
-function node(args: readonly string[], env: Record<string, string> = {}, timeout = 60_000): Promise<Ran> {
+/**
+ * A child whose home directory is a stand-in too: without one the gate finds the real one, and looks for evidence there.
+ * It has this process's temporary directory unless a row gives another, or `undefined` for a start without one.
+ */
+function node(args: readonly string[], env: NodeJS.ProcessEnv = {}, timeout = 60_000): Promise<Ran> {
   return new Promise((done, failed) => {
-    const child = spawn(process.execPath, [...args], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout });
+    const child = spawn(process.execPath, [...args], { cwd: PKG, env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir(), ...env }, stdio: ["ignore", "pipe", "pipe"], timeout });
     let [stdout, stderr] = ["", ""];
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
@@ -54,7 +58,7 @@ function node(args: readonly string[], env: Record<string, string> = {}, timeout
 /** The stand-ins are longer than the real limit allows, so the limit is out of the way. */
 const limit = 1000;
 /** One launch in a process of its own, in which the functions of node:fs named in `failing` fail (drive.mjs). An environment given for the gate gets the stand-in home as well. */
-const launched = (o: { system?: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number; env?: Record<string, string> }, env?: Record<string, string>, failing: string[] = [], timeout?: number) =>
+const launched = (o: { system?: SystemTemp | null; entry?: string; args?: string[]; cwd?: string; limit?: number; env?: Record<string, string> }, env?: NodeJS.ProcessEnv, failing: string[] = [], timeout?: number) =>
   node([DRIVE, JSON.stringify({ entry: LOOK, args: ["0"], limit, ...o, ...(o.env && { env: { HOME: home, ...o.env } }) }), ...failing], env, timeout);
 const NOT_STARTED = "release-gate: NOT STARTED: ";
 /** The gate fixture's arguments: where it runs, what else it does (gate.ts), and reports and evidence beside the stand-in directory. */
@@ -373,8 +377,8 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
     expect(saw.refusals).toEqual(Object.fromEntries(Object.entries(REFUSED).map(([what, why]) => [what, { refused: expect.stringContaining(why.replace("LIMIT", String(budget))) }])));
     for (const { refused } of Object.values(saw.refusals) as { refused: string }[]) expect(refused).toMatch(/; start the gate with scripts\/release-gate\/run\.mjs$/);
     const name = basename(saw.taken.root);
-    const tmpdir = `${system.alias}/${name}/t`;
-    expect(saw.taken).toEqual({ root: join(system.real, name), ...saw.made, tmpdir, bytes: Buffer.byteLength(tmpdir), limit: Buffer.byteLength(tmpdir), inherited: null });
+    const own = `${system.alias}/${name}/t`;
+    expect(saw.taken).toEqual({ root: join(system.real, name), ...saw.made, tmpdir: own, bytes: Buffer.byteLength(own), limit: Buffer.byteLength(own), inherited: tmpdir() });
     expect(saw).toMatchObject({ before: ["launcher.pid", TSX_CACHE], after: ["taken.pid", TSX_CACHE], again: { refused: expect.stringContaining(" was not made for this process: ENOENT") } });
   });
 
@@ -457,9 +461,11 @@ describe("the gate runs only in the directory launch made for it", { timeout: 12
 });
 
 describe("the run says where its temporary files are", { timeout: 120_000 }, () => {
-  it.each([
-    ["absent", {}, "not set"],
-    ["absent, with a stale record of an earlier one", { RELEASE_GATE_INHERITED_TMPDIR: '"/an/earlier/run"' }, "not set"],
+  // What TMPDIR the launcher itself starts with is what these rows are about, also none or an empty one. It is plain
+  // JavaScript that keeps no temporary file, and the gate it starts gets a directory of its own.
+  it.each<[string, NodeJS.ProcessEnv, string]>([
+    ["absent", { TMPDIR: undefined }, "not set"],
+    ["absent, with a stale record of an earlier one", { TMPDIR: undefined, RELEASE_GATE_INHERITED_TMPDIR: '"/an/earlier/run"' }, "not set"],
     ["empty", { TMPDIR: "" }, "empty"],
     ["below a .claude directory", { TMPDIR: "POISONED" }, '"POISONED"'],
     ["a directory that is gone", { TMPDIR: "/no/such/directory" }, '"/no/such/directory"'],
@@ -468,18 +474,18 @@ describe("the run says where its temporary files are", { timeout: 120_000 }, () 
     const poisoned = join(dirname(system.real), "work", "tmp");
     mkdirSync(poisoned, { recursive: true });
     mkdirSync(join(dirname(poisoned), ".claude"));
-    const here = (v: string) => v.replace("POISONED", poisoned);
+    const here = (v?: string) => v?.replace("POISONED", poisoned);
     const { reports, evidence, args } = gateArgs(system);
-    const r = await launched({ system, entry: GATE, args }, Object.fromEntries(Object.entries(given).map(([k, v]) => [k, here(v)])));
+    const r = await launched({ system, entry: GATE, args }, { ...given, TMPDIR: here(given.TMPDIR) });
     expect(r).toMatchObject({ status: 0, stderr: "" });
     const [json, md] = readdirSync(reports).sort().map((f) => readFileSync(join(reports, f), "utf-8")) as [string, string];
     const report = JSON.parse(json) as GateReport;
     for (const row of report.rows) expect(row.detail).toEqual([evidence, home]);
     expect([evidence, home].map((p) => isInside(p, area))).toEqual([true, true]);
     const t = report.tempRoot!;
-    const tmpdir = `${system.alias}/${basename(t.root)}/t`;
-    expect(t).toMatchObject({ root: join(system.real, basename(t.root)), tmpdir, bytes: Buffer.byteLength(tmpdir), inherited: (given as { TMPDIR?: string }).TMPDIR === undefined ? null : here((given as { TMPDIR: string }).TMPDIR) });
-    const line = `TMPDIR for the suite: ${tmpdir} (${t.bytes} bytes, at most ${t.limit}); inherited TMPDIR, never used: ${here(says)}`;
+    const own = `${system.alias}/${basename(t.root)}/t`;
+    expect(t).toMatchObject({ root: join(system.real, basename(t.root)), tmpdir: own, bytes: Buffer.byteLength(own), inherited: here(given.TMPDIR) ?? null });
+    const line = `TMPDIR for the suite: ${own} (${t.bytes} bytes, at most ${t.limit}); inherited TMPDIR, never used: ${here(says)}`;
     expect(r.stdout.split("\n").slice(0, 2)).toEqual([`release-gate: temporary root ${t.root} (removed when the gate returns; LEFT on a signal or kill: then remove it by hand once no child remains)`, `release-gate: ${line}`]);
     // The report is written while the directory still exists, so it says what will be done with it, never that it was.
     expect(md).toContain(`Temporary root ${t.root}: removed after the gate returns, or a line on stderr says why not; left when a signal ends the run. ${line}.\n`);

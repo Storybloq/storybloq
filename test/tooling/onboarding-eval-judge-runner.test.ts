@@ -955,7 +955,7 @@ describe("T-538 commit 4 (7.4): the judge's output is bounded in the group's dat
     let control: GroupControl | null = null;
     const feed = boundedFeed(into, limit, pendingMax, () => { events.push("limit"); control?.stop(); }, (n) => { events.push(`stall ${n}`); control?.stop(); });
     const r = await runInGroup({
-      command: process.execPath, args: PRODUCER, cwd: tmpdir(), env: { PATH: "/usr/bin:/bin" }, timeoutMs: 60_000, killGraceMs: 2_000,
+      command: process.execPath, args: PRODUCER, cwd: tmpdir(), env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir() }, timeoutMs: 60_000, killGraceMs: 2_000,
       onStdout: (c) => { fed += c.length; feed(c); maxPending = Math.max(maxPending, into.writableLength + into.readableLength); },
       onStderr: () => {},
       control: (c) => { control = c; },

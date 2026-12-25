@@ -46,7 +46,8 @@ let scratch: string;
 let home: string;
 let reviewDir: string;
 // T-577 B: every CLI and MCP child runs under one file-level E2ECliFixture through minimalEnv(): its HOME, CODEX_HOME,
-// STORYBLOQ_GLOBAL_DIR and XDG config plus childEnv()'s named variables; `home` keeps only the empty git config.
+// STORYBLOQ_GLOBAL_DIR and XDG config plus childEnv()'s named variables, with `scratch` as TMPDIR; `home` keeps only
+// the empty git config.
 let e2e: E2ECliFixture;
 beforeAll(async () => {
   e2e = await E2ECliFixture.create();
@@ -134,7 +135,7 @@ function npmEnv(): Record<string, string> {
 }
 
 function childEnv(extra: Record<string, string> = {}): Record<string, string> {
-  const env: Record<string, string> = { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", STORYBLOQ_SETUP_REVIEW_DIR: reviewDir };
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "", TMPDIR: scratch, GIT_CONFIG_GLOBAL: join(home, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", STORYBLOQ_SETUP_REVIEW_DIR: reviewDir };
   return { ...env, ...extra };
 }
 

@@ -773,7 +773,7 @@ describe("session-guard-fallback.md is generated, not hand-maintained", () => {
   it("is byte-identical to a fresh run of the generator", async () => {
     const { out: fresh, temp } = await sealedNpm("npx", ["tsx", generatorPath, "--stdout"], (dir) => tsxTmpdir(import.meta.url, dir));
     expect(fresh).toBe(fallback());
-    expect(temp, "the TMPDIR it was given has no cache and socket of tsx").toContain(`tsx-${process.geteuid!()}`);
+    expect(temp, "tsx kept its cache and socket somewhere else").toContain(`tsx-${process.geteuid!()}`);
   });
 
   it.each([

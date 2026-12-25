@@ -7,35 +7,44 @@
  * What the inventory of those files finds:
  * - It reads every source file under test/ (ts, mts, cts, js, mjs, cjs, tsx,
  *   jsx) except this one and what is in test/fixtures.
- * - A place is (a) a call that is given tsx's command line: its path, npx
- *   with it, a shell's command that begins with it, or the bare word "tsx"
- *   (right after --import that word is the loader, which opens no socket),
- *   directly or through names of the same file; (b) a call of .listen on
- *   anything but TCP, which is a number, a name that is or ends in "port", or
- *   options that have a port and nothing that is or can be a path; (c) an
- *   object with a sockPath member. In code that is given as text, only a
- *   number or the name `port` counts as TCP.
+ * - A place is (a) a call that is given tsx's command line, directly or
+ *   through names of the same file: any text or path with the word tsx, alone or
+ *   with the CLI's file after it. A file's ending (.tsx), a name that goes on
+ *   after the word (tsx-501), another file of the package (tsx/esm) and the word
+ *   right after --import, the loader, which opens no socket, are not the
+ *   command; (b) a call of .listen on anything but TCP, which is a number, a
+ *   name such as port, PORT, relayPort or RELAY_PORT, or options that have a
+ *   port and nothing that is or can be a path; (c) an object with a sockPath
+ *   member. In code that is given as text, only a number or the name `port`
+ *   counts as TCP.
+ * - An expectation, an error and the name of a row or a suite only say the word
+ *   and are no places. A table of rows is one, because it hands the word on.
  * - It is checked only when the value that counts is itself the call of
  *   tsxTmpdir or openedSocket: the last TMPDIR of the last env in the call's
  *   own options, the argument or the last path of a listen, the last sockPath.
- *   A branch, a name, a second object that can have an env, a spread or a
- *   computed member after it: not checked.
+ *   A branch, a name, a spread or a computed member after it: not checked. Nor
+ *   is a start that has a second argument which could be the options. Only the
+ *   command line, a list and process.execPath cannot be, with no object in them
+ *   or in what a name for the command line holds.
  * - What the scan cannot follow is reported and never skipped, such as a
- *   command line that leaves the file.
- * - Four shapes it knows: sealedNpm is given the function that checks the
- *   directory it makes; a listen on bareSocketName and a sockPath that is a
- *   literal string are not below TMPDIR; startRelay connects to its sockPath.
+ *   command line that leaves the file, or one that a name holds together with
+ *   an object that can have an env.
+ * - Four shapes it knows: the third argument of sealedNpm is the function that
+ *   checks the directory it makes; a listen on bareSocketName and a sockPath
+ *   that is a literal string are not below TMPDIR; startRelay connects to its
+ *   sockPath.
  * Its limits: a child that a script starts when a test runs that script; a
  * command line, or code as text, put together at run time; a command line
  * imported from outside test/; shell scripts; a listen or a sockPath in another
  * form, such as server["listen"](path) or options.sockPath = path.
- * What the scan misses is not caught at run time: node cuts a socket path that
- * is too long without an error. Such a test can pass on the cut name. It can
- * fail when two names are the same up to the cut: the address is in use, or
- * the wrong server answers. A server whose process ends without closing it
- * leaves its file under the cut name, which can be in a parent directory that
- * the test's own cleanup does not remove. And a tsx child without TMPDIR opens
- * its socket in the shared /tmp, which the gate does not detect (ISS-1546).
+ * The scan is the only control. What it misses is not caught at run time: node
+ * cuts a socket path that is too long without an error. Such a test can pass on
+ * the cut name. It can fail when two names are the same up to the cut: the
+ * address is in use, or the wrong server answers. A server whose process ends
+ * without closing it leaves its file under the cut name, which can be in a
+ * parent directory that the test's own cleanup does not remove. And a tsx child
+ * without TMPDIR opens its socket in the shared /tmp, which the gate does not
+ * detect (ISS-1546).
  */
 import { describe, it, expect } from "vitest";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -63,8 +72,8 @@ const PASSES = new Set([
   ts.SyntaxKind.SpreadElement, ts.SyntaxKind.SpreadAssignment, ts.SyntaxKind.PropertyAccessExpression, ts.SyntaxKind.ParenthesizedExpression,
   ts.SyntaxKind.ConditionalExpression, ts.SyntaxKind.BinaryExpression, ts.SyntaxKind.TemplateExpression, ts.SyntaxKind.TemplateSpan,
 ]);
-/** tsx's command line by its text: the CLI's own file, npx with it, a path that ends in the command, and the word where a shell's command begins: a line's start, after an operator or after a variable. */
-const TSX = /(?:^|[\s/])(?:tsx\/(?:dist\/)?cli(?:\.[cm]js)?|npx (?:\S+ )*tsx)(?![\w./-])|\/tsx(?![\w./-])|(?:^|[;&|(]|=\S*\s)\s*tsx\s/m;
+/** tsx's command line in a text: the word, alone or with the CLI's file after it. Not a file's ending, a name that goes on after the word, another file of the package or the loader. */
+const TSX = /(?<!--import[ =]|\.)\btsx(?:\/(?:dist\/)?cli(?:\.\w+)?)?\b(?![-/])/;
 /** The same in code that is given as text: a listen on anything but a number or `port`, and a sockPath member. */
 const LISTENS = /\.listen\((?!\d|port\b)|\bsockPath["']?\s*(?::\s*|(?=[,}]))/g;
 
@@ -80,11 +89,11 @@ const isCheck = (n: ts.Node | undefined, by: string): boolean => n !== undefined
 const isPath = (n: ts.Node): n is ts.CallExpression => ts.isCallExpression(n) && /^(?:path\.)?(?:join|resolve)$/.test(n.expression.getText());
 const isPort = (n: ts.Node): boolean => ts.isNumericLiteral(n) || ((ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && /(?:^|\.)(?:port|PORT)$|Port$|_PORT$/.test(n.getText()));
 
-/** tsx's command line, by its text or its bare name. */
+/** A text, or a path put together from texts, that names tsx's command line. */
 function isCommand(n: ts.Node): boolean {
   if (isPath(n)) return TSX.test(n.arguments.filter(ts.isStringLiteralLike).map((a) => `/${a.text}`).join(""));
   if (!ts.isStringLiteralLike(n) && !ts.isTemplateHead(n) && !ts.isTemplateMiddleOrTemplateTail(n)) return false;
-  return !isPath(n.parent) && (n.text === "tsx" || TSX.test(n.text));
+  return !isPath(n.parent) && TSX.test(n.text);
 }
 function isAfterImport(n: ts.Node): boolean {
   if (!ts.isArrayLiteralExpression(n.parent)) return false;
@@ -92,24 +101,38 @@ function isAfterImport(n: ts.Node): boolean {
   return before !== undefined && ts.isStringLiteralLike(before) && before.text === "--import";
 }
 
-/** The child that `start` starts gets a checked TMPDIR. `from` is where the call is given the command line. */
-function isStartChecked(start: ts.CallExpression | ts.NewExpression, from: ts.Node): boolean {
+/** `is` holds for `n` or for something in it. */
+const some = (n: ts.Node, is: (x: ts.Node) => boolean): boolean => is(n) || ts.forEachChild(n, (x) => some(x, is)) === true;
+const mayHaveEnv = (n: ts.Node): boolean => ts.isObjectLiteralExpression(n) && n.properties.some((p) => ["env", undefined].includes(nameOf(p)));
+/** The child that `start` starts gets a checked TMPDIR. `from` is where the call is given the command line; `inObject`: by a name that holds an object with it. */
+function isStartChecked(start: ts.CallExpression | ts.NewExpression, from: ts.Node, inObject: boolean): boolean {
   const given = [...(start.arguments ?? [])];
-  if (isCallOf(start, "sealedNpm")) return given.some((a) => ts.isArrowFunction(a) && isCheck(a.body, "tsxTmpdir"));
-  const mayHaveEnv = (n: ts.Node): n is ts.ObjectLiteralExpression => ts.isObjectLiteralExpression(n) && n.properties.some((p) => ["env", undefined].includes(nameOf(p)));
-  // Its options are the one object that can have an env, among the arguments and the nearest one around the command line.
-  let around = from;
-  while (around !== start && !mayHaveEnv(around)) around = around.parent;
-  const [options, ...others] = [...new Set([around, ...given])].filter(mayHaveEnv);
-  const env = options !== undefined && others.length === 0 ? last(options, "env") : undefined;
+  if (given.some(ts.isSpreadElement)) return false;
+  if (isCallOf(start, "sealedNpm")) return given[2] !== undefined && ts.isArrowFunction(given[2]) && isCheck(given[2].body, "tsxTmpdir");
+  const isAround = (a: ts.Node): boolean => a.pos <= from.pos && from.end <= a.end;
+  // The command line, a list and process.execPath cannot be the options, unless an object is in them. One argument has to be left.
+  const [own, ...others] = given.filter((a) => some(a, ts.isObjectLiteralExpression) || (isAround(a) ? inObject : !(ts.isArrayLiteralExpression(a) || a.getText() === "process.execPath")));
+  if (own === undefined || others.length > 0) return false;
+  // It is the options or, when the command line is in it, has them: the nearest object around that line which can have an env.
+  let options: ts.Node = isAround(own) ? from : own;
+  while (options !== own && !mayHaveEnv(options)) options = options.parent;
+  const env = ts.isObjectLiteralExpression(options) ? last(options, "env") : undefined;
   return env !== undefined && ts.isObjectLiteralExpression(env) && isCheck(last(env, "TMPDIR"), "tsxTmpdir");
+}
+
+/** `to` only says what it is given: an expectation, an error, and a row or a suite that is given the text itself, its name. A table of rows hands it on. */
+function isOnlySaid(to: ts.CallExpression | ts.NewExpression, given: ts.Node): boolean {
+  const by = to.expression.getText();
+  return /^(?:expect|Error)\b/.test(by) || (/^(?:it|describe)\b/.test(by) && ts.isStringLiteralLike(given));
 }
 
 /** The places of one file, by the rules at the top: how many there are, and where the unchecked ones are. */
 function socketPlaces(file: string, code: string): { opens: number; unchecked: string[] } {
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
   const options: ts.CompilerOptions = { allowJs: true, noLib: true, noResolve: true };
-  const checker = ts.createProgram([file], options, { ...ts.createCompilerHost(options), getSourceFile: (name) => (name === file ? source : undefined) }).getTypeChecker();
+  const check = () => ts.createProgram([file], options, { ...ts.createCompilerHost(options), getSourceFile: (name) => (name === file ? source : undefined) }).getTypeChecker();
+  // Most files hold no command line in a name, and then need none.
+  let checker: ts.TypeChecker | undefined;
   const nodes: ts.Node[] = [];
   const collect = (n: ts.Node): void => { nodes.push(n); ts.forEachChild(n, collect); };
   collect(source);
@@ -122,19 +145,20 @@ function socketPlaces(file: string, code: string): { opens: number; unchecked: s
   };
 
   const symbolOf = (n: ts.Node) => {
+    checker ??= check();
     if (ts.isShorthandPropertyAssignment(n.parent)) return checker.getShorthandAssignmentValueSymbol(n.parent);
     return ts.isExportSpecifier(n.parent) ? checker.getExportSpecifierLocalTargetSymbol(n.parent) : checker.getSymbolAtLocation(n);
   };
-  /** From a command line to the call that is given it, through the names that hold it. `bare`: it is the word alone. */
-  const follow = (from: ts.Node, bare: boolean): void => {
+  /** From a command line to the call that is given it, through the names that hold it. `bare`: it is the word and nothing else; `inObject`: a name holds an object with it. */
+  const follow = (from: ts.Node, bare: boolean, inObject: boolean): void => {
     if (bare && isAfterImport(from)) return;
     let n = from;
     while (PASSES.has(n.parent.kind) || isPath(n.parent)) n = n.parent;
     const to = n.parent;
-    if ((ts.isCallExpression(to) || ts.isNewExpression(to)) && n !== to.expression) return place(to, isStartChecked(to, from));
-    if (!(ts.isVariableDeclaration(to) || ts.isParameter(to)) || !ts.isIdentifier(to.name) || ts.getCombinedModifierFlags(to) & ts.ModifierFlags.Export) return place(from, false);
+    if ((ts.isCallExpression(to) || ts.isNewExpression(to)) && n !== to.expression) return isOnlySaid(to, n) ? undefined : place(to, isStartChecked(to, from, inObject));
+    if (!(ts.isVariableDeclaration(to) || ts.isParameter(to)) || !ts.isIdentifier(to.name) || some(n, mayHaveEnv) || ts.getCombinedModifierFlags(to) & ts.ModifierFlags.Export) return place(from, false);
     const held = to.name;
-    for (const use of nodes) if (ts.isIdentifier(use) && use !== held && use.text === held.text && symbolOf(use) === symbolOf(held)) follow(use, bare);
+    for (const use of nodes) if (ts.isIdentifier(use) && use !== held && use.text === held.text && symbolOf(use) === symbolOf(held)) follow(use, bare, inObject || some(n, ts.isObjectLiteralExpression));
   };
   const listen = (n: ts.CallExpression, at: ts.Expression): void => {
     if (!ts.isObjectLiteralExpression(at)) return isPort(at) || isCallOf(at, "bareSocketName") ? undefined : place(n, isCheck(at, "openedSocket"));
@@ -152,7 +176,7 @@ function socketPlaces(file: string, code: string): { opens: number; unchecked: s
   });
 
   for (const n of nodes) {
-    if (isCommand(n)) follow(n, ts.isStringLiteralLike(n) && n.text === "tsx");
+    if (isCommand(n)) follow(n, ts.isStringLiteralLike(n) && n.text === "tsx", false);
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "listen" && n.arguments[0] !== undefined) listen(n, n.arguments[0]);
     if (ts.isObjectLiteralExpression(n) && n.properties.some((p) => nameOf(p) === "sockPath") && !isCallOf(n.parent, "startRelay")) {
       const path = last(n, "sockPath");
@@ -176,7 +200,8 @@ function inventory(root: string): { files: string[]; unchecked: string[] } {
       if (d.isDirectory()) { walk(file); continue; }
       if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
       const code = readFileSync(join(root, file), "utf-8");
-      if (!/\btsx\b|listen|sockPath/.test(code)) continue;
+      // An escape can touch the word, as in "\ntsx".
+      if (!/tsx|listen\b|sockPath/.test(code)) continue;
       const places = socketPlaces(file, code);
       if (places.opens > 0) files.push(file);
       unchecked.push(...places.unchecked);
@@ -208,7 +233,7 @@ describe("the table of socket paths holds to the test files", () => {
       const kinds = ["cjs", "cts", "js", "jsx", "mjs", "mts", "ts", "tsx"];
       for (const dir of ["test/helpers", "test/fixtures", "test/core/fixtures"]) {
         mkdirSync(join(root, dir), { recursive: true });
-        for (const kind of kinds) writeFileSync(join(root, dir, `worker.${kind}`), 'require("node:child_process").spawn("tsx", [script], { env: {} });\n');
+        for (const kind of kinds) writeFileSync(join(root, dir, `worker.${kind}`), 'require("node:child_process").execSync("cd pkg\\ntsx script.ts", { env: {} });\n');
       }
       const files = ["test/core/fixtures", "test/helpers"].flatMap((dir) => kinds.map((kind) => `${dir}/worker.${kind}`));
       expect(inventory(root)).toEqual({ files, unchecked: files.map((file) => `${file}:1`) });
@@ -238,14 +263,24 @@ describe("the table of socket paths holds to the test files", () => {
     ["a check in one branch of the options", "test/tooling/t538-fault-race.test.ts", add("spawn(TSX, [script], quick ? { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } } : options);")],
     ["a check under a computed name", "test/tooling/t538-fault-race.test.ts", add("spawn(TSX, [script], { env: { [name]: tsxTmpdir(import.meta.url, tmpdir()) } });")],
     ["an environment beside the checked one", "test/tooling/t538-fault-race.test.ts", add("start({ command: TSX, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } }, { env });")],
-    ["options around the command, beside the checked environment", "test/tooling/t538-fault-race.test.ts", add("start({ ...options, command: TSX }, { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["options that are spread beside the command, inside those with the checked environment", "test/tooling/t538-fault-race.test.ts", add("start({ worker: { ...options, command: TSX }, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["options by a name before the checked environment, which node takes first", "test/tooling/t538-fault-race.test.ts", add("spawn(TSX, options, { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["options in an object with the command, beside the checked environment", "test/tooling/t538-fault-race.test.ts", add("start({ command: TSX, options: { env } }, { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["options in a list with the command, beside the checked environment", "test/tooling/t538-fault-race.test.ts", add("start([TSX, { env }], { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["the same, in an object that a second name holds", "test/tooling/t538-fault-race.test.ts", add("const first = { command: TSX, options };\nconst held = first;\nstart(held, { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["a name that holds an environment of its own with the command", "test/tooling/t538-fault-race.test.ts", add("const held = { worker: { command: TSX, env: {} } };\nstart({ ...held, env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
+    ["arguments that are spread before the checked environment", "test/tooling/t538-fault-race.test.ts", add("spawn(...[TSX, [script], options], { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });")],
     ["the command by its name", "test/tooling/t538-fault-race.test.ts", add('spawn("tsx", [script]);')],
     ["a name that holds the command's name", "test/tooling/t538-fault-race.test.ts", add('const runner = "tsx";\nspawn(runner, [script], { env: { PATH: bin } });')],
     ["the command's name in an object", "test/tooling/t538-fault-race.test.ts", add('start({ command: "tsx", args: [script] });')],
     ["the command's name in a shell's line", "test/tooling/t538-fault-race.test.ts", add('execSync("tsx script.ts");')],
-    ["the same in its second line", "test/tooling/t538-fault-race.test.ts", add('execSync("cd pkg\\ntsx script.ts");')],
-    ["the same after another command", "test/tooling/t538-fault-race.test.ts", add('execSync("cd pkg && tsx script.ts");')],
-    ["the same after a variable", "test/tooling/t538-fault-race.test.ts", add('execSync("CI=1 tsx script.ts");')],
+    ["the same behind another program", "test/tooling/t538-fault-race.test.ts", add('execSync("CI=1 npm exec -- tsx script.ts");')],
+    ["the command's name in a template", "test/tooling/t538-fault-race.test.ts", add("execSync(`tsx ${script}`);")],
+    ["the command's name in a template after a value", "test/tooling/t538-fault-race.test.ts", add("execSync(`${first} && tsx ${script}`);")],
+    ["the command's name with a version", "test/tooling/t538-fault-race.test.ts", add('spawn("npx", ["-y", "tsx@4", script]);')],
+    ["the command's name in code that is given as text", "test/tooling/t538-fault-race.test.ts", add("writeFileSync(script, 'spawn(\"tsx\", [other]);');")],
+    ["the command's name in a table of rows, which hands it on", "test/tooling/t538-fault-race.test.ts", add('it.each(["tsx"])("%s", (command) => spawn(command, [script]));')],
+    ["the command's file by the name that the package gives it", "test/tooling/t538-fault-race.test.ts", add('spawn(process.execPath, [require.resolve("tsx/cli"), script]);')],
     ["the command below a directory that a name holds", "test/tooling/t538-fault-race.test.ts", add('spawn(join(bin, "tsx"), [script]);')],
     ["the command line's file after --import", "test/tooling/t538-fault-race.test.ts", add('spawn(process.execPath, ["--import", TSX, script], { env });')],
     ["npx with options", "test/tooling/t538-fault-race.test.ts", add('spawn("npx", ["--no-install", "tsx", script]);')],
@@ -253,6 +288,7 @@ describe("the table of socket paths holds to the test files", () => {
     ["a command line that leaves it in a constant", "test/tooling/t538-fault-race.test.ts", add("export const line = [TSX, script];")],
     ["a command line that a function returns", "test/tooling/t538-fault-race.test.ts", add("const cli = () => TSX;")],
     ["npx without its check", "test/cli/session-guard-fallback.test.ts", swap(/(\["tsx", generatorPath, "--stdout"\]), [^;]+;/, "$1);")],
+    ["npx with the check in another place", "test/cli/session-guard-fallback.test.ts", swap(/(\["tsx", generatorPath, "--stdout"\]), /, "$1, undefined, ")],
     ["a socket more", "test/bus/codex-app-server.test.ts", add('other.listen(join(dir, "app-server-control.sock"));')],
     ["a check in one branch of a listen", "test/bus/codex-app-server.test.ts", add("other.listen(quick ? openedSocket(import.meta.url, path) : path);")],
     ["a socket more, its path in options", "test/bus/codex-app-server.test.ts", add('other.listen({ port, path: join(dir, "app-server-control.sock") });')],
@@ -283,6 +319,9 @@ describe("the table of socket paths holds to the test files", () => {
   it.each([
     ["a start with its own check, its command in a path of a path", 1, "test/tooling/t538-fault-race.test.ts", 'spawn(resolve(join(bin, "tsx")), [script], { env: { ...env, TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });'],
     ["a name that holds the loader's name", 0, "test/tooling/t538-fault-race.test.ts", 'const loader = "tsx";\nspawn(process.execPath, ["--import", loader, script]);'],
+    ["a start with its own check, beside node's path and lists", 1, "test/tooling/t538-fault-race.test.ts", 'run([], process.execPath, [TSX, script], { env: { TMPDIR: tsxTmpdir(import.meta.url, tmpdir()) } });'],
+    ["the loader in a shell's line", 0, "test/tooling/t538-fault-race.test.ts", 'execSync("node --import tsx a.ts; node --import=tsx b.ts");'],
+    ["the word in names of rows, expectations and errors", 0, "test/tooling/t538-fault-race.test.ts", 'describe("tsx", () => { it.each([1, 2])("of tsx, %i", () => { expect(saw, "no tsx").toEqual(["tsx"]); throw new Error("no tsx"); }); });'],
     ["a proxy with its own check", 1, "test/tooling/t538-proxy.test.ts", 'startProxy({ ...rest, "sockPath": openedSocket(import.meta.url, join(root, "s", "p.sock")) });'],
     ["a socket with its own check, in options", 1, "test/bus/codex-app-server.test.ts", 'other.listen({ ...options, path: openedSocket(import.meta.url, join(dir, "a.sock")) });'],
     ["options with a port", 0, "test/bus/codex-app-server.test.ts", 'one.listen({ port: 0, host: "127.0.0.1" }); two.listen({ port });'],

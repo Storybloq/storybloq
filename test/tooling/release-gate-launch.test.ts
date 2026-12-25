@@ -81,7 +81,7 @@ describe("launch: one directory, made before tsx starts and removed after the ga
     ["a run that completes", { args: ["0"] }, 0],
     ["a run the gate refuses", { args: ["3"] }, 3],
     ["a run whose entry does not load", { entry: join(FIXTURES, "none.ts") }, 3],
-    ["a run refused before tsx starts", { limit: 10 }, 3],
+    ["a run refused before the gate starts", { limit: 10 }, 3],
   ])("%s leaves everything that was beside its directory", async (_name, o, status) => {
     const system = standIn();
     for (const f of EARLIER) {

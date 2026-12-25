@@ -73,7 +73,7 @@ import { writeFileSync } from "node:fs";
 import { handleSynthesize } from ${JSON.stringify(SYNTH)};
 const a = JSON.parse(process.argv[2]);
 // The readiness handshake, and it is what makes the race deterministic rather
-// than a bet on timing. Starting a tsx child costs far more than any margin
+// than a bet on timing. Starting this process costs far more than any margin
 // worth sleeping, so the parent waits for THIS file instead of for a clock:
 // everything after it is the call under test, and an implementation that does
 // not wait for the lock reads the memory within microseconds of this line.

@@ -90,28 +90,31 @@ const STORYBLOQ_ROOT = resolve(__dirname, "../..");
 // identity vars), not just the clock. HOME/USERPROFILE point at a fresh empty
 // dir, git config files are pointed at /dev/null, TZ is fixed, and client
 // identity vars are explicitly unset (not merely inherited). TMPDIR is a dir of
-// this run's own too: a tsx child started without one keeps its cache and opens
-// its socket in the shared /tmp. The name is short because macOS cuts a socket
-// path at 104 bytes (scripts/release-gate/socket-budget.mjs).
+// this file's own: a tsx child started without one keeps its cache and opens its
+// socket in the shared /tmp. One for the whole file, so that only the first
+// child compiles; its name is short because macOS cuts a socket path at 104 bytes.
+
+let childTmp = "";
+beforeAll(async () => {
+  childTmp = await mkdtemp(join(tmpdir(), "pc-"));
+});
+afterAll(() => rm(childTmp, { recursive: true, force: true }));
 
 async function makeIsolatedEnv(): Promise<{ env: NodeJS.ProcessEnv; cleanup: () => Promise<void> }> {
-  const root = await mkdtemp(join(tmpdir(), "pc-"));
-  const homeDir = join(root, "home");
-  await mkdir(homeDir);
+  const homeDir = await mkdtemp(join(tmpdir(), "priming-cost-home-"));
   const env: NodeJS.ProcessEnv = {
     HOME: homeDir,
     USERPROFILE: homeDir,
-    TMPDIR: root,
+    TMPDIR: childTmp,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
     TZ: "UTC",
     PATH: "/usr/bin:/bin:/usr/local/bin",
   };
-  return { env, cleanup: () => rm(root, { recursive: true, force: true }) };
+  return { env, cleanup: () => rm(homeDir, { recursive: true, force: true }) };
 }
 
-/** `temp` is what the child left in its TMPDIR. */
-async function runEmitJson(fixtureRoot: string): Promise<{ report: PrimingCostReport; stdout: string; temp: string[] }> {
+async function runEmitJson(fixtureRoot: string): Promise<{ report: PrimingCostReport; stdout: string }> {
   const { env, cleanup } = await makeIsolatedEnv();
   try {
     const { stdout } = await execFileAsync(
@@ -119,7 +122,7 @@ async function runEmitJson(fixtureRoot: string): Promise<{ report: PrimingCostRe
       [TSX_CLI, SCRIPT_PATH, "--emit-json", fixtureRoot],
       { cwd: STORYBLOQ_ROOT, env, maxBuffer: 32 * 1024 * 1024 },
     );
-    return { report: JSON.parse(stdout), stdout, temp: await readdir(env.TMPDIR!) };
+    return { report: JSON.parse(stdout), stdout };
   } finally {
     await cleanup();
   }
@@ -2305,19 +2308,19 @@ describe("findContinuationSection keyword", () => {
 describe("fixture replay", () => {
   let fixtureDir: string;
   let report: PrimingCostReport;
-  let temp: string[];
 
   beforeAll(async () => {
     fixtureDir = await copyFixture();
-    ({ report, temp } = await runEmitJson(fixtureDir));
+    const result = await runEmitJson(fixtureDir);
+    report = result.report;
   }, 60_000);
 
   afterAll(async () => {
     if (fixtureDir) await rm(fixtureDir, { recursive: true, force: true });
   });
 
-  it("leaves what tsx writes in the TMPDIR it was given, not in the shared /tmp", () => {
-    expect(temp).toContain(`tsx-${process.geteuid!()}`);
+  it("leaves what tsx writes in the TMPDIR it was given, not in the shared /tmp", async () => {
+    expect(await readdir(childTmp)).toEqual([`tsx-${process.geteuid!()}`]);
   });
 
   it("prints exactly one JSON object and nothing else on stdout", async () => {

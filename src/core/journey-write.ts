@@ -19,7 +19,7 @@ import { join, resolve } from "node:path";
 import type { Config } from "../models/config.js";
 import { JOURNEY_NOTES_MAX_BYTES, JOURNEY_SCOPES, JourneySchema, type Journey, type JourneyScope } from "../models/journey.js";
 import type { Ticket } from "../models/ticket.js";
-import { recordBoardTarget } from "./board-write-recorder.js";
+import { recordBoardTarget, recordPrimaryTarget } from "./board-write-recorder.js";
 import { generateCanonicalId } from "./canonical-id.js";
 import { ProjectLoaderError } from "./errors.js";
 import { JOURNEY_FILE_MAX_BYTES, isActiveJourney, journeyTitleKey, loadJourneys, lookupJourney } from "./journeys.js";
@@ -210,6 +210,7 @@ export async function writeJourneyChecked(gate: JourneyWriteGate, next: Record<s
   const target = join(story, "journeys", `${journey.id}.json`);
   await mkdir(join(story, "journeys"), { recursive: true });
   await guardPath(target, story);
+  recordPrimaryTarget(target);
   if (prev === null) await atomicCreate(target, content);
   else await atomicWrite(target, content);
   publishTrackedAttributes(gate.root, gate.config, gate.deps.git ?? gitRead);

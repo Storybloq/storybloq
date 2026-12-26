@@ -1,3 +1,5 @@
+import { join, resolve } from "node:path";
+import { recordPrimaryTarget } from "../../core/board-write-recorder.js";
 import { withProjectLock, writeTicketUnlocked, writeIssueUnlocked, loadProject } from "../../core/project-loader.js";
 import { excludedRecordFor, invalidRecordMessage } from "../../core/record-diagnostics.js";
 import { loadArrangementsSafe, writeArrangementUnlocked } from "../../core/arrangement-loader.js";
@@ -543,6 +545,7 @@ export async function handleArrangementUpdate(
       const arrangement = validateOrThrow(candidate);
 
       // Binding item 3: the ordinary atomic-replace path, `createOnly` omitted.
+      recordPrimaryTarget(join(resolve(root, ".story"), "arrangements", `${arrangement.id}.json`));
       await writeArrangementUnlocked(arrangement, root);
       if (arrangement.lifecycle === "closed") {
         await clearEarmarkUnlocked(orchestratorState, arrangement.id, root);

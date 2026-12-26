@@ -30,6 +30,12 @@ export interface BoardWriteContext {
    */
   readonly required?: Set<string>;
   /**
+   * ISS-1538: the one record this command acted on, named by a writer that
+   * touches more than one file. The commit subject gives the command's verb to
+   * this record and to no other. Absent: the call wrote a single record.
+   */
+  primary?: string;
+  /**
    * ISS-1432: the environment the git report runs under. Absent means the
    * process environment, which every caller before ISS-1432 relies on.
    */
@@ -75,6 +81,16 @@ export function recordBoardTarget(absPath: string, kind: BoardTargetKind): void 
   const context = boardWriteContext.getStore();
   if (!context || !isBoardPath(absPath)) return;
   context.targets.set(absPath, kind);
+}
+
+/**
+ * ISS-1538: names the record the command acts on, for a writer that writes
+ * others with it (a ruling and the items it cites). It records no target of
+ * its own: the file still has to be written to be reported or committed.
+ */
+export function recordPrimaryTarget(absPath: string): void {
+  const context = boardWriteContext.getStore();
+  if (context) context.primary = absPath;
 }
 
 /**

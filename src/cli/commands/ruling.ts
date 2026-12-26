@@ -48,6 +48,7 @@ import {
   type RulingLifecycle,
 } from "../../core/ruling-lifecycle.js";
 import { formatDecisionsListing } from "../../core/decisions-listing.js";
+import { recordPrimaryTarget } from "../../core/board-write-recorder.js";
 import { generateCanonicalId } from "../../core/canonical-id.js";
 import { ownerTaskForCurrentClient } from "../../autonomous/client-profile.js";
 import { summarizeZodIssues, describeSchemaIssues } from "../../core/zod-issues.js";
@@ -771,6 +772,7 @@ export async function handleRulingCreate(
     try {
       // ISS-1436: a checkpoint this ruling answers is written LAST, after the
       // ruling, so an approval never names a ruling that is not on disk.
+      recordPrimaryTarget(rulingPrepared.target);
       await runTransactionUnlocked(root, [
         ...citeOps,
         { op: "write", target: rulingPrepared.target, content: rulingPrepared.content },
@@ -1255,6 +1257,7 @@ export async function handleRulingAccept(
     }
     const rulingPrepared = await prepareRulingWrite(accepted, root);
     try {
+      recordPrimaryTarget(rulingPrepared.target);
       await runTransactionUnlocked(root, [
         ...itemOps,
         { op: "write", target: rulingPrepared.target, content: rulingPrepared.content },

@@ -341,6 +341,8 @@ interface Target {
   readonly display: string;
   /** T-538: must be in the commit for the write to be whole. */
   readonly required: boolean;
+  /** ISS-1538: the record the command acted on. */
+  readonly primary: boolean;
 }
 
 interface RepoGroup {
@@ -425,7 +427,22 @@ async function commitMessageId(top: string, target: Target): Promise<string> {
   }
 }
 
-async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>): Promise<{ outcome: BoardGitCommitOutcome; lines: string[] }> {
+/**
+ * ISS-1538: one line that says what happened. The command's verb goes to the
+ * record it acted on, or to the only kind of record it wrote; the files
+ * written with it are counted, never named with that verb. A repository that
+ * holds only such files gets the neutral verb.
+ */
+async function commitSubject(top: string, tool: string, targets: readonly Target[], changed: readonly Target[], primaryElsewhere: boolean): Promise<string> {
+  const primary = targets.find((t) => t.primary);
+  const named = primary ?? changed[0]!;
+  const verb = primaryElsewhere && !primary ? COMMIT_VERBS.change! : COMMIT_VERBS[commitVerbKey(tool)] ?? "updated";
+  const others = changed.filter((t) => t !== named).length;
+  const rest = others === 0 ? "" : `; ${others} other file${others === 1 ? "" : "s"} changed`;
+  return `docs(story): ${await commitMessageId(top, named)} ${verb}${rest}`;
+}
+
+async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>, hasPrimary: boolean): Promise<{ outcome: BoardGitCommitOutcome; lines: string[] }> {
   const { top } = group;
   const repo = top;
   const skip = (reason: string, paths: string[]) => ({
@@ -478,8 +495,7 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
   }
   const add = await runGitRaw(top, ["add", "--", ...paths]);
   if (!add.ok) return skip(BOARD_GIT_TEXT.commitFailed(firstLine(add.stderr)), paths);
-  const verb = COMMIT_VERBS[commitVerbKey(tool)] ?? "updated";
-  const message = `docs(story): ${await commitMessageId(top, changed[0]!)} ${verb}`;
+  const message = await commitSubject(top, tool, group.targets, changed, hasPrimary);
   const commit = await runGitRaw(top, ["commit", "--only", "-m", message, "--", ...paths], { timeoutMs: 120_000 });
   if (!commit.ok) {
     const detail = commit.timedOut ? BOARD_GIT_TEXT.timedOut : firstLine(commit.stderr || commit.stdout);
@@ -548,7 +564,8 @@ export async function reportBoardWrite(context: BoardWriteContext): Promise<Boar
 }
 
 async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardWriteReport> {
-  const targets: Target[] = [...context.targets.entries()].map(([abs, kind]) => ({ abs: realPathOf(abs), kind, rel: "", display: projectRelative(abs), required: context.required?.has(abs) === true }));
+  const primary = context.primary === undefined ? undefined : realPathOf(context.primary);
+  const targets: Target[] = [...context.targets.entries()].map(([abs, kind]) => ({ abs: realPathOf(abs), kind, rel: "", display: projectRelative(abs), required: context.required?.has(abs) === true, primary: realPathOf(abs) === primary }));
   const lines: string[] = [];
   const git: BoardGitEntry[] = [];
   const gitCommit: BoardGitCommitOutcome[] = [];
@@ -599,7 +616,7 @@ async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardW
       gitCommit.push({ repo: group.top, outcome: "incomplete", reason: split, paths: group.targets.map((t) => t.rel) });
       if (group === groups[0]) commitLines = [BOARD_GIT_TEXT.splitIncomplete(split)];
     } else if (context.commit) {
-      let result = await commitGroup(group, context.tool, states);
+      let result = await commitGroup(group, context.tool, states, targets.some((t) => t.primary));
       states = await readStates(group.top, group.targets);
       // A required file that is ignored, or otherwise not in HEAD now, leaves
       // the ledger naming something a fresh clone does not have.

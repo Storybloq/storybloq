@@ -20,7 +20,7 @@ import { CONFLICT_SETTLEMENT_AUTHORITY, LIFECYCLE_AUTHORITY, sameValue } from ".
 import { createHash } from "node:crypto";
 import { extname, join } from "node:path";
 import { CHECKPOINT_SCHEMA_VERSION, IMMUTABLE_EVIDENCE_SCHEMA_VERSION } from "./errors.js";
-import { recordRequiredCommitTarget } from "./board-write-recorder.js";
+import { recordPrimaryTarget, recordRequiredCommitTarget } from "./board-write-recorder.js";
 import { publishEvidenceRevision, readEvidenceSource, verifyStoredRevision, type EvidenceIoHooks } from "./checkpoint-evidence-files.js";
 import {
   CHECKPOINT_GUIDANCE_MAX_BYTES,
@@ -666,6 +666,7 @@ export async function resolveCheckpoint(root: string, id: string, expected: Expe
     // journal is the only recovery authority (project-loader.ts).
     const ticketOp = await prepareTicketWrite(next, root, { authority: LIFECYCLE_AUTHORITY });
     try {
+      recordPrimaryTarget(ticketOp.target);
       await runTransactionUnlocked(root, [prepared.op, { op: "write", ...ticketOp }]);
     } catch (err) {
       // ISS-1399: the marker may not have reached disk, so recovery can roll
@@ -801,6 +802,7 @@ export async function addCheckpointEvidence(root: string, id: string, expected: 
     const ref = `docs/checkpoints/${ticket.id}/${digest.slice(0, 16)}.${evidenceExtension(source.path)}`;
     await publishEvidenceRevision(root, ticket.id, ref, source.bytes, hooks);
     const target = join(root, ...ref.split("/"));
+    recordPrimaryTarget(ticketFilePath(root, ticket.id));
     if (cp.evidenceRefs.includes(ref)) {
       // Not rewritten, but committed with the file: an earlier add without
       // --commit may have left the ref uncommitted.
@@ -816,7 +818,6 @@ export async function addCheckpointEvidence(root: string, id: string, expected: 
       evidenceRefs: [...cp.evidenceRefs, ref],
     };
     out = { ticket: await writeChanged(ticket, cp, content, by, state, root), ref, reused: false };
-    // After the ticket, so the commit message names the checkpoint.
     recordRequiredCommitTarget(target);
   });
   if (!out) throw new Error("Checkpoint evidence not added");

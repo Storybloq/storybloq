@@ -16,6 +16,7 @@ import { CliValidationError } from "../cli/helpers.js";
 import { loadArrangementsSafe, ARRANGEMENT_MAX_BYTES } from "./arrangement-loader.js";
 import { isArrangementConflicted } from "./arrangement-authority.js";
 import { readBoundedFile } from "./bounded-read.js";
+import { recordPrimaryTarget } from "./board-write-recorder.js";
 import { withProjectLock, runTransactionUnlocked, serializeJSON, prepareTicketWrite, prepareIssueWrite } from "./project-loader.js";
 import { readRosterWithBus, type BusRosterView, type LivenessProbe } from "./roster-view.js";
 
@@ -167,6 +168,7 @@ async function persist(root: string, arrangement: Arrangement, state: DuetState,
   const aPath = checkedPath(root, [".story", "arrangements", `${arrangement.id}.json`], true);
   const sPath = runtimePath(root, arrangement.id, true);
   const ignorePath = checkedPath(root, [".story", "duet-sessions", ".gitignore"], true);
+  recordPrimaryTarget(aPath);
   await runTransactionUnlocked(root, [
     { op: "write", target: ignorePath, content: "*\n" },
     ...(recoveryBackup === undefined ? [] : [{ op: "write" as const, target: checkedPath(root, [".story", "duet-sessions", arrangement.id, "recovery", `${state.start.sessionId}.json`], true), content: recoveryBackup }]),
@@ -357,6 +359,7 @@ export async function rotateArrangement(root: string, id: string, clientTaskId?:
       carriedEarmarks.push(issue.id);
     }
 
+    recordPrimaryTarget(checkedPath(root, [".story", "arrangements", `${id}.json`], true));
     await runTransactionUnlocked(root, [
       { op: "write", target: checkedPath(root, [".story", "duet-sessions", ".gitignore"], true), content: "*\n" },
       { op: "write", target: checkedPath(root, [".story", "arrangements", `${successorId}.json`], true), content: successorContent },
@@ -521,6 +524,7 @@ export async function rebindArrangement(
       carriedEarmarks.push(issue.id);
     }
 
+    recordPrimaryTarget(checkedPath(root, [".story", "arrangements", `${id}.json`], true));
     await runTransactionUnlocked(root, [
       { op: "write", target: checkedPath(root, [".story", "arrangements", `${successorId}.json`], true), content: successorContent },
       ...itemWrites,

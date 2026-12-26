@@ -20,6 +20,7 @@ import {
 } from "../../core/output-formatter.js";
 import { loadItemCitationContext } from "../../core/ruling-loader.js";
 import { citationMapFor } from "../../core/ruling.js";
+import { recordPrimaryTarget } from "../../core/board-write-recorder.js";
 import { CliValidationError } from "../helpers.js";
 import type { CommandContext, CommandResult } from "../types.js";
 
@@ -320,6 +321,7 @@ export async function handlePhaseDelete(
       const roadmapTarget = join(wrapDir, "roadmap.json");
       operations.push({ op: "write", target: roadmapTarget, content: roadmapContent });
 
+      recordPrimaryTarget(roadmapTarget);
       await runTransactionUnlocked(root, operations);
     } else {
       const newPhases = state.roadmap.phases.filter((p) => p.id !== id);

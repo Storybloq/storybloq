@@ -205,7 +205,8 @@ Using the retained status payload, check in order (`setup-flow.md` sits beside t
 
 After loading context, present a summary with two parts: a conversational intro (2-3 sentences catching the user up), then structured tables showing actionable data.
 
-Written: on disk in .story/, not yet committed. Committed: in a local commit. Pushed: on the remote; only this is durable. If a git hook refuses a board commit, the file stays written, not committed; the reply shows why.
+Written: on disk in .story/, not yet committed. Committed: in a local commit. Pushed: on the remote; only this is durable.
+If a git hook refuses a board commit, the file stays written, not committed; the reply shows why.
 Status and recap report local commit state, and on a non-default branch the difference from origin/<default>; they do not report push state. When status carries a `Board not committed` section, render it in the summary.
 
 **If Step 0.5 surfaces a foreign live, legacy live, or expired COMPACT session, use the session variant at the end of this section; it replaces the normal summary. A same-owner session does not use that variant.**

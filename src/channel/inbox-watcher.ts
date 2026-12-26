@@ -297,8 +297,8 @@ async function processEventFile(inboxPath: string, filename: string, server: Mcp
   try {
     if (event.event === "permission_response") {
       // Permission responses use a dedicated notification method with direct params
-      await server.server.sendNotification({
-        method: "notifications/claude/channel/permission" as any,
+      await server.server.notification({
+        method: "notifications/claude/channel/permission",
         params: {
           requestId: event.payload.requestId,
           behavior: event.payload.behavior,
@@ -307,8 +307,8 @@ async function processEventFile(inboxPath: string, filename: string, server: Mcp
     } else {
       const content = formatChannelContent(event);
       const meta = formatChannelMeta(event);
-      await server.server.sendNotification({
-        method: "notifications/claude/channel" as any,
+      await server.server.notification({
+        method: "notifications/claude/channel",
         params: { content, meta },
       });
     }

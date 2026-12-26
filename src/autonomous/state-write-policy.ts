@@ -158,8 +158,6 @@ export const STATE_WRITE_UNRESOLVED: Readonly<Record<string, string>> = {
   "src/cli/commands/migrate.ts#handleMigrate#release#1": "proper-lockfile release for the migration lock; it never writes session state",
   // Untyped receivers: values from parsed config or a third-party SDK object.
   "src/autonomous/lens-harness/prepare.ts#loadLensActivationConfig#lc.lenses.every#1": "Array.prototype.every on parsed JSON config; the predicate is a local pure check",
-  "src/channel/inbox-watcher.ts#processEventFile#server.server.sendNotification#1": "MCP SDK Server.sendNotification on an untyped server handle; it sends a JSON-RPC notification and never writes session state",
-  "src/channel/inbox-watcher.ts#processEventFile#server.server.sendNotification#2": "the same MCP SDK notification call on the second event branch",
   // T-576: the close's head-ledger reader awaits a git child's outcome promise, built in startGit.
   "src/core/close-snapshot.ts#gitOnce#awaitchild.done#1": "the outcome promise of a git child started by startGit (ls-tree, diff or cat-file blob); it settles on the child's exit and never writes session state",
   "src/core/close-snapshot.ts#streamBlobs#awaitchild.done#1": "the outcome promise of the cat-file --batch child started by startGit; it settles on the child's exit and never writes session state",

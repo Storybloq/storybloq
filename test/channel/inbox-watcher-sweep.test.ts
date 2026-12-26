@@ -21,18 +21,7 @@ import {
   _inboxWatcherTimersForTest,
   _closeWatcherForTest,
 } from "../../src/channel/inbox-watcher.js";
-
-function createMockServer() {
-  const notifications: Array<{ method: string; params: unknown }> = [];
-  return {
-    notifications,
-    server: {
-      sendNotification: async (msg: { method: string; params: unknown }) => {
-        notifications.push(msg);
-      },
-    },
-  };
-}
+import { connectChannelClient, type ChannelClient } from "./channel-client.js";
 
 async function writeEvent(inboxPath: string, event: string, timestamp: string): Promise<void> {
   const data = JSON.stringify({ event, timestamp, payload: {} });
@@ -42,8 +31,10 @@ async function writeEvent(inboxPath: string, event: string, timestamp: string): 
 describe("inbox-watcher always-on sweep (ISS-741)", () => {
   let root: string;
   let inboxPath: string;
+  let channel: ChannelClient;
 
   beforeEach(async () => {
+    channel = await connectChannelClient();
     root = await mkdtemp(join(tmpdir(), "cw-sweep-"));
     inboxPath = join(root, ".story", "channel-inbox");
   });
@@ -52,12 +43,12 @@ describe("inbox-watcher always-on sweep (ISS-741)", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     stopInboxWatcher();
+    await channel.close();
     await rm(root, { recursive: true, force: true });
   });
 
   it("starts an unref'd sweep interval on start and clears it on stop", async () => {
-    const mock = createMockServer();
-    await startInboxWatcher(root, mock as any);
+    await startInboxWatcher(root, channel.server);
 
     const timers = _inboxWatcherTimersForTest();
     expect(timers.sweep).not.toBeNull();
@@ -69,8 +60,7 @@ describe("inbox-watcher always-on sweep (ISS-741)", () => {
   });
 
   it("double-start clears the previous start's timers (sweep bound to the OLD root)", async () => {
-    const mock = createMockServer();
-    await startInboxWatcher(root, mock as any);
+    await startInboxWatcher(root, channel.server);
     const firstSweep = _inboxWatcherTimersForTest().sweep;
     expect(firstSweep).not.toBeNull();
 
@@ -80,7 +70,7 @@ describe("inbox-watcher always-on sweep (ISS-741)", () => {
     // leak an interval bound to the old root's closure.
     const root2 = await mkdtemp(join(tmpdir(), "cw-sweep2-"));
     try {
-      await startInboxWatcher(root2, mock as any);
+      await startInboxWatcher(root2, channel.server);
       const secondSweep = _inboxWatcherTimersForTest().sweep;
       expect(secondSweep).not.toBeNull();
       expect(secondSweep).not.toBe(firstSweep);
@@ -92,8 +82,7 @@ describe("inbox-watcher always-on sweep (ISS-741)", () => {
 
   it("sweep consumes a file the FSWatcher missed", async () => {
     vi.useFakeTimers();
-    const mock = createMockServer();
-    await startInboxWatcher(root, mock as any);
+    await startInboxWatcher(root, channel.server);
 
     // Simulate the ISS-741 failure mode: the watcher silently misses the
     // rename for a file written right after (re)establishment. Closing the
@@ -116,7 +105,7 @@ describe("inbox-watcher always-on sweep (ISS-741)", () => {
     } while (Date.now() < deadline);
 
     expect(jsonFiles).toHaveLength(0);
-    expect(mock.notifications.length).toBeGreaterThanOrEqual(1);
+    expect(channel.notifications.length).toBeGreaterThanOrEqual(1);
     // ISS-901: the sweep itself is fake-timer advanced, so this test is not
     // waiting 10s of wall clock. What remains real is the processInbox I/O
     // poll above, whose deadline is 5s -- exactly equal to vitest's default

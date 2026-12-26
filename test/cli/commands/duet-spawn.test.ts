@@ -252,6 +252,51 @@ describe("T-530: storybloq duet spawn creates the arrangement, starts coordinati
     expect(res.output).not.toContain("'/story'");
   });
 
+  it("--no-auto-load also gives the path that needs no typing: the exact first message, with the name and the role path (ISS-1540)", async () => {
+    const dir = await newProject();
+    const res = await handleDuetSpawn({ name: "w", pen: "p", bounds: ["T-001"], penTaskId: PEN, autoLoad: false }, "md", dir, deps());
+    const rolePath = /^Role: (.+)$/m.exec(res.output)![1]!;
+    expect(res.output).toContain("If nobody can type in that window, send w this as its first message, by name; its role covers the rest:");
+    expect(res.output).toContain(`    You are duet worker w. Your role file is ${rolePath}. Load the story skill (/story) now, then send me the nonce line from its Handshake section.`);
+    // The role covers exactly that first message.
+    const role = readFileSync(rolePath, "utf-8");
+    expect(role).toContain("Your window started with an empty prompt. If `p` writes before anyone types `/story`, load the story skill yourself, then send the line above.");
+
+    const auto = await handleDuetSpawn({ name: "w2", pen: "p", bounds: ["T-001"], penTaskId: PEN }, "md", dir, deps());
+    expect(auto.output).not.toContain("first message");
+    expect(readFileSync(/^Role: (.+)$/m.exec(auto.output)![1]!, "utf-8")).not.toContain("empty prompt");
+  });
+
+  it("a worker that is given nothing but the printed message reaches the nonce echo, and the printed receipt accepts it (ISS-1540)", async () => {
+    const dir = await newProject();
+    const { output } = await handleDuetSpawn({ name: "w", pen: "p", bounds: ["T-001"], penTaskId: PEN, autoLoad: false }, "md", dir, deps());
+    const message = output.split("\n").find((l) => l.startsWith("    You are duet worker "))!.trim();
+
+    // The worker's side, scripted: the message names the file, the file's
+    // Handshake section holds the one line to send, the worker fills in its tool.
+    const rolePath = /Your role file is (.+)\. Load the story skill/.exec(message)![1]!;
+    const section = readFileSync(rolePath, "utf-8").split("## Handshake")[1]!;
+    const echo = /^ {4}(nonce .+)$/m.exec(section)![1]!.replace("<your exact sender tool name>", "SendMessage");
+    const [, nonce, worker, id8, sender] = /^nonce (\S+), worker (\S+) (\S+), sender (\S+)$/.exec(echo)!;
+
+    // The pen's side: the printed receipt, filled in from the echo.
+    const op = JSON.parse(/--json '(.+)'$/m.exec(output)![1]!);
+    expect(worker).toBe("w");
+    expect(op.receipt.source.id.slice(0, 8)).toBe(id8);
+    op.receipt.nonce = nonce;
+    op.receipt.senderTool = sender;
+    op.receipt.observedAt = new Date().toISOString();
+    await coordinateDuet(dir, op);
+    expect(readDuetCoordination(dir, arrangements(dir)[0]!).route.status).not.toBe("missing");
+  });
+
+  it("--no-auto-load without an arrangement prints a first message that waits for the pen's handshake (ISS-1540)", async () => {
+    const dir = await newProject();
+    const res = await handleDuetSpawn({ name: "w", pen: "p", penTaskId: PEN, arrangement: "none", autoLoad: false }, "md", dir, deps());
+    const rolePath = /^Role: (.+)$/m.exec(res.output)![1]!;
+    expect(res.output).toContain(`    You are duet worker w. Your role file is ${rolePath}. Load the story skill (/story) now, then wait for my handshake.`);
+  });
+
   describe("journal and interruption windows", () => {
     function failingJournalAt(stage: string) {
       return (path: string, entry: Record<string, unknown>) => {

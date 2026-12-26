@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import {
   prepareWorkerArtifacts, launchWorker, prepareSpawnDir, WORKER_LINE_ADVICE, writeSpawnJournal, readSpawnJournal, mintWorkerTaskId, resolveWorkerDir, resolvePermissionMode,
   permissionModeReason, buildWorkerCommand, defaultWorkerRole, validateWorkerName, validatePenName, detectPenPermissionMode, osLauncher, PERMISSION_MODES, shellQuote,
-  handshakeSection, ledgerParagraph, SPAWN_STAGES, validateWorkerTaskId, resolveWorkerModel, workerModelReason, launchProjectRoot, launchEnvPrefix,
+  handshakeSection, firstWorkerMessage, ledgerParagraph, SPAWN_STAGES, validateWorkerTaskId, resolveWorkerModel, workerModelReason, launchProjectRoot, launchEnvPrefix,
   type Launcher, type PenModeDetector, type SpawnHandshake, type SpawnStage, type SpawnWorkerResult,
 } from "../../core/duet-spawn.js";
 import { ExitCode } from "../../core/output-formatter.js";
@@ -410,6 +410,15 @@ function receiptCommand(name: string, h: SpawnHandshake, workerTaskId: string): 
   return `storybloq arrangement coordinate ${h.arrangementId} --json '${JSON.stringify(op)}'`;
 }
 
+/** ISS-1540: the path for a pen that cannot type in another window; nothing when the window loads /story itself. */
+function noTypingLines(r: SpawnResultView, handshake: boolean): string[] {
+  if (r.autoLoad) return [];
+  return [
+    "", `If nobody can type in that window, send ${r.name} this as its first message, by name${handshake ? "; its role covers the rest" : ""}:`,
+    "", "    " + firstWorkerMessage(r.name, r.rolePath, handshake),
+  ];
+}
+
 function render(r: SpawnResultView, format: OutputFormat): string {
   if (format === "json") return JSON.stringify({ version: 1, data: r }, null, 2);
   const lines = [
@@ -432,10 +441,11 @@ function render(r: SpawnResultView, format: OutputFormat): string {
     lines.push("", r.autoLoad
       ? `The worker loads /story on its own and sends the nonce to you by name. When the nonce echo arrives from ${r.name}, record the receipt:`
       : `--no-auto-load: type /story in the worker window first; the role then tells it to send the nonce to you by name. When the nonce echo arrives from ${r.name}, record the receipt:`,
-      "", "    " + receiptCommand(r.name, r.handshake, r.workerTaskId), "", "Fill observedAt with the time you saw the echo and senderTool with the tool the worker named. Then dispatch.");
+      "", "    " + receiptCommand(r.name, r.handshake, r.workerTaskId), "", "Fill observedAt with the time you saw the echo and senderTool with the tool the worker named. Then dispatch.", ...noTypingLines(r, true));
   } else {
     lines.push(`Arrangement: none (${r.arrangement.mode === "none" ? r.arrangement.reason : ""})`);
     lines.push("", `Once the session is up${r.autoLoad ? "" : ", type /story in it"}, then handshake by name from the pen (${penFromCommand(r)}): project, both identities, coordination session id, nonce.`);
+    lines.push(...noTypingLines(r, false));
   }
   return lines.join("\n");
 }
@@ -554,13 +564,13 @@ function renderPrint(args: DuetSpawnArgs, root: string, v: Awaited<ReturnType<ty
   const rolePath = `<${name}-role.md, written at launch>`;
   const command = `cd ${shellQuote(v.workerDir)} && ${launchEnvPrefix(launchProjectRoot(root, v.workerProjectRoot))}claude -n ${shellQuote(name)} --session-id '<minted at launch>' --model ${shellQuote(model)} --permission-mode ${shellQuote(mode)} --append-system-prompt-file '${rolePath}'${autoLoad ? " '/story'" : ""}`;
   const manual = args.continue === undefined && !auto;
-  const ctx = { workerDir: v.workerDir, penProjectRoot: root, workerProjectRoot: v.workerProjectRoot, workerTaskId: "<minted at launch>", ...(placeholderHandshake ? { handshake: placeholderHandshake } : {}), ...(manual ? { lineAdvice: true } : {}) };
+  const ctx = { workerDir: v.workerDir, penProjectRoot: root, workerProjectRoot: v.workerProjectRoot, workerTaskId: "<minted at launch>", ...(placeholderHandshake ? { handshake: placeholderHandshake } : {}), ...(manual ? { lineAdvice: true } : {}), ...(autoLoad ? {} : { emptyPrompt: true }) };
   const board = realpathOrSelf(v.workerProjectRoot ?? root);
   const lineLine = args.continue !== undefined ? `Would continue ${args.continue} on ${board}` : manual ? WORKER_LINE_ADVICE : null;
   let role: string;
   if (args.role) {
     const custom = readFileSync(isAbsolute(args.role) ? args.role : resolve(root, args.role), "utf-8").replace(/\s+$/, "");
-    role = placeholderHandshake ? `${custom}\n\n## Ledger\n\n${ledgerParagraph(ctx)}\n\n${handshakeSection(pen, name, "<minted at launch>", placeholderHandshake)}` : custom;
+    role = placeholderHandshake ? `${custom}\n\n## Ledger\n\n${ledgerParagraph(ctx)}\n\n${handshakeSection(pen, name, "<minted at launch>", placeholderHandshake, !autoLoad)}` : custom;
   } else {
     role = defaultWorkerRole(pen, name, ctx);
   }

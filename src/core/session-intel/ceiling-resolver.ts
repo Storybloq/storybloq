@@ -191,7 +191,8 @@ function ownBoundaries(ledger: readonly LedgerEntry[], sessionId: string, era: s
       automatic: automatic.length,
       withoutTokens: automatic.length - counted.length,
       noEra: counted.length - placed.length,
-      otherEra: placed.length - inEra.length,
+      // Without a proven process of this session, none can be called another one's.
+      otherEra: era === null ? 0 : placed.length - inEra.length,
       otherModel: model === null ? 0 : inEra.length - cohort.matching - cohort.unknown,
       unknownModel: cohort.unknown,
       eligible: cohort.entries.length,
@@ -275,7 +276,7 @@ export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
       confidence: "high",
       basis: `${cfg.ceilingFraction} x autoCompactWindow ${window} captured at process start`,
     });
-  } else if (capture && capture.captureKind !== "late" && input.targetModel !== null) {
+  } else if (capture && capture.captureKind !== "late" && model !== null) {
     // 4. model
     const nativeWindow = input.oneMillionFlag ? NATIVE_WINDOW_1M : NATIVE_WINDOW_DEFAULT;
     const seen = input.modelEvidence;
@@ -286,7 +287,7 @@ export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
       confidence: seen === "full" ? "medium" : "low",
       nativeWindow,
       conflict: seen === "none" ? "no model-window evidence" : null,
-      basis: `${cfg.ceilingFraction} x native window ${nativeWindow} for ${input.targetModel} (${seen === "none" ? "no model-window record; 200k assumed" : `1M flag ${input.oneMillionFlag ? "set" : "not set"} from ${seen} scan`})`,
+      basis: `${cfg.ceilingFraction} x native window ${nativeWindow} for ${model} (${seen === "none" ? "no model-window record; 200k assumed" : `1M flag ${input.oneMillionFlag ? "set" : "not set"} from ${seen} scan`})`,
     });
   }
 

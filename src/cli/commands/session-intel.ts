@@ -19,7 +19,7 @@ import { arrangementRuleInForce } from "../../core/session-intel/arrangement-rul
 import { renderUsageAdvisory } from "../../core/session-intel/push.js";
 import { sampleSession, type SessionIntelResult } from "../../core/session-intel/query.js";
 import { authorizeTranscriptPath, locateTranscript } from "../../core/session-intel/transcript-locate.js";
-import { FULL_READ_BUDGET_BYTES, scanTail } from "../../core/session-intel/transcript-scan.js";
+import { scanTail } from "../../core/session-intel/transcript-scan.js";
 import type { OwnExclusion } from "../../core/session-intel/types.js";
 import { classifySessionStart, type ClassifyOptions, type SubagentCompactionVerdict, type SubagentHookSignal } from "../../autonomous/subagent-compaction.js";
 
@@ -81,12 +81,18 @@ function notMeasuredLine(r: SessionIntelResult): string | null {
   return `Not measured-session: ${why[own.excluded]}${late}`;
 }
 
-const OBSERVED_IN: Record<SessionIntelResult["coverage"], string> = {
-  none: "",
-  tail: " in the scanned tail only",
-  partial: ` in the last ${FULL_READ_BUDGET_BYTES / (1024 * 1024)} MiB`,
-  full: " in the whole transcript",
-};
+const MIB = 1024 * 1024;
+const sizeText = (bytes: number) => (bytes < MIB ? many(bytes, "byte") : `${Number((bytes / MIB).toFixed(1)).toLocaleString()} MiB`);
+
+/** What the observed compactions were counted in, from the scan itself: its budget is not always the default one. */
+function observedIn(r: SessionIntelResult): string {
+  switch (r.coverage) {
+    case "none": return "";
+    case "tail": return " in the scanned tail only";
+    case "partial": return ` in the last ${sizeText(r.scannedBytes)}`;
+    case "full": return " in the whole transcript";
+  }
+}
 
 export function formatSessionIntelMd(r: SessionIntelResult, root: string | null = null, recordRoot: string | null = null): string {
   const lines: string[] = ["# Session intel", ""];
@@ -130,7 +136,7 @@ export function formatSessionIntelMd(r: SessionIntelResult, root: string | null 
     if (s.models.length) lines.push(`Models: ${s.models.map((m) => m.model).join(" -> ")}${p?.oneMillionFlag ? " (1M context)" : ""}`);
     if (s.turns) lines.push(`Turns observed: ${s.turns.assistant} assistant, ${s.turns.user} user (user count includes peer messages)`);
     const recorded = p?.ceiling.evidence?.own.recorded;
-    lines.push(`Compactions observed${OBSERVED_IN[r.coverage]}: ${s.compactions.autoObserved} auto, ${s.compactions.manualObserved} manual${s.compactions.unknownObserved ? `, ${s.compactions.unknownObserved} unknown` : ""}${s.compactions.last ? `; last ${s.compactions.last.timestamp}` : ""}${recorded === undefined ? "" : `; ${recorded} recorded in the boundary ledger`}`);
+    lines.push(`Compactions observed${observedIn(r)}: ${s.compactions.autoObserved} auto, ${s.compactions.manualObserved} manual${s.compactions.unknownObserved ? `, ${s.compactions.unknownObserved} unknown` : ""}${s.compactions.last ? `; last ${s.compactions.last.timestamp}` : ""}${recorded === undefined ? "" : `; ${recorded} recorded in the boundary ledger`}`);
   }
   if (r.callerModelMismatch) lines.push(`Caller model mismatch: caller says ${r.callerModelMismatch.caller}, transcript says ${r.callerModelMismatch.transcript ?? "unknown"}`);
   lines.push(`Provenance: era ${r.provenance.era ?? "none"}, capture ${r.provenance.capture ? `${r.provenance.capture.captureKind} (autoCompactWindow ${r.provenance.capture.autoCompactWindowAtStart ?? "absent"})` : "none"}`);

@@ -18,10 +18,10 @@ import { createEraIfAbsent } from "../../src/core/session-intel/era-store.js";
 import { resetLedgerRoutingCache } from "../../src/core/session-intel/ledger-root.js";
 import { processEra } from "../../src/core/session-intel/process-era.js";
 import { sampleSession } from "../../src/core/session-intel/query.js";
-import { scanFull, scanTail } from "../../src/core/session-intel/transcript-scan.js";
+import { scanTail } from "../../src/core/session-intel/transcript-scan.js";
 import { applyPresenceEnrichment, LIFECYCLE_LOCK_BUDGET_MS } from "../../src/core/presence-enrichment.js";
 import { emptySessionIntel } from "../../src/presence/session-intel-fields.js";
-import { SID, assistantRecord, bareStoryInit, boundaryRecord, localCommandRecord, makeWorktreePair, writeTranscript } from "./session-intel-fixtures.js";
+import { SID, assistantRecord, bareStoryInit, boundaryRecord, localCommandRecord, makeWorktreePair, provenProcess, userRecord, writeTranscript } from "./session-intel-fixtures.js";
 
 const A = "claude-model-a";
 const B = "claude-model-b";
@@ -44,6 +44,19 @@ const resolve = (over: Partial<ResolveCeilingInput> = {}) => resolveCeiling({
 const absent: ResolveCeilingInput["target"] = { era: null, capture: { captureKind: "absent", autoCompactWindowAtStart: null, autoCompactWindowSource: null, capturedAt: at(-10) } };
 /** An assistant record that names no model. */
 const nameless = (line: string) => { const r = JSON.parse(line) as { message: { model?: string } }; delete r.message.model; return JSON.stringify(r); };
+/** The record as another client version writes it; null: one that names none. */
+const versioned = (version: string | null, line: string) => { const { version: _v, ...r } = JSON.parse(line) as Record<string, unknown>; return JSON.stringify(version === null ? r : { ...r, version }); };
+
+/**
+ * A ledger as the last build without names wrote it (commit 0434ebd9): its
+ * bytes, pasted, never made by the code under test. That build leaves the same
+ * bytes of a ledger that does hold names.
+ */
+const OLD_LEDGER = '{"version":1,"entries":['
+  + '{"sessionId":"u","era":"3:4","captureKind":"late","timestamp":"2026-09-09T12:01:00.000Z","trigger":"auto","preTokens":210000,"postTokens":28000,"autoCompactWindowAtStart":450000},'
+  + '{"sessionId":"4d99abbf-5dcb-4be3-90d3-2b13e0f50b29","era":"1:2","captureKind":"startup","timestamp":"2026-09-09T12:02:00.000Z","trigger":"auto","preTokens":220000,"postTokens":30000,"autoCompactWindowAtStart":300000},'
+  + '{"sessionId":"t","era":null,"captureKind":null,"timestamp":"2026-09-09T12:03:00.000Z","trigger":"manual","preTokens":null,"postTokens":null,"autoCompactWindowAtStart":null},'
+  + '{"sessionId":"t","era":"9:9","captureKind":"absent","timestamp":"2026-09-09T12:04:00.000Z","trigger":"unknown","preTokens":0,"postTokens":null,"autoCompactWindowAtStart":null}]}\n';
 
 interface Fx { base: string; root: string; projects: string; userSettings: string }
 const saved = { ...process.env };
@@ -76,15 +89,15 @@ function withFixture(fn: (f: Fx) => void): void {
 }
 
 function bind(root: string, window: number | null = WINDOW): string {
-  const era = processEra.current()!.id;
+  const { id: era, startedAt } = provenProcess();
   const captureKind = window === null ? "absent" as const : "startup" as const;
-  expect(createEraIfAbsent(root, { era, pid: process.pid, startedAt: processEra.current()!.startedAt, captureKind, autoCompactWindowAtStart: window, autoCompactWindowSource: window === null ? null : "user", capturedAt: at(-30), endedAt: null, lastVerifiedAt: at(-30), unverifiableStreak: 0, sessionIds: [SID] })).toBe("created");
+  expect(createEraIfAbsent(root, { era, pid: process.pid, startedAt, captureKind, autoCompactWindowAtStart: window, autoCompactWindowSource: window === null ? null : "user", capturedAt: at(-30), endedAt: null, lastVerifiedAt: at(-30), unverifiableStreak: 0, sessionIds: [SID] })).toBe("created");
   applyPresenceEnrichment(root, SID, LIFECYCLE_LOCK_BUDGET_MS, "t", (b) => ({ ...b, sessionIntel: { ...emptySessionIntel(), era, captureKind, autoCompactWindowAtStart: window, capturedAt: at(-30) } }));
   return era;
 }
 
 const transcript = (f: Fx, lines: readonly string[]) => writeTranscript(f.projects, f.root.replace(/[^A-Za-z0-9]/g, "-"), SID, lines);
-const query = (f: Fx, minute = 30, full = false) => sampleSession({ root: f.root, cwd: f.root, sampledBy: "query", projectsDir: f.projects, userSettingsPath: f.userSettings, now: T0 + minute * 60_000, full });
+const query = (f: Fx, minute = 30, full = false, fullBudgetBytes?: number) => sampleSession({ root: f.root, cwd: f.root, sampledBy: "query", projectsDir: f.projects, userSettingsPath: f.userSettings, now: T0 + minute * 60_000, full, fullBudgetBytes });
 const prompt = (f: Fx, path: string, minute = 30) => handleSessionIntelPrompt({ sessionId: SID, transcriptPath: path, cwd: f.root, projectsDir: f.projects, userSettingsPath: f.userSettings, now: T0 + minute * 60_000 });
 
 describe("ISS-1541 A1, A2: a pool of another model's boundaries is not this session's forecast", () => {
@@ -215,13 +228,21 @@ describe("ISS-1541 A4: what a boundary record learns", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
 
-  it("the model that ran right before it, on each side of a change, and the client's version", () => {
+  it("the model that ran right before it, on each side of a change, and the client version of its own record alone", () => {
     const s = scan([
-      assistantRecord({ ts: at(1), model: A, read: 100 }), boundaryRecord({ ts: at(2), pre: 1 }),
-      assistantRecord({ ts: at(3), model: A, read: 100 }), assistantRecord({ ts: at(4), model: B, read: 100 }), boundaryRecord({ ts: at(5), pre: 2 }),
+      assistantRecord({ ts: at(1), model: A, read: 100, version: "1.0.1" }), versioned("1.0.2", boundaryRecord({ ts: at(2), pre: 1 })),
+      assistantRecord({ ts: at(3), model: A, read: 100, version: "1.0.3" }), assistantRecord({ ts: at(4), model: B, read: 100, version: "1.0.4" }), versioned("1.0.5", boundaryRecord({ ts: at(5), pre: 2 })),
+      assistantRecord({ ts: at(6), model: B, read: 100, version: "1.0.6" }), versioned(null, boundaryRecord({ ts: at(7), pre: 3 })),
     ]);
-    expect(s.boundaries.map((b) => b.model)).toEqual([A, B]);
-    expect(s.boundaries.map((b) => b.clientVersion)).toEqual(["2.1.266", "2.1.266"]);
+    expect(s.boundaries.map((b) => b.model)).toEqual([A, B, B]);
+    expect(s.boundaries.map((b) => b.clientVersion)).toEqual(["1.0.2", "1.0.5", undefined]);
+    expect(s.boundaries[2]).not.toHaveProperty("clientVersion");
+  });
+
+  it("a count whose record names no model has no window flag and no evidence for one, though the display keeps both", () => {
+    const s = scan([localCommandRecord({ ts: at(1), form: "backtick", oneMillion: true, model: "Model A" }), assistantRecord({ ts: at(2), model: A, read: 100 }), nameless(assistantRecord({ ts: at(3), read: 200 }))]);
+    expect(s).toMatchObject({ contextTokens: 202, lastAssistantModel: A, oneMillionFlag: true, modelEvidence: "tail" });
+    expect(s).toMatchObject({ usageModel: null, usageOneMillionFlag: null, usageModelEvidence: "none" });
   });
 
   it("nothing is carried over a boundary, into a tail that starts at one, or from a record that names no model", () => {
@@ -241,7 +262,7 @@ describe("ISS-1541 A4: what a boundary record learns", () => {
       expect(readLedger(f.root)[0]).toMatchObject({ model: A, clientVersion: "2.1.266", preTokens: 220_000 });
       expect(query(f, 5).pressure!.ceiling).toMatchObject({ source: "measured-session", ceiling: 220_000 });
       transcript(f, [...before, assistantRecord({ ts: at(3), model: A, read: 50_000 }), assistantRecord({ ts: at(6), model: B, read: 60_000 })]);
-      expect(query(f, 7).pressure!.ceiling).toMatchObject({ source: "setting", ceiling: SETTING });
+      expect(query(f, 7)).toMatchObject({ usable: true, presence: "persisted", pressure: { ceiling: { source: "setting", ceiling: SETTING } } });
     });
   });
 });
@@ -267,7 +288,8 @@ describe("ISS-1541 A4b: a count is judged by the record it came from", () => {
       query(f, 4);
       expect(query(f, 4).pressure!.ceiling).toMatchObject({ source: "measured-session", evidence: { model: A } });
       transcript(f, [...OWN_A, assistantRecord({ ts: at(3), model: A, read: 50_000 }), nameless(assistantRecord({ ts: at(5), read: 60_000 }))]);
-      const p = query(f, 6).pressure!;
+      const r = query(f, 6), p = r.pressure!;
+      expect(r).toMatchObject({ usable: true, presence: "persisted" });
       expect(p.lastAssistantModel).toBe(A);
       expect(p.ceiling).toMatchObject({ source: "measured-session", confidence: "medium", evidence: { model: null, pool: { cohort: null } } });
       expect(p.ceiling.basis).toContain("on any model");
@@ -289,16 +311,19 @@ describe("ISS-1541 A4b: a count is judged by the record it came from", () => {
   it("a model change after the last count does not lend its window to that count", () => {
     withFixture((f) => {
       bind(f.root, null);
-      const counted = [localCommandRecord({ ts: at(1), form: "backtick", oneMillion: false, model: "Model A" }), assistantRecord({ ts: at(2), model: A, read: 179_998 })];
-      transcript(f, [...counted, localCommandRecord({ ts: at(3), form: "backtick", oneMillion: true, model: "Model B" }), assistantRecord({ ts: at(4), model: B, noUsage: true })]);
+      const changed = [
+        localCommandRecord({ ts: at(1), form: "backtick", oneMillion: false, model: "Model A" }), assistantRecord({ ts: at(2), model: A, read: 179_998 }),
+        localCommandRecord({ ts: at(3), form: "backtick", oneMillion: true, model: "Model B" }), assistantRecord({ ts: at(4), model: B, noUsage: true }),
+      ];
+      transcript(f, changed);
       const p = query(f).pressure!;
       expect(p.oneMillionFlag).toBe(true); // what is displayed is still the latest
       expect(p.ceiling).toMatchObject({ source: "model", nativeWindow: 200_000, ceiling: 185_000 });
       expect(p.ceiling.basis).toContain(`for ${A} (1M flag not set from tail scan)`);
       expect(p.rawState).toBe("imperative");
       // The first count under the new model takes its window with it.
-      transcript(f, [...counted, localCommandRecord({ ts: at(3), form: "backtick", oneMillion: true, model: "Model B" }), assistantRecord({ ts: at(4), model: B, read: 179_998 })]);
-      expect(query(f, 31).pressure!.ceiling).toMatchObject({ source: "model", nativeWindow: 1_000_000 });
+      transcript(f, [...changed, assistantRecord({ ts: at(5), model: B, read: 179_998 })]);
+      expect(query(f, 31)).toMatchObject({ usable: true, presence: "persisted", pressure: { ceiling: { source: "model", nativeWindow: 1_000_000, evidence: { model: B } } } });
     });
   });
 
@@ -315,6 +340,16 @@ describe("ISS-1541 A4b: a count is judged by the record it came from", () => {
 
   it("a count without a model gives no native window either", () => {
     expect(resolve({ target: absent, targetModel: null, oneMillionFlag: true, modelEvidence: "full" })).toMatchObject({ source: "unknown", ceiling: null });
+  });
+
+  it("nor does a name the ledger would not store: it is no model for the forecast, for its basis or for the evidence", () => {
+    const by = (targetModel: string) => resolve({ target: absent, targetModel, oneMillionFlag: true, modelEvidence: "full" });
+    expect(by(B)).toMatchObject({ source: "model", nativeWindow: 1_000_000, evidence: { model: B } });
+    for (const bad of ["a b", "a".repeat(97)]) {
+      const r = by(bad);
+      expect(r, bad).toMatchObject({ source: "unknown", ceiling: null, nativeWindow: null, evidence: { model: null } });
+      expect(r.basis).not.toContain(bad);
+    }
   });
 });
 
@@ -354,18 +389,31 @@ describe("ISS-1541 A5: the ledger keeps what it learned", () => {
     } finally { pair.cleanup(); }
   });
 
-  it("a file without the names is written back byte for byte, and an older writer that drops them is made good by the next scan", () => {
+  const ledgerFile = (f: Fx) => join(f.root, ".story", "telemetry", LEDGER_SUBDIR, LEDGER_FILE);
+  const oldLedger = (f: Fx) => { mkdirSync(join(f.root, ".story", "telemetry", LEDGER_SUBDIR), { recursive: true }); writeFileSync(ledgerFile(f), OLD_LEDGER); };
+
+  it("a ledger of an older build keeps every byte when a boundary is added to it", () => {
     withFixture((f) => {
-      const file = join(f.root, ".story", "telemetry", LEDGER_SUBDIR, LEDGER_FILE);
-      ingestBoundaries(f.root, [bare, entry("t", 2, 210_000)], 20);
-      const old = readFileSync(file, "utf-8");
-      expect(old).not.toMatch(/model|clientVersion/);
-      expect(ingestBoundaries(f.root, [bare], 20)).toBe("unchanged");
-      expect(ingestBoundaries(f.root, [{ ...bare, model: A }], 20)).toBe("written");
-      expect(readLedger(f.root).map((e) => e.model)).toEqual([A, undefined]);
-      writeFileSync(file, old); // what a build that does not know the names writes
-      ingestBoundaries(f.root, [{ ...bare, model: A }], 20);
-      expect(readLedger(f.root).map((e) => e.model)).toEqual([A, undefined]);
+      oldLedger(f);
+      expect(ingestBoundaries(f.root, [entry(SID, 2, 220_000)], 20)).toBe("unchanged");
+      expect(ingestBoundaries(f.root, [entry("v", 5, 230_000)], 20)).toBe("written");
+      const kept = OLD_LEDGER.slice(0, -"]}\n".length);
+      expect(readFileSync(ledgerFile(f), "utf-8").slice(0, kept.length + 1)).toBe(`${kept},`);
+    });
+  });
+
+  it("the next scan of the transcript brings the names, also again after an older build wrote the file without them", () => {
+    withFixture((f) => {
+      oldLedger(f);
+      bind(f.root);
+      transcript(f, [assistantRecord({ ts: at(1), model: A, read: 219_998 }), boundaryRecord({ ts: at(2), pre: 220_000 }), assistantRecord({ ts: at(3), model: A, read: 50_000 })]);
+      const own = '"preTokens":220000,"postTokens":30000,"autoCompactWindowAtStart":300000';
+      const learned = OLD_LEDGER.replace(own, `${own},"model":"${A}","clientVersion":"2.1.266"`);
+      for (const minute of [4, 5]) {
+        expect(query(f, minute).ledgerIngest).toBe("written");
+        expect(readFileSync(ledgerFile(f), "utf-8")).toBe(learned);
+        oldLedger(f);
+      }
     });
   });
 
@@ -379,9 +427,12 @@ describe("ISS-1541 A5: the ledger keeps what it learned", () => {
     expect(parseLedger(JSON.stringify([{ ...bare, clientVersion: "1".repeat(33) }]))[0]!.clientVersion).toBeUndefined();
     withFixture((f) => {
       bind(f.root);
-      transcript(f, [assistantRecord({ ts: at(1), model: "a b", read: 100 }), boundaryRecord({ ts: at(2), pre: 200_000 }), assistantRecord({ ts: at(3), model: "a b", read: 100 })]);
+      transcript(f, [assistantRecord({ ts: at(1), model: "a b", read: 100 }), versioned("2 1", boundaryRecord({ ts: at(2), pre: 200_000 })), assistantRecord({ ts: at(3), model: "a b", read: 100 })]);
       query(f, 4);
-      expect("model" in readLedger(f.root)[0]!).toBe(false);
+      // The file itself, not what a reader makes of it.
+      const [written] = (JSON.parse(readFileSync(ledgerFile(f), "utf-8")) as { entries: object[] }).entries;
+      expect(written).toMatchObject({ sessionId: SID, preTokens: 200_000 });
+      for (const name of ["model", "clientVersion"]) expect(written).not.toHaveProperty(name);
       expect(query(f, 5).pressure!.ceiling.evidence!.model).toBeNull();
     });
   });
@@ -429,8 +480,10 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
     });
   });
 
-  it("an unproven process is the first reason there is", () => {
-    expect(resolve({ target: { era: null, capture: null }, ledger: [entry(SID, 1, 1, { trigger: "manual" })] }).evidence!.own.excluded).toBe("no-proven-era");
+  it("an unproven process is the first reason there is, and then no compaction is called another process's", () => {
+    const ledger = [entry(SID, 1, 1, { trigger: "manual" }), entry(SID, 2, 200_000), entry(SID, 3, 200_000, { era: null })];
+    expect(resolve({ target: { era: null, capture: null }, ledger }).evidence!.own).toMatchObject({ recorded: 3, automatic: 2, noEra: 1, otherEra: 0, eligible: 0, excluded: "no-proven-era" });
+    expect(resolve({ target: { era: "9:9", capture: null }, ledger }).evidence!.own).toMatchObject({ otherEra: 1, excluded: "other-era" });
   });
 
   it("says that a compaction it just saw was not in the ledger yet, once; the next call measures", () => {
@@ -446,12 +499,26 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
     withFixture((f) => {
       const era = bind(f.root);
       ingestBoundaries(f.root, [entry(SID, -20, 1, { era }), entry(SID, -10, 1, { era })], 20);
-      const path = transcript(f, [boundaryRecord({ ts: at(2), pre: 220_000 }), NOW_B]);
+      transcript(f, [boundaryRecord({ ts: at(2), pre: 220_000 }), NOW_B]);
       expect(formatSessionIntelMd(query(f))).toContain(`Compactions observed in the scanned tail only: 1 auto, 0 manual; last ${at(2)}; 2 recorded in the boundary ledger`);
       expect(formatSessionIntelMd(query(f, 31, true))).toContain("Compactions observed in the whole transcript: 1 auto");
-      const partial = scanFull({ path, sessionId: SID, era: null, revisionSeen: null, epochSince: null }, 700)!;
-      expect(partial.coverage).toBe("partial");
-      expect(formatSessionIntelMd({ ...query(f, 32), coverage: "partial" })).toContain("Compactions observed in the last 64 MiB: 1 auto");
+    });
+  });
+
+  it("a scan over its budget says how much it read, whatever the budget is, and counts what it saw there", () => {
+    withFixture((f) => {
+      bind(f.root);
+      const first = boundaryRecord({ ts: at(1), pre: 210_000 }), seen = [boundaryRecord({ ts: at(2), pre: 220_000 }), NOW_B];
+      const partial = (minute: number, budget: number) => {
+        const r = query(f, minute, true, budget);
+        expect(r).toMatchObject({ coverage: "partial", scannedBytes: budget });
+        return formatSessionIntelMd(r).split("\n").find((l) => l.startsWith("Compactions observed"));
+      };
+      const rest = Buffer.byteLength(`\n${seen.join("\n")}\n`);
+      transcript(f, [first, ...seen]);
+      expect(partial(30, rest)).toBe(`Compactions observed in the last ${rest.toLocaleString()} bytes: 1 auto, 0 manual; last ${at(2)}; 0 recorded in the boundary ledger`);
+      transcript(f, [first, userRecord({ ts: at(1), text: "x".repeat(2 ** 20) }), ...seen]);
+      expect(partial(31, 2 ** 20)).toContain("Compactions observed in the last 1 MiB: 1 auto");
     });
   });
 });

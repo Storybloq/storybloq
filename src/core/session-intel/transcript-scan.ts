@@ -406,7 +406,7 @@ class Accumulator {
         if (p.contextTokens !== null) {
           this.contextTokens = p.contextTokens;
           this.usageModel = p.model;
-          this.usageFlag = this.oneMillionFlag();
+          this.usageFlag = p.model === null ? null : this.oneMillionFlag();
           this.lastAssistantAt = p.ts;
           if (this.afterEpoch(p.ts)) {
             if (this.prevContext !== null && p.contextTokens > this.prevContext) this.deltas.push(p.contextTokens - this.prevContext);

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { processEra, type ProcessEra } from "../../src/core/session-intel/process-era.js";
 import { git as fixtureGit } from "../helpers/git-fixture.js";
 
 /** ISS-1185: a real two-root git fixture -- a main checkout plus a second worktree. */
@@ -70,6 +71,19 @@ export function bareStoryInit(root: string): void {
 export { symlinkSync };
 
 export const SID = "4d99abbf-5dcb-4be3-90d3-2b13e0f50b29";
+
+/**
+ * This process, proven live. The product gives `ps` 200 ms and a loaded
+ * machine can need more, so a row about what FOLLOWS from a proven process
+ * asks until there is one; the answer then holds for the memo's five seconds.
+ */
+export function provenProcess(): ProcessEra {
+  for (let i = 0; i < 20; i++) {
+    if (processEra.revalidate() === "live") return processEra.current()!;
+    processEra.reset();
+  }
+  throw new Error("ps did not answer in time, twenty times");
+}
 
 export interface AssistantOpts {
   sessionId?: string;

@@ -162,6 +162,19 @@ describe("board write git state on the CLI (ISS-1107)", () => {
       ]);
     });
 
+    it("a failing hook that says more than one line: the reply carries what it said (ISS-1544)", async () => {
+      const { root } = await makeProjectRepo();
+      installHook(root, "pre-commit", "echo 'scanner 9.1' >&2\necho 'ISS-001.json:4 generic-api-key' >&2\nexit 1");
+      const path = ".story/issues/ISS-001.json";
+      const run = cli(root, "issue", "create", ...ISSUE, "--commit", "--format", "json");
+      expect(run.status).toBe(0);
+      expect(json(run).data.gitCommit).toEqual([{
+        repo: root, outcome: "skipped", reason: "commit failed: scanner 9.1", paths: [path],
+        note: `${path} written and NOT committed; git's output:`,
+        output: { lines: ["scanner 9.1", "ISS-001.json:4 generic-api-key"], omittedLines: 0 },
+      }]);
+    });
+
     it("a verification failure", async () => {
       const { root } = await makeProjectRepo();
       installHook(root, "pre-commit", "echo extra > extra.txt\ngit add extra.txt");

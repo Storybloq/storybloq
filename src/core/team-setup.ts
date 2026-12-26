@@ -168,13 +168,16 @@ export function hasJourneyGitattributes(storyDir: string): boolean {
  * `.story/.gitattributes`, in its own block after the managed one. A clone
  * without the v4 override then records a conflict on any two-sided change
  * instead of merging a checkpoint with a driver that cannot honour it. An old
- * `team setup` rewrites only its own block and keeps this one.
+ * `team setup` rewrites only its own block and keeps this one. Returns whether
+ * the file changed.
  */
-export function writeCheckpointGitattributes(storyDir: string): void {
+export function writeCheckpointGitattributes(storyDir: string): boolean {
   const filePath = join(storyDir, ".gitattributes");
   const existing = existsSync(filePath) ? readFileSync(filePath, "utf-8") : "";
   const next = withBlockLast(existing, CHECKPOINT_BLOCK_BEGIN, CHECKPOINT_BLOCK_END, CHECKPOINT_LINES());
-  if (next !== existing) writeFileSync(filePath, next, "utf-8");
+  if (next === existing) return false;
+  writeFileSync(filePath, next, "utf-8");
+  return true;
 }
 
 /**

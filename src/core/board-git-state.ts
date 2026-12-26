@@ -759,6 +759,19 @@ function repositorySplit(groups: readonly RepoGroup[], unplaced: readonly Target
 }
 
 /**
+ * ISS-1561: the files a commit could not hold, when the call wrote files that
+ * are only right together. Read before anything is staged: an ignored file is
+ * left out of a commit silently, and one whose state git could not tell may be.
+ */
+function togetherBlocked(group: RepoGroup, states: ReadonlyMap<string, string>): string | null {
+  const out = group.targets.filter((t) => t.required).flatMap((t) => {
+    const state = states.get(t.rel) ?? "unknown";
+    return state === "ignored" || state.startsWith("unknown") ? [`${t.rel} is ${state}`] : [];
+  });
+  return out.length > 0 ? out.join(", ") : null;
+}
+
+/**
  * The git report for one write call: a state line per recorded board file and,
  * when the caller asked, a path-scoped commit per repository. Called only after
  * an explicitly successful result. Never throws.
@@ -818,9 +831,13 @@ async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardW
   for (const group of groups) {
     let states = await readStates(group.top, group.targets);
     let commitLines: string[] = [];
+    const blocked = context.requiredTogether === true ? togetherBlocked(group, states) : null;
     if (context.commit && split !== null) {
       gitCommit.push({ repo: group.top, outcome: "incomplete", reason: split, paths: group.targets.map((t) => t.rel) });
       if (group === groups[0]) commitLines = [BOARD_GIT_TEXT.splitIncomplete(split)];
+    } else if (context.commit && blocked !== null) {
+      gitCommit.push({ repo: group.top, outcome: "incomplete", reason: blocked, paths: group.targets.map((t) => t.rel) });
+      commitLines = [BOARD_GIT_TEXT.splitIncomplete(blocked)];
     } else if (context.commit) {
       let result = await commitGroup(group, context.tool, states, context.primary !== undefined);
       states = await readStates(group.top, group.targets);

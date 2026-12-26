@@ -17,11 +17,12 @@
  * enable ever lowers the version a project already has.
  */
 import { execFile, execFileSync } from "node:child_process";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Config } from "../models/config.js";
 import { CliValidationError } from "../cli/helpers.js";
 import { CHECKPOINT_SCHEMA_VERSION, IMMUTABLE_EVIDENCE_SCHEMA_VERSION } from "./errors.js";
+import { recordCommittedTogether, recordPrimaryTarget } from "./board-write-recorder.js";
 import { withProjectLock, writeConfigUnlocked } from "./project-loader.js";
 import {
   CHECKPOINT_MERGE_DRIVERS,
@@ -230,6 +231,7 @@ export async function enableCheckpoints(
 ): Promise<CheckpointEnableResult> {
   const target = opts.immutableEvidence === true ? IMMUTABLE_EVIDENCE_SCHEMA_VERSION : CHECKPOINT_SCHEMA_VERSION;
   const what = opts.immutableEvidence === true ? "immutable checkpoint evidence" : "owner checkpoints";
+  const storyDir = join(resolve(root), ".story");
   for (let attempt = 0; attempt < DECISION_ATTEMPTS; attempt++) {
     let teamEnabled = false;
     // The driver must read the schema the stamp keeps, which is the project's
@@ -269,14 +271,25 @@ export async function enableCheckpoints(
       }
       if (done) {
         // A completed enable still repairs a tracked block someone removed or reordered.
-        writeCheckpointGitattributes(join(root, ".story"));
+        // ISS-1561: only that file was written, so only it is committed; the
+        // config stays the record acted on, so the subject does not say the
+        // attributes file was "enabled".
+        if (writeCheckpointGitattributes(storyDir)) {
+          recordPrimaryTarget(join(storyDir, "config.json"));
+          recordCommittedTogether([join(storyDir, ".gitattributes")]);
+        }
         result = { status: "already", team };
         return;
       }
       const attributes = { ...state.config, checkpointEnable: stepRecord("attributes") };
       await writeConfigUnlocked(attributes, root);
-      writeCheckpointGitattributes(join(root, ".story"));
+      writeCheckpointGitattributes(storyDir);
       await writeConfigUnlocked({ ...attributes, schemaVersion: stamp, checkpointEnable: stepRecord("complete") }, root);
+      // ISS-1561: one commit holds both or there is none. The attributes file
+      // counts even when this run left it as it was: an interrupted enable may
+      // have written the block, and the stamp needs it in the same history.
+      recordPrimaryTarget(join(storyDir, "config.json"));
+      recordCommittedTogether([join(storyDir, "config.json"), join(storyDir, ".gitattributes")]);
       result = { status: "enabled", team };
     });
     if (result !== "moved") return result;

@@ -30,6 +30,12 @@ export interface BoardWriteContext {
    */
   readonly required?: Set<string>;
   /**
+   * ISS-1561: the required files are only right together, so a commit that
+   * cannot hold every one of them holds none (config.json saying checkpoints
+   * are on, without the attributes block that protects an older clone).
+   */
+  requiredTogether?: boolean;
+  /**
    * ISS-1538: the one record this command acted on, named by a writer that
    * touches more than one file. The commit subject gives the command's verb to
    * this record and to no other. Absent: the call wrote a single record.
@@ -103,6 +109,18 @@ export function recordRequiredCommitTarget(absPath: string): void {
   if (!context) return;
   context.targets.set(absPath, "write");
   context.required?.add(absPath);
+}
+
+/**
+ * ISS-1561: records files that are only right together. With `--commit` they
+ * go into one commit, or nothing is committed and the reply names the file
+ * that kept them out. One already in HEAD as it is on disk is no obstacle.
+ */
+export function recordCommittedTogether(absPaths: readonly string[]): void {
+  const context = boardWriteContext.getStore();
+  if (!context) return;
+  for (const path of absPaths) recordRequiredCommitTarget(path);
+  context.requiredTogether = true;
 }
 
 /**

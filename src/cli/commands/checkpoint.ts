@@ -89,7 +89,7 @@ export async function handleCheckpointEnable(format: OutputFormat, root: string,
   if (format === "json") return { output: JSON.stringify(successEnvelope(result), null, 2) };
   const what = immutable ? "Owner checkpoints with immutable evidence" : "Owner checkpoints";
   if (result.status === "already") return { output: `${what} are already enabled.` };
-  return { output: result.team ? `${what} enabled; commit .story/config.json and .story/.gitattributes together.` : `${what} enabled.` };
+  return { output: result.team ? `${what} enabled; .story/config.json and .story/.gitattributes belong in one commit.` : `${what} enabled.` };
 }
 
 /** T-538: the one evidence mode a create or attach may name; anything else is refused. */

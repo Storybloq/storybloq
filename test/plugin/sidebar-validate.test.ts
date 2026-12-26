@@ -123,8 +123,9 @@ function withoutTrailingGroup(entry: string): string {
  *     contract was read from an API this machine does not have, so the lists it
  *     pins may describe surface that does not exist here.
  *   - NEWER installed: "skip", because the Mod is not wrong, the pin is merely
- *     behind. `STORYBLOQ_CLIENT_API_PIN_STRICT=1` turns it back into "fail" so
- *     the release gate cannot let the pin rot.
+ *     behind. `STORYBLOQ_CLIENT_API_PIN_STRICT=1` turns it back into "fail".
+ *     A release runs the suite that way once (RELEASE.md, section 0b), so the
+ *     pin cannot rot.
  *   - Unparseable either side: "fail". An unreadable version is not a pass.
  *
  * Compared numerically per component, never lexicographically: 2.1.9 precedes
@@ -229,7 +230,7 @@ describe("sidebar Mod contract, as the client scans it (T-508)", () => {
       // that the pin was read from THIS client, so this one assertion stands
       // down rather than reporting a failure the Mod did not cause.
       console.warn(
-        `client-api.ts pins ${CLIENT_API_VERSION} but this machine runs ${version}: re-read the API and update the pin. Set STORYBLOQ_CLIENT_API_PIN_STRICT=1 to make this fail (the release gate does).`,
+        `client-api.ts pins ${CLIENT_API_VERSION} but this machine runs ${version}: re-read the API and update the pin. Set STORYBLOQ_CLIENT_API_PIN_STRICT=1 to make this fail (a release does: RELEASE.md, section 0b).`,
       );
       ctx.skip();
       return;

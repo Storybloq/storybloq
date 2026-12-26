@@ -71,6 +71,12 @@ describe("claudeValidate (ISS-1408)", () => {
     expect(claudeValidate("/nowhere", envWith(named.path), named.node)).toBe(`SHIM-STDOUT-LINE ${named.dir}\n`);
   });
 
+  // ISS-1543: a whole run under STORYBLOQ_CLIENT_API_PIN_STRICT=1 has one client. It is this one: the pin row refuses every other.
+  it("takes the client that the sidebar pin names", () => {
+    const named = shim(`${CLIENT_API_VERSION} (Claude Code)`);
+    expect(claudeValidate("/nowhere", envWith(named.path), named.node)).toBe(`SHIM-STDOUT-LINE ${named.dir}\n`);
+  });
+
   it("on failure names the resolved claude, its version, the exit and both streams", () => {
     const named = shim(CURRENT, 1);
     const message = thrown(() => claudeValidate("/nowhere", envWith(named.path), named.node));

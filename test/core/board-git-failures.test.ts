@@ -79,7 +79,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 import { boardUncommitted, renderBoardUncommitted, reportBoardWrite } from "../../src/core/board-git-state.js";
-import { recordBoardTarget, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
+import { recordBoardTarget, recordCommittedTogether, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
 import { cleanupTempDirs, git, headSha, installHook, isolateGit, makeProjectRepo, porcelain } from "../mcp/board-git-fixtures.js";
 
 let restoreGit: () => void;
@@ -393,5 +393,47 @@ describe("board git failures (ISS-1107 round 1)", () => {
     const report = await writeAndReport(root, false);
     expect(report.lines).toEqual([`Git: ${REL} no git (not a repository)`]);
     expect(await boardUncommitted(root)).toEqual({ available: false, reason: "not a repository" });
+  });
+});
+
+describe("files that are only right together, when git fails or a file changes on the way (ISS-1561)", () => {
+  const CONFIG = ".story/config.json";
+  const ATTRIBUTES = ".story/.gitattributes";
+
+  /** A repository that holds both files, and a call that changes the first and leaves the second as HEAD has it. */
+  async function writeTogether(also: Record<string, string> = {}) {
+    const { root } = await makeProjectRepo();
+    writeFileSync(join(root, ATTRIBUTES), "rules\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "attributes");
+    const files = { [CONFIG]: "{}\n", ...also };
+    const { context } = await runWithBoardWriteContext("checkpoint enable", true, async () => {
+      for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text);
+      recordCommittedTogether([CONFIG, ATTRIBUTES].map((rel) => join(root, rel)));
+    });
+    return { root, before: headSha(root), context };
+  }
+
+  it.each([
+    `rev-parse --verify -q HEAD:${ATTRIBUTES}`,
+    `hash-object --no-filters -- ${ATTRIBUTES}`,
+  ])("a file cannot be compared with HEAD (%s fails): nothing is committed", async (command) => {
+    const { root, before, context } = await writeTogether();
+    stubs.list = [{ command, code: 128, stderr: "fatal: no\n" }];
+    const report = await reportBoardWrite(context);
+    expect(headSha(root)).toBe(before);
+    const reason = `${ATTRIBUTES} could not be compared with HEAD (fatal: no), though git reports no change (a file marked assume-unchanged or skip-worktree reads so)`;
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "incomplete", reason, paths: [CONFIG, ATTRIBUTES] }]);
+    expect(report.lines.at(-1)).toBe(`Git: commit incomplete (${reason}; nothing committed)`);
+  });
+
+  it("a file is deleted after it was looked at: the commit holds the deletion, and the reply does not call it committed", async () => {
+    const { root, before, context } = await writeTogether({ [ATTRIBUTES]: "new rules\n" });
+    stubs.meanwhile = [{ command: "add --", before: () => rmSync(join(root, ATTRIBUTES)) }];
+    const report = await reportBoardWrite(context);
+    expect(git(root, "rev-parse", "HEAD^").trim()).toBe(before);
+    expect(git(root, "ls-tree", "--name-only", "HEAD", "--", ATTRIBUTES)).toBe("");
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason: `${ATTRIBUTES} is missing`, paths: [CONFIG, ATTRIBUTES] }]);
+    expect(report.lines.at(-1)).toBe(`Git: commit verification failed (${ATTRIBUTES} is missing)`);
   });
 });

@@ -22,7 +22,8 @@ import { promisify } from "node:util";
 import type { Config } from "../models/config.js";
 import { CliValidationError } from "../cli/helpers.js";
 import { CHECKPOINT_SCHEMA_VERSION, IMMUTABLE_EVIDENCE_SCHEMA_VERSION } from "./errors.js";
-import { recordCommittedTogether, recordPrimaryTarget } from "./board-write-recorder.js";
+import { filesNotInHead, notRegularFile, type FilesNotInHead } from "./board-git-state.js";
+import { activeBoardWriteContext, recordCommittedTogether, recordPrimaryTarget } from "./board-write-recorder.js";
 import { withProjectLock, writeConfigUnlocked } from "./project-loader.js";
 import {
   CHECKPOINT_MERGE_DRIVERS,
@@ -216,6 +217,21 @@ export function enableCheckpointsStampUnlocked(
   return { status: "stamp", config: { ...config, schemaVersion: Math.max(current ?? 0, target), checkpointEnable: stepRecord("complete") } };
 }
 
+/** ISS-1561: the files an enable writes and commits, by their names in `.story/`. */
+const enableFiles = (team: boolean): string[] => ["config.json", ...(team ? [".gitattributes"] : [])];
+
+/**
+ * ISS-1561: for a call with the commit option that found checkpoints enabled:
+ * what an enable commits, this call did not write, and HEAD does not hold as
+ * it is on disk. An earlier enable may have been refused by git, or made
+ * without the option, and "already enabled" alone would hide that.
+ */
+export async function enabledNotInHead(root: string, result: CheckpointEnableResult): Promise<FilesNotInHead | null> {
+  const context = activeBoardWriteContext();
+  if (result.status !== "already" || context?.commit !== true) return null;
+  return filesNotInHead(join(resolve(root), ".story"), enableFiles(result.team), "docs(story): config enabled", new Set(context.targets.keys()));
+}
+
 /** How many times enable re-decides when the config's team mode changed under it. */
 const DECISION_ATTEMPTS = 3;
 
@@ -269,6 +285,16 @@ export async function enableCheckpoints(
             "Run `storybloq team setup` (with a storybloq that supports owner checkpoints on PATH), then `storybloq team doctor`, then enable again. Nothing was written.",
         );
       }
+      // ISS-1561: before the first write, and before the repair below. The block would go through a link into the file
+      // it points to, and a commit would hold only the link.
+      const other = notRegularFile(join(storyDir, ".gitattributes"));
+      if (other !== null && other !== "missing") {
+        throw new CliValidationError(
+          "conflict",
+          `Cannot enable ${what}: .story/.gitattributes is ${other}, and git needs the merge rules in a regular file. ` +
+            "Put one there, then enable again. Nothing was written.",
+        );
+      }
       if (done) {
         // A completed enable still repairs a tracked block someone removed or reordered.
         // ISS-1561: only that file was written, so only it is committed; the
@@ -289,7 +315,7 @@ export async function enableCheckpoints(
       // counts even when this run left it as it was: an interrupted enable may
       // have written the block, and the stamp needs it in the same history.
       recordPrimaryTarget(join(storyDir, "config.json"));
-      recordCommittedTogether([join(storyDir, "config.json"), join(storyDir, ".gitattributes")]);
+      recordCommittedTogether(enableFiles(team).map((name) => join(storyDir, name)));
       result = { status: "enabled", team };
     });
     if (result !== "moved") return result;

@@ -18,7 +18,8 @@ import {
   type CheckpointEvidenceMode,
   type ExpectedCheckpoint,
 } from "../../core/checkpoint-lifecycle.js";
-import { enableCheckpoints } from "../../core/checkpoint-enable.js";
+import { filesNotInHeadLine } from "../../core/board-git-state.js";
+import { enableCheckpoints, enabledNotInHead } from "../../core/checkpoint-enable.js";
 import { CHECKPOINT_KINDS, hasOwnerCheckpoint } from "../../core/owner-checkpoint.js";
 import { checkpointSummary, waitingSummaries, type CheckpointSummary } from "../../core/checkpoint-display.js";
 import { escapeMarkdownInline, formatCheckpointLine, formatWaiting, successEnvelope } from "../../core/output-formatter.js";
@@ -86,9 +87,10 @@ export function expectedCheckpoint(input: { generation?: number; revision?: numb
 export async function handleCheckpointEnable(format: OutputFormat, root: string, opts: { immutableEvidence?: boolean } = {}): Promise<CommandResult> {
   const immutable = opts.immutableEvidence === true;
   const result = immutable ? await enableCheckpoints(root, undefined, { immutableEvidence: true }) : await enableCheckpoints(root);
-  if (format === "json") return { output: JSON.stringify(successEnvelope(result), null, 2) };
+  const notCommitted = await enabledNotInHead(root, result);
+  if (format === "json") return { output: JSON.stringify(successEnvelope({ ...result, ...(notCommitted ? { notCommitted } : {}) }), null, 2) };
   const what = immutable ? "Owner checkpoints with immutable evidence" : "Owner checkpoints";
-  if (result.status === "already") return { output: `${what} are already enabled.` };
+  if (result.status === "already") return { output: `${what} are already enabled.${notCommitted ? `\n\n${filesNotInHeadLine(notCommitted)}` : ""}` };
   return { output: result.team ? `${what} enabled; .story/config.json and .story/.gitattributes belong in one commit.` : `${what} enabled.` };
 }
 

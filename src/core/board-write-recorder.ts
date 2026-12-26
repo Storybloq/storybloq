@@ -113,8 +113,9 @@ export function recordRequiredCommitTarget(absPath: string): void {
 
 /**
  * ISS-1561: records files that are only right together. With `--commit` they
- * go into one commit, or nothing is committed and the reply names the file
- * that kept them out. One already in HEAD as it is on disk is no obstacle.
+ * go into one commit of one repository, or nothing is committed and the reply
+ * names what kept them out. A file that HEAD already holds as it is on disk is
+ * no obstacle. After the commit HEAD is seen to hold all of them.
  */
 export function recordCommittedTogether(absPaths: readonly string[]): void {
   const context = boardWriteContext.getStore();

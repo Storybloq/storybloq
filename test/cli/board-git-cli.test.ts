@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -37,9 +37,12 @@ beforeEach(async () => { e2e = await E2ECliFixture.create(); });
 afterEach(async () => { await e2e.cleanup(); });
 
 
-interface Run { status: number | null; stdout: string; stderr: string }
+interface Run { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
 
-function cli(cwd: string, ...args: string[]): Run {
+const cli = (cwd: string, ...args: string[]): Run => boundedCli(60_000, cwd, ...args);
+
+/** `signal` is null when the process ended by itself within the bound. */
+function boundedCli(timeout: number, cwd: string, ...args: string[]): Run {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     TMPDIR: process.env.TMPDIR ?? "/tmp",
@@ -51,8 +54,8 @@ function cli(cwd: string, ...args: string[]): Run {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  const result = spawnSync(process.execPath, [CLI, ...args], { cwd, env: e2e.minimalEnv(env), encoding: "utf-8", timeout: 60_000 });
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  const result = spawnSync(process.execPath, [CLI, ...args], { cwd, env: e2e.minimalEnv(env), encoding: "utf-8", timeout });
+  return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr };
 }
 
 function json(run: Run): { data: Record<string, unknown> } {
@@ -174,6 +177,30 @@ describe("board write git state on the CLI (ISS-1107)", () => {
         output: { lines: ["scanner 9.1", "ISS-001.json:4 generic-api-key"], omittedLines: 0 },
       }]);
     });
+
+    it("a git add that hangs, in a hook that leaves a job with git's output behind: the command answers and ends (ISS-1560)", async () => {
+      const { root } = await makeProjectRepo();
+      // Runs when git has written the index, so what was added is staged.
+      installHook(root, "post-index-change", "sleep 60 &\necho $! >> .git/jobs\necho $$ >> .git/jobs\nexec sleep 60");
+      let run: Run;
+      try {
+        run = boundedCli(30_000, root, "issue", "create", ...ISSUE, "--commit");
+      } finally {
+        rmSync(join(root, ".git", "hooks", "post-index-change"));
+        spawnSync("sh", ["-c", "kill $(cat .git/jobs)"], { cwd: root });
+      }
+      expect({ status: run.status, signal: run.signal }).toEqual({ status: 0, signal: null });
+      const path = ".story/issues/ISS-001.json";
+      const command = `git restore --staged -- ${path}`;
+      expect(gitLines(run.stdout)).toEqual([
+        `Git: ${path} staged`,
+        "Git: commit skipped (commit failed: timed out)",
+        `Git: nothing was unstaged: git add failed, so this call cannot tell who staged ${path}. To unstage by hand, in ${root} run: ${command}`,
+      ]);
+      expect(porcelain(root)).toEqual([`A  ${path}`]);
+      expect(spawnSync("sh", ["-c", command], { cwd: root }).status).toBe(0);
+      expect(porcelain(root)).toEqual([`?? ${path}`]);
+    }, 60_000);
 
     it("a verification failure", async () => {
       const { root } = await makeProjectRepo();

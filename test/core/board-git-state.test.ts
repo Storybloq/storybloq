@@ -101,6 +101,12 @@ describe("board git state module (ISS-1107)", () => {
     expect(result.stdout).toBe(" M mod.txt\n");
   });
 
+  it("U3: output that something still holds open at the limit is not taken as whole, though git has ended (ISS-1560)", async () => {
+    const dir = repo();
+    const result = await runGitRaw(dir, ["-c", "alias.x=!echo some; (sleep 2; echo more) &", "x"], { timeoutMs: 1000 });
+    expect(result).toMatchObject({ ok: false, code: null, timedOut: true });
+  });
+
   it("U4: an exhausted deadline reports timed out, and renders it", async () => {
     const { root } = await makeProjectRepo();
     const state = await boardUncommitted(root, { deadlineMs: 0 });

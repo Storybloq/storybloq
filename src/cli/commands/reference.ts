@@ -308,8 +308,8 @@ export const COMMANDS: readonly CommandEntry[] = [
   {
     name: "note update",
     description: "Update a note",
-    usage: "storybloq note update <id> [--content <value>] [--title <value>] [--clear-tags] [--status <active|archived>] [--stdin] [--mode <replace|append>] [--confirm-replace] [--tags <value>] [--commit] [--format <json|md>]",
-    flags: ["--content", "--title", "--clear-tags", "--status", "--stdin", "--mode", "--confirm-replace", "--tags", "--format", "--commit"],
+    usage: "storybloq note update <id> [--content <value>] [--title <value>] [--clear-tags] [--status <active|archived>] [--stdin] [--append] [--mode <replace|append>] [--confirm-replace] [--tags <value>] [--commit] [--format <json|md>]",
+    flags: ["--content", "--title", "--clear-tags", "--status", "--stdin", "--append", "--mode", "--confirm-replace", "--tags", "--format", "--commit"],
   },
   {
     name: "note delete",

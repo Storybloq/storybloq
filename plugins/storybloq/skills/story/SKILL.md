@@ -434,7 +434,7 @@ When team mode is enabled (`.story/config.json` contains `"team": { "enabled": t
 
 Create notes via `storybloq_note_create` (`content`, optional `title`, `tags`) or `storybloq note create`. Tag product feedback for the maintainers `storybloq-feedback`; the owner bundles it locally with `storybloq feedback export`.
 
-List, get, and update notes via MCP: `storybloq_note_list`, `storybloq_note_get`, `storybloq_note_update`. Delete remains CLI-only: `storybloq note delete <id>`.
+List, get, and update notes via MCP: `storybloq_note_list`, `storybloq_note_get`, `storybloq_note_update` (`mode: "append"`, CLI `--append`, adds text). Delete remains CLI-only: `storybloq note delete <id>`.
 
 ## Glossary
 

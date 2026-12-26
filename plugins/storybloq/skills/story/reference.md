@@ -57,7 +57,7 @@ Positionals follow the command; ? marks optional flags. `--help` gives types and
 - **note list** (--status?, --tag?, --format?) - List notes with optional status/tag filters
 - **note get <id>** (--format?) - Get a note by ID
 - **note create** (--content?, --title?, --stdin?, --tags?, --format?, --commit?) - Create a new note
-- **note update <id>** (--content?, --title?, --clear-tags?, --status?, --stdin?, --mode?, --confirm-replace?, --tags?, --format?, --commit?) - Update a note
+- **note update <id>** (--content?, --title?, --clear-tags?, --status?, --stdin?, --append?, --mode?, --confirm-replace?, --tags?, --format?, --commit?) - Update a note
 - **note delete <id>** (--hard?, --format?, --commit?) - Delete a note
 - **lesson list** (--status?, --tag?, --source?, --format?) - List lessons with optional status/tag/source filters
 - **lesson get <id>** (--format?) - Get a lesson by ID

@@ -166,6 +166,49 @@ describe("note update guard and append on the CLI (ISS-1092 A7)", () => {
     expect(stored(root)).toBe(OLD + "\n\nfrag");
   });
 
+  it("--append adds the text after a blank line and leaves the earlier content as it was (ISS-1539)", async () => {
+    const root = await seeded();
+    const run = await cli(root, ["--content", "frag", "--append"]);
+    expect(run.code ?? ExitCode.OK).toBe(ExitCode.OK);
+    expect(stored(root)).toBe(OLD + "\n\nfrag");
+  });
+
+  it("--append with --mode append is the same request twice, not a conflict (ISS-1539)", async () => {
+    const root = await seeded();
+    const run = await cli(root, ["--content", "frag", "--append", "--mode", "append"]);
+    expect(run.code ?? ExitCode.OK).toBe(ExitCode.OK);
+    expect(stored(root)).toBe(OLD + "\n\nfrag");
+  });
+
+  it("--append with --mode replace is refused, names both, and changes nothing (ISS-1539)", async () => {
+    const root = await seeded();
+    const before = snapshot(root);
+    const run = await cli(root, ["--content", "frag", "--append", "--mode", "replace"]);
+    expect(run.code).toBe(ExitCode.USER_ERROR);
+    expect(run.out).toContain("--append");
+    expect(run.out).toContain("--mode replace");
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("the refusal of a shrinking replace names --append (ISS-1539)", async () => {
+    const root = await seeded();
+    const run = await cli(root, ["--content", NEW]);
+    expect(run.code).toBe(ExitCode.USER_ERROR);
+    expect(run.out).toContain("or --append (or --mode append) to add to it");
+  });
+
+  it("the --content line of the help says how to append (ISS-1539)", async () => {
+    let help = "";
+    const log = vi.spyOn(console, "log").mockImplementation((text: unknown) => { help += String(text); });
+    try {
+      await registerNoteCommand(yargs(["note", "update", "--help"]).scriptName("storybloq").wrap(null)).exitProcess(false).parseAsync();
+    } finally {
+      log.mockRestore();
+    }
+    const line = help.split("\n").find((l) => /^\s*--content\b/.test(l));
+    expect(line, help).toMatch(/replaces the text, unless --append/);
+  });
+
   it("rejects an unknown --mode at the parser, before any handler or recorder", async () => {
     const root = await seeded();
     const bytes = readFileSync(join(root, NOTE));

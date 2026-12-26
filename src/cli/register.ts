@@ -3664,7 +3664,7 @@ export function registerNoteCommand(yargs: Argv): Argv {
                 })
                 .option("content", {
                   type: "string",
-                  describe: "New content",
+                  describe: "New content: replaces the text, unless --append (or --mode append) is given",
                 })
                 .option("title", {
                   type: "string",
@@ -3682,6 +3682,10 @@ export function registerNoteCommand(yargs: Argv): Argv {
                 .option("stdin", {
                   type: "boolean",
                   describe: "Read content from stdin",
+                })
+                .option("append", {
+                  type: "boolean",
+                  describe: "Add the content after a blank line; same as --mode append",
                 })
                 .option("mode", {
                   type: "string",
@@ -3725,6 +3729,10 @@ export function registerNoteCommand(yargs: Argv): Argv {
             }
 
             try {
+              // ISS-1539: one spelling of append, refused beside its opposite.
+              if (argv.append && argv.mode === "replace") {
+                throw new CliValidationError("invalid_input", "Pass either --append (add to the note) or --mode replace (replace its text), not both");
+              }
               const result = await runBoardWrite(argv, format, async () => handleNoteUpdate(
                 id,
                 {
@@ -3735,12 +3743,12 @@ export function registerNoteCommand(yargs: Argv): Argv {
                   tags: argv.tags as string[] | undefined,
                   clearTags: argv["clear-tags"] as boolean,
                   status: argv.status as string | undefined,
-                  mode: argv.mode as "replace" | "append" | undefined,
+                  mode: argv.append ? "append" : (argv.mode as "replace" | "append" | undefined),
                   confirmReplace: argv["confirm-replace"] as boolean | undefined,
                 },
                 format,
                 root,
-                { confirm: "--confirm-replace", append: "--mode append" },
+                { confirm: "--confirm-replace", append: "--append (or --mode append)" },
               ));
               writeOutput(applyHandlerWarnings(result.output, format, result.warnings ?? []), format);
               process.exitCode = result.exitCode ?? ExitCode.OK;

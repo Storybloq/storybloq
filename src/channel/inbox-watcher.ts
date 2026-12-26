@@ -8,7 +8,7 @@ import { watch, type FSWatcher } from "node:fs";
 import { readdir, readFile, unlink, rename, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ChannelEventSchema, isValidInboxFilename, formatChannelContent, formatChannelMeta } from "./events.js";
+import { ChannelEventSchema, isValidInboxFilename, formatChannelContent, formatChannelMeta, permissionNotificationParams } from "./events.js";
 
 const INBOX_DIR = "channel-inbox";
 const FAILED_DIR = ".failed";
@@ -296,13 +296,10 @@ async function processEventFile(inboxPath: string, filename: string, server: Mcp
   // Step 4: Format and send channel notification
   try {
     if (event.event === "permission_response") {
-      // Permission responses use a dedicated notification method with direct params
+      // Permission responses use a dedicated notification method, in the client's words
       await server.server.notification({
         method: "notifications/claude/channel/permission",
-        params: {
-          requestId: event.payload.requestId,
-          behavior: event.payload.behavior,
-        },
+        params: permissionNotificationParams(event.payload),
       });
     } else {
       const content = formatChannelContent(event);

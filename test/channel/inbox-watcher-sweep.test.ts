@@ -97,15 +97,19 @@ describe("inbox-watcher always-on sweep (ISS-741)", () => {
 
     // processInbox runs on real I/O; wait for consumption.
     const deadline = Date.now() + 5_000;
-    let jsonFiles: string[];
+    // The file is renamed to .processing before it is sent, so "no JSON file" is
+    // too early: wait until neither is left and a notification has arrived.
+    let waiting: string[];
     do {
-      jsonFiles = (await readdir(inboxPath)).filter((f) => f.endsWith(".json"));
-      if (jsonFiles.length === 0) break;
+      waiting = (await readdir(inboxPath)).filter((f) => f.endsWith(".json") || f.endsWith(".processing"));
+      if (waiting.length === 0 && channel.notifications.length > 0) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     } while (Date.now() < deadline);
 
-    expect(jsonFiles).toHaveLength(0);
-    expect(channel.notifications.length).toBeGreaterThanOrEqual(1);
+    expect(waiting).toEqual([]);
+    expect(channel.notifications).toEqual([
+      { method: "notifications/claude/channel", params: { content: "User requested the autonomous session be paused.", meta: { event: "pause_session" } } },
+    ]);
     // ISS-901: the sweep itself is fake-timer advanced, so this test is not
     // waiting 10s of wall clock. What remains real is the processInbox I/O
     // poll above, whose deadline is 5s -- exactly equal to vitest's default

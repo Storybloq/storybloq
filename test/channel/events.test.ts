@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ChannelEventSchema, isValidInboxFilename, formatChannelContent, formatChannelMeta } from "../../src/channel/events.js";
+import { ChannelEventSchema, isValidInboxFilename, formatChannelContent, formatChannelMeta, permissionNotificationParams } from "../../src/channel/events.js";
 
 describe("ChannelEventSchema", () => {
   it("parses ticket_requested event", () => {
@@ -213,6 +213,15 @@ describe("formatChannelMeta -- permission_response", () => {
     expect(meta.event).toBe("permission_response");
     expect(meta.requestId).toBe("aBc12");
     expect(meta.behavior).toBe("approve");
+  });
+});
+
+describe("permissionNotificationParams (ISS-1545)", () => {
+  it.each([
+    ["approve", "allow"],
+    ["deny", "deny"],
+  ] as const)("inbox %s becomes the client's %s, under request_id", (behavior, sent) => {
+    expect(permissionNotificationParams({ requestId: "aBc12", behavior })).toEqual({ request_id: "aBc12", behavior: sent });
   });
 });
 

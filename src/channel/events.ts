@@ -130,3 +130,14 @@ export function formatChannelMeta(event: ChannelEvent): Record<string, string> {
   }
   return meta;
 }
+
+/**
+ * The params of `notifications/claude/channel/permission`, as Claude Code reads
+ * them: `request_id`, with `allow` or `deny`. Inbox files keep their own words
+ * (`requestId`, `approve` or `deny`); this is the only place that translates.
+ */
+export function permissionNotificationParams(
+  payload: Extract<ChannelEvent, { event: "permission_response" }>["payload"],
+): { request_id: string; behavior: "allow" | "deny" } {
+  return { request_id: payload.requestId, behavior: payload.behavior === "approve" ? "allow" : "deny" };
+}

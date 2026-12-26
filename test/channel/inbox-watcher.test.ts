@@ -177,19 +177,15 @@ describe("inbox-watcher", () => {
     expect(failed.length).toBe(1);
   });
 
-  it("routes permission_response to notifications/claude/channel/permission", async () => {
+  it("an approval in the inbox reaches the client as allow, with the client's field names", async () => {
     await mkdir(inboxPath, { recursive: true });
     await writeEvent(inboxPath, "permission_response", { requestId: "aBc12", behavior: "approve" }, "2026-04-05T10:00:00.000Z");
 
     await startInboxWatcher(root, channel.server);
 
-    expect(channel.notifications).toHaveLength(1);
-    // Permission responses must use the permission-specific notification method
-    expect(channel.notifications[0]!.method).toBe("notifications/claude/channel/permission");
-    // Params should include requestId and behavior directly
-    const params = channel.notifications[0]!.params as any;
-    expect(params.requestId).toBe("aBc12");
-    expect(params.behavior).toBe("approve");
+    expect(channel.notifications).toEqual([
+      { method: "notifications/claude/channel/permission", params: { request_id: "aBc12", behavior: "allow" } },
+    ]);
   });
 
   it("routes regular events to notifications/claude/channel", async () => {
@@ -310,7 +306,7 @@ describe("inbox-watcher", () => {
       { event: "resume_session", payload: {}, expected: { method: CHANNEL, params: { content: "User requested the autonomous session be resumed.", meta: { event: "resume_session" } } } },
       { event: "cancel_session", payload: { reason: "wrong ticket" }, expected: { method: CHANNEL, params: { content: "User requested the autonomous session be cancelled. Reason: wrong ticket", meta: { event: "cancel_session", reason: "wrong ticket" } } } },
       { event: "priority_changed", payload: { ticketId: "T-002", newOrder: 30 }, expected: { method: CHANNEL, params: { content: "User changed priority of ticket T-002 to order 30.", meta: { event: "priority_changed", ticketId: "T-002", newOrder: "30" } } } },
-      { event: "permission_response", payload: { requestId: "aBc12", behavior: "deny" }, expected: { method: `${CHANNEL}/permission`, params: { requestId: "aBc12", behavior: "deny" } } },
+      { event: "permission_response", payload: { requestId: "aBc12", behavior: "deny" }, expected: { method: `${CHANNEL}/permission`, params: { request_id: "aBc12", behavior: "deny" } } },
     ];
 
     it.each(rows)("$event", async ({ event, payload, expected }) => {
@@ -347,6 +343,28 @@ describe("inbox-watcher", () => {
         await vi.waitFor(async () => expect(await readdir(inboxPath)).toEqual([]), { timeout: 4_000, interval: 25 });
         expect(late.notifications).toEqual([
           { method: "notifications/claude/channel", params: { content: "User requested ticket T-001 be started.", meta: { event: "ticket_requested", ticketId: "T-001" } } },
+        ]);
+      } finally {
+        await late.close();
+      }
+    });
+
+    it("a permission answer stays in the inbox, and is delivered exactly once after the server is connected", async () => {
+      await mkdir(inboxPath, { recursive: true });
+      const filename = await writeEvent(inboxPath, "permission_response", { requestId: "aBc12", behavior: "approve" });
+      const server = unconnectedServer();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      await startInboxWatcher(root, server);
+      expect(await readdir(inboxPath)).toEqual([filename]);
+
+      const late = await connectChannelClient(server);
+      try {
+        vi.advanceTimersByTime(10_000);
+        vi.advanceTimersByTime(100);
+        vi.useRealTimers();
+        await vi.waitFor(async () => expect(await readdir(inboxPath)).toEqual([]), { timeout: 4_000, interval: 25 });
+        expect(late.notifications).toEqual([
+          { method: "notifications/claude/channel/permission", params: { request_id: "aBc12", behavior: "allow" } },
         ]);
       } finally {
         await late.close();

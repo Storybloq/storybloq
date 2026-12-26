@@ -56,6 +56,10 @@ export const BOARD_GIT_TEXT = {
       : `, ${last} (${omitted === null ? "earlier output" : `${omitted} earlier`} left out):`;
     return `${files} written and NOT committed; git's output${which}`;
   },
+  /** ISS-1560: the index after a refused commit. Paths are relative to the repository named. */
+  nothingLeftStaged: "Git: this call left nothing staged",
+  leftStaged: (detail: string, repo: string, command: string) =>
+    `Git: could not unstage what this call staged (${detail}); nothing was forced. In ${repo} run: ${command}`,
   commitOutputNote: (note: string) => `Git: ${note}`,
   commitOutputLine: (line: string) => `Git:   ${line}`,
   verificationFailed: (list: string) => `Git: commit verification failed (HEAD changed ${list})`,
@@ -178,6 +182,12 @@ export interface GitRawOptions {
   /** ISS-1544: also keep the end of stderr, for a command whose last lines matter. */
   readonly keepStderrEnd?: boolean;
   /**
+   * ISS-1560: for a command that holds `index.lock`. On a timeout git is asked
+   * to end first, so that it removes its locks; killed at once it leaves them,
+   * and every later git command in the repository fails on them.
+   */
+  readonly releaseLocks?: boolean;
+  /**
    * ISS-1432: the base environment. Absent means the environment the active
    * report runs under (`BoardWriteContext.gitEnv`), else the process env.
    */
@@ -189,6 +199,8 @@ const reportGitEnv = new AsyncLocalStorage<NodeJS.ProcessEnv>();
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_MAX_BYTES = 1024 * 1024;
+/** How long a git that was asked to end may take before it is killed. */
+const RELEASE_LOCKS_MS = 2000;
 /** What is kept of stderr: its start in `stderr`, its end in `stderrEnd`. */
 const STDERR_KEPT_BYTES = 64 * 1024;
 /**
@@ -215,10 +227,12 @@ export function runGitRaw(cwd: string, args: readonly string[], opts: GitRawOpti
     let stderrRoom = STDERR_KEPT_BYTES;
     let stderrEnd: OutputEnd | null = null;
     let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (result: Omit<GitRawResult, "stdout" | "stderr" | "truncated" | "timedOut" | "stderrEnd">) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(killTimer);
       const end = result.ok ? null : stderrEnd?.end();
       resolvePromise({
         ...result, stdout: Buffer.concat(chunks).toString("utf-8"), stderr: stderr + (stderrRoom > 0 ? stderrDecoder.end() : ""), truncated, timedOut,
@@ -238,8 +252,15 @@ export function runGitRaw(cwd: string, args: readonly string[], opts: GitRawOpti
     }
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill("SIGKILL"); } catch { /* already gone */ }
-      finish({ ok: false, code: null, spawnError: null });
+      const kill = () => {
+        try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        finish({ ok: false, code: null, spawnError: null });
+      };
+      // "exit", not "close": a hook that outlives git keeps the pipes open.
+      if (!opts.releaseLocks || child.exitCode !== null || child.signalCode !== null) { kill(); return; }
+      child.once("exit", () => finish({ ok: false, code: null, spawnError: null }));
+      killTimer = setTimeout(kill, RELEASE_LOCKS_MS);
+      try { child.kill("SIGTERM"); } catch { kill(); }
     }, timeoutMs);
     child.stdout!.on("data", (chunk: Buffer) => {
       if (truncated) return;
@@ -259,7 +280,7 @@ export function runGitRaw(cwd: string, args: readonly string[], opts: GitRawOpti
       if (opts.keepStderrEnd) (stderrEnd ??= new OutputEnd(STDERR_KEPT_BYTES, STDERR_BEFORE_END_BYTES)).push(chunk);
     });
     child.on("error", (err: NodeJS.ErrnoException) => finish({ ok: false, code: null, spawnError: err.code ?? err.message }));
-    child.on("close", (code) => finish({ ok: !truncated && code === 0, code: truncated ? null : code, spawnError: null }));
+    child.on("close", (code) => finish({ ok: !truncated && !timedOut && code === 0, code: truncated || timedOut ? null : code, spawnError: null }));
     child.stdin!.on("error", () => { /* git exited before reading its input */ });
     child.stdin!.end(opts.input ?? "");
   });
@@ -462,6 +483,8 @@ export interface BoardGitCommitOutcome {
   /** ISS-1544: git refused the commit with more than one line of output (a hook's report). */
   readonly note?: string;
   readonly output?: CommitOutputExcerpt;
+  /** ISS-1560: set only when paths this call staged could not be unstaged after a refused commit. */
+  readonly leftStaged?: { readonly reason: string; readonly command: string };
 }
 
 export interface BoardWriteReport {
@@ -583,6 +606,30 @@ async function commitSubject(top: string, tool: string, changed: readonly Target
   return `docs(story): ${await commitMessageId(top, named)} ${verb}${rest}`;
 }
 
+/** A path as one shell word. */
+function shellWord(path: string): string {
+  return /^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * ISS-1560: after a commit that did not happen, takes this call's paths out of
+ * the index again. They were seen to be unstaged before the add, so "not
+ * staged" is the state they had; the files on disk and every other staged
+ * change are left alone. Null when nothing is left staged.
+ */
+async function unstage(top: string, paths: readonly string[], unborn: boolean): Promise<{ reason: string; command: string } | null> {
+  const staged = await runGitRaw(top, ["diff", "--cached", "--name-only", "-z", "--no-renames", "--", ...paths]);
+  const listed = staged.ok ? parseNamesZ(staged.stdout, staged.truncated).names : [...paths];
+  if (listed.length === 0) return null;
+  // Without a first commit there is no HEAD to restore from: every path is new.
+  const verb = unborn ? ["rm", "--cached", "--quiet", "--force"] : ["restore", "--staged"];
+  const undone = await runGitRaw(top, [...verb, "--", ...listed], { releaseLocks: true });
+  if (undone.ok) return null;
+  // Every call here passes paths literally; typed by hand, a name with one of these characters is a pattern.
+  const literal = listed.some((path) => /[*?[\\]|^:/.test(path)) ? ["--literal-pathspecs"] : [];
+  return { reason: failureDetail(undone), command: ["git", ...literal, ...verb, "--", ...listed.map(shellWord)].join(" ") };
+}
+
 async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>, primaryDeclared: boolean): Promise<{ outcome: BoardGitCommitOutcome; lines: string[] }> {
   const { top } = group;
   const repo = top;
@@ -634,15 +681,24 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
     if (!parentRef.ok || !parentRef.stdout.trim()) return skip(BOARD_GIT_TEXT.commitFailed(failureDetail(parentRef)), paths);
     parent = parentRef.stdout.trim();
   }
-  const add = await runGitRaw(top, ["add", "--", ...paths]);
-  if (!add.ok) return skip(BOARD_GIT_TEXT.commitFailed(firstLine(add.stderr)), paths);
   const message = await commitSubject(top, tool, changed, primaryDeclared);
-  const commit = await runGitRaw(top, ["commit", "--only", "-m", message, "--", ...paths], { timeoutMs: 120_000, keepStderrEnd: true });
+  /** The skip for every exit between the add and a commit: the index is put back, and the reply says so. */
+  const skipUnstaged = async (reason: string) => {
+    const left = await unstage(top, paths, unborn);
+    const skipped = skip(reason, paths);
+    return {
+      outcome: { ...skipped.outcome, ...(left ? { leftStaged: left } : {}) },
+      lines: [...skipped.lines, left ? BOARD_GIT_TEXT.leftStaged(left.reason, top, left.command) : BOARD_GIT_TEXT.nothingLeftStaged],
+    };
+  };
+  const add = await runGitRaw(top, ["add", "--", ...paths], { releaseLocks: true });
+  if (!add.ok) return skipUnstaged(BOARD_GIT_TEXT.commitFailed(failureDetail(add)));
+  const commit = await runGitRaw(top, ["commit", "--only", "-m", message, "--", ...paths], { timeoutMs: 120_000, keepStderrEnd: true, releaseLocks: true });
   if (!commit.ok) {
-    if (commit.timedOut) return skip(BOARD_GIT_TEXT.commitFailed(BOARD_GIT_TEXT.timedOut), paths);
+    if (commit.timedOut) return skipUnstaged(BOARD_GIT_TEXT.commitFailed(BOARD_GIT_TEXT.timedOut));
     // ISS-1544: only the caller sees the excerpt (a scanner may print what it matched); it is never stored.
     const { reason, output, blankEnd } = refusedCommitOutput(commit);
-    const refused = skip(BOARD_GIT_TEXT.commitFailed(reason), paths);
+    const refused = await skipUnstaged(BOARD_GIT_TEXT.commitFailed(reason));
     if (!output) return refused;
     const files = paths.length === 1 ? paths[0]! : `${paths[0]!} and ${paths.length - 1} more`;
     const note = BOARD_GIT_TEXT.writtenNotCommitted(files, output.lines.length, output.omittedLines, blankEnd);

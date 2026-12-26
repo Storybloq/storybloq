@@ -61,8 +61,9 @@ const SCANNER = "echo 'scanner 9.1' >&2\necho 'scanned 1 file' >&2\necho 'ISS-00
 describe("a hook that refuses a board commit (ISS-1544)", () => {
   it("the reply carries the hook's last line and says the file is written and not committed", async () => {
     expect(await refusedBy(SCANNER)).toEqual([
-      `Git: ${REL} staged`,
+      `Git: ${REL} untracked`,
       "Git: commit skipped (commit failed: scanner 9.1)",
+      "Git: this call left nothing staged",
       `Git: ${REL} written and NOT committed; git's output:`,
       "Git:   scanner 9.1",
       "Git:   scanned 1 file",
@@ -182,7 +183,7 @@ describe("a hook that refuses a board commit (ISS-1544)", () => {
       const { outcome, lines } = await outcomeOfBytes(INVISIBLE, "hook says no");
       expect(outcome.reason).toBe("commit failed: hook says no");
       expect(outcome.output).toEqual({ lines: ["hook says no"], omittedLines: null });
-      expect(lines).toEqual([`Git: ${REL} staged`, "Git: commit skipped (commit failed: hook says no)", `Git: ${NOTE_CUT("line")}`, "Git:   hook says no"]);
+      expect(lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: hook says no)", "Git: this call left nothing staged", `Git: ${NOTE_CUT("line")}`, "Git:   hook says no"]);
     });
 
     it("the same banner before and after the findings is not a one-line refusal", async () => {
@@ -282,10 +283,10 @@ describe("a hook that refuses a board commit (ISS-1544)", () => {
 
   it("a one-line refusal reads as it always did, up to what is kept", async () => {
     const long = "n".repeat(KEPT - 1);
-    expect((await outcomeOfBytes(long, "\n")).lines).toEqual([`Git: ${REL} staged`, `Git: commit skipped (commit failed: ${long})`]);
+    expect((await outcomeOfBytes(long, "\n")).lines).toEqual([`Git: ${REL} untracked`, `Git: commit skipped (commit failed: ${long})`, "Git: this call left nothing staged"]);
     const { outcome, lines } = await outcomeOf("echo 'hook says no' >&2");
     expect(outcome).not.toHaveProperty("output");
     expect(outcome).not.toHaveProperty("note");
-    expect(lines).toEqual([`Git: ${REL} staged`, "Git: commit skipped (commit failed: hook says no)"]);
+    expect(lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: hook says no)", "Git: this call left nothing staged"]);
   });
 });

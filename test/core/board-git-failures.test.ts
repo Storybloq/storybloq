@@ -158,7 +158,7 @@ describe("board git failures (ISS-1107 round 1)", () => {
     expect(stubs.hits).toHaveLength(1);
     expect(headSha(root)).toBe(before);
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL] }]);
-    expect(report.lines).toEqual([`Git: ${REL} staged`, "Git: commit skipped (commit failed: timed out)"]);
+    expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: timed out)", "Git: this call left nothing staged"]);
   });
 
   it("F2: an unborn branch (exit 1, nothing else) still commits as the root commit", async () => {

@@ -150,7 +150,7 @@ describe("board write git state (ISS-1107)", () => {
     ]);
   });
 
-  it("W8: a failing pre-commit hook skips the commit and leaves the file staged", async () => {
+  it("W8: a failing pre-commit hook skips the commit and leaves nothing staged", async () => {
     const { root } = await makeProjectRepo();
     installHook(root, "pre-commit", "echo 'hook says no' >&2\nexit 1");
     const before = headSha(root);
@@ -159,8 +159,9 @@ describe("board write git state (ISS-1107)", () => {
     expect(reply.isError).toBe(false);
     expect(headSha(root)).toBe(before);
     expect(gitLines(reply.text)).toEqual([
-      "Git: .story/issues/ISS-001.json staged",
+      "Git: .story/issues/ISS-001.json untracked",
       "Git: commit skipped (commit failed: hook says no)",
+      "Git: this call left nothing staged",
     ]);
   });
 

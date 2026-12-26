@@ -4,6 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readF
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isBoardPath, type BoardTargetKind, type BoardWriteContext } from "./board-write-recorder.js";
+import { OutputEnd } from "./output-end.js";
 
 /**
  * ISS-1107: whether a board write is committed, and which board files are not.
@@ -47,8 +48,14 @@ export const BOARD_GIT_TEXT = {
   alreadyStaged: (path: string) => `${path} already staged by another change`,
   commitFailed: (firstLine: string) => `commit failed: ${firstLine}`,
   /** ISS-1544: under a refusal of more than one line; the excerpt lines follow it. `omitted` is null when it was not counted. */
-  writtenNotCommitted: (files: string, shown: number, omitted: number | null) =>
-    `${files} written and NOT committed; git's output${omitted === 0 ? "" : `, last ${shown === 1 ? "line" : `${shown} lines`} (${omitted === null ? "earlier output" : `${omitted} earlier`} left out)`}:`,
+  writtenNotCommitted: (files: string, shown: number, omitted: number | null, blankEnd: boolean) => {
+    const last = `last ${shown === 1 ? "line" : `${shown} lines`}`;
+    const which = shown === 0 ? " was too long to keep, and its start and its end are blank"
+      : blankEnd ? `, ${last} of its start (its end is blank; what is between them is not shown):`
+      : omitted === 0 ? ":"
+      : `, ${last} (${omitted === null ? "earlier output" : `${omitted} earlier`} left out):`;
+    return `${files} written and NOT committed; git's output${which}`;
+  },
   commitOutputNote: (note: string) => `Git: ${note}`,
   commitOutputLine: (line: string) => `Git:   ${line}`,
   verificationFailed: (list: string) => `Git: commit verification failed (HEAD changed ${list})`,
@@ -200,17 +207,17 @@ export function runGitRaw(cwd: string, args: readonly string[], opts: GitRawOpti
     let truncated = false;
     let stderr = "";
     const stderrDecoder = new StringDecoder("utf8");
-    const stderrTail: Buffer[] = [];
-    let stderrTailSize = 0;
+    let stderrRoom = STDERR_KEPT_BYTES;
+    let stderrEnd: OutputEnd | null = null;
     let timedOut = false;
     const finish = (result: Omit<GitRawResult, "stdout" | "stderr" | "truncated" | "timedOut" | "stderrEnd">) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      const cut = stderrTailSize > STDERR_KEPT_BYTES;
+      const end = result.ok ? null : stderrEnd?.end();
       resolvePromise({
-        ...result, stdout: Buffer.concat(chunks).toString("utf-8"), stderr: stderr + stderrDecoder.end(), truncated, timedOut,
-        ...(cut && !result.ok ? { stderrEnd: Buffer.concat(stderrTail) } : {}),
+        ...result, stdout: Buffer.concat(chunks).toString("utf-8"), stderr: stderr + (stderrRoom > 0 ? stderrDecoder.end() : ""), truncated, timedOut,
+        ...(end ? { stderrEnd: end } : {}),
       });
     };
     let child: ReturnType<typeof spawn>;
@@ -242,18 +249,9 @@ export function runGitRaw(cwd: string, args: readonly string[], opts: GitRawOpti
       size += chunk.length;
     });
     child.stderr!.on("data", (chunk: Buffer) => {
-      if (stderr.length < STDERR_KEPT_BYTES) stderr += stderrDecoder.write(chunk);
-      if (!opts.keepStderrEnd) return;
-      stderrTail.push(chunk);
-      stderrTailSize += chunk.length;
-      // One byte more than is kept: it says whether what is kept starts a line.
-      while (stderrTailSize > STDERR_KEPT_BYTES + 1) {
-        const over = stderrTailSize - (STDERR_KEPT_BYTES + 1);
-        const first = stderrTail[0]!;
-        if (first.length <= over) stderrTail.shift();
-        else stderrTail[0] = first.subarray(over);
-        stderrTailSize -= Math.min(first.length, over);
-      }
+      if (stderrRoom > 0) stderr += stderrDecoder.write(chunk.subarray(0, stderrRoom));
+      stderrRoom = Math.max(0, stderrRoom - chunk.length);
+      if (opts.keepStderrEnd) (stderrEnd ??= new OutputEnd(STDERR_KEPT_BYTES)).push(chunk);
     });
     child.on("error", (err: NodeJS.ErrnoException) => finish({ ok: false, code: null, spawnError: err.code ?? err.message }));
     child.on("close", (code) => finish({ ok: !truncated && code === 0, code: truncated ? null : code, spawnError: null }));
@@ -284,7 +282,7 @@ function plainLines(text: string): string[] {
 }
 
 export interface CommitOutputExcerpt {
-  /** The last lines, oldest first, each capped. */
+  /** The last lines, oldest first, each capped; the last ones of its start when its end was blank. */
   readonly lines: string[];
   /** How many earlier non-blank lines are not in `lines`; null when earlier output was dropped uncounted. */
   readonly omittedLines: number | null;
@@ -297,40 +295,70 @@ function capLine(line: string, keep: "start" | "end" = "start"): string {
   return chars.length > EXCERPT_LINE_CHARS ? `${chars.slice(0, EXCERPT_LINE_CHARS - 3).join("")}...` : line;
 }
 
+/** The last of these lines that fit the excerpt's bounds, oldest first. */
+function lastLines(all: readonly string[]): string[] {
+  const lines: string[] = [];
+  let bytes = 0;
+  for (let i = all.length - 1; i >= 0 && lines.length < EXCERPT_MAX_LINES; i--) {
+    const line = capLine(all[i]!);
+    bytes += Buffer.byteLength(line);
+    if (bytes > EXCERPT_MAX_BYTES) break;
+    lines.unshift(line);
+  }
+  return lines;
+}
+
+/** What is left on a line of a colour or cursor sequence whose escape was cut off. */
+const SEQUENCE_REST = /^\[?[0-?]*[ -/]*[@-~]$/;
+/** A terminal sequence that output breaks off in. */
+const SEQUENCE_BROKEN_OFF = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*)?$/;
+
 /**
  * The lines of the kept end of stderr. Its first byte is the one before the
  * kept part, so everything through the first newline is either that newline
- * or a line whose start is gone. When only such a line is left, its end is
- * what there is to show, from the first whole character.
+ * or a line whose start is gone. When only such a line has anything to see,
+ * its end is what there is to show, from the first whole character.
  */
-function endLines(end: Buffer): { all: string[]; lastLineCut: boolean } {
-  const all = plainLines(end.subarray(end.indexOf(0x0a) + 1).toString("utf-8"));
-  if (all.length > 0 && end.includes(0x0a)) return { all, lastLineCut: false };
-  let start = 0;
-  while (start < 3 && (end[start]! & 0xc0) === 0x80) start++;
-  return { all: plainLines(end.subarray(start).toString("utf-8")), lastLineCut: true };
+function endLines(end: Buffer): string[] {
+  const whole = end.includes(0x0a) ? plainLines(end.subarray(end.indexOf(0x0a) + 1).toString("utf-8")) : [];
+  if (whole.length > 0) return whole;
+  let from = 0;
+  while (from < 3 && (end[from]! & 0xc0) === 0x80) from++;
+  return plainLines(end.subarray(from).toString("utf-8")).filter((line) => !SEQUENCE_REST.test(line)).map((line) => capLine(line, "end"));
+}
+
+/** The lines of the kept start of stderr, for output that went on after it. */
+function startLines(kept: string): string[] {
+  const start = kept.replace(SEQUENCE_BROKEN_OFF, "");
+  const all = plainLines(start);
+  const brokenOff = plainLines(start.slice(start.lastIndexOf("\n") + 1)).length > 0;
+  return brokenOff ? [...all.slice(0, -1), `${all.at(-1)!}...`] : all;
 }
 
 /**
  * What a refused commit's output says: the reason (its first line) and, when
  * that is not all of it, the end of the output within a line, a length and a
  * byte bound. The end, because a scanner prints its banner first and its
- * finding last. Output of one line is the reason, whole, as it always was.
+ * finding last. Two cases, and nothing is guessed from the text:
+ * - the output was kept whole: one line is the reason, whole, as it always
+ *   was; more lines give an excerpt and an exact count;
+ * - it was longer than is kept: always an excerpt, a capped reason and no
+ *   count, also when it was one single line (a reason of 64 KiB before). When
+ *   its end is blank, the last lines of its start are shown.
  */
-function refusedCommitOutput(result: GitRawResult): { reason: string; output: CommitOutputExcerpt | null } {
-  const start = plainLines(result.stderr || result.stdout);
-  const { all, lastLineCut } = result.stderrEnd ? endLines(result.stderrEnd) : { all: start, lastLineCut: false };
-  const reason = (start[0] ?? all[0])?.trim() ?? firstLine("");
-  if (all.length === 0 || (all.length === 1 && !lastLineCut && all[0]!.trim() === reason)) return { reason, output: null };
-  const lines: string[] = [];
-  let bytes = 0;
-  for (let i = all.length - 1; i >= 0 && lines.length < EXCERPT_MAX_LINES; i--) {
-    const line = capLine(all[i]!, lastLineCut ? "end" : "start");
-    bytes += Buffer.byteLength(line);
-    if (bytes > EXCERPT_MAX_BYTES) break;
-    lines.unshift(line);
+function refusedCommitOutput(result: GitRawResult): { reason: string; output: CommitOutputExcerpt | null; blankEnd: boolean } {
+  if (!result.stderrEnd) {
+    const all = plainLines(result.stderr || result.stdout);
+    const reason = all[0]?.trim() ?? firstLine("");
+    if (all.length <= 1) return { reason, output: null, blankEnd: false };
+    const lines = lastLines(all);
+    return { reason: capLine(reason), output: { lines, omittedLines: all.length - lines.length }, blankEnd: false };
   }
-  return { reason: capLine(reason), output: { lines, omittedLines: result.stderrEnd ? null : all.length - lines.length } };
+  const start = startLines(result.stderr);
+  const end = endLines(result.stderrEnd);
+  const lines = lastLines(end.length > 0 ? end : start);
+  const reason = start[0]?.trim() ?? lines[0] ?? firstLine("");
+  return { reason: capLine(reason), output: { lines, omittedLines: null }, blankEnd: end.length === 0 };
 }
 
 /** A failed command's first stderr line, or why it produced none. */
@@ -601,11 +629,11 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
   if (!commit.ok) {
     if (commit.timedOut) return skip(BOARD_GIT_TEXT.commitFailed(BOARD_GIT_TEXT.timedOut), paths);
     // ISS-1544: only the caller sees the excerpt (a scanner may print what it matched); it is never stored.
-    const { reason, output } = refusedCommitOutput(commit);
+    const { reason, output, blankEnd } = refusedCommitOutput(commit);
     const refused = skip(BOARD_GIT_TEXT.commitFailed(reason), paths);
     if (!output) return refused;
     const files = paths.length === 1 ? paths[0]! : `${paths[0]!} and ${paths.length - 1} more`;
-    const note = BOARD_GIT_TEXT.writtenNotCommitted(files, output.lines.length, output.omittedLines);
+    const note = BOARD_GIT_TEXT.writtenNotCommitted(files, output.lines.length, output.omittedLines, blankEnd);
     return {
       outcome: { ...refused.outcome, note, output },
       lines: [...refused.lines, BOARD_GIT_TEXT.commitOutputNote(note), ...output.lines.map(BOARD_GIT_TEXT.commitOutputLine)],

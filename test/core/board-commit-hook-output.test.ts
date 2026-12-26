@@ -178,17 +178,66 @@ describe("a hook that refuses a board commit (ISS-1544)", () => {
       expect(outcome.output).toEqual({ lines: [FINDING], omittedLines: null });
     });
 
-    it("one line to see among them is a one-line refusal", async () => {
+    it("one line to see among them still gets the note: what was dropped is not known to be blank", async () => {
       const { outcome, lines } = await outcomeOfBytes(INVISIBLE, "hook says no");
-      expect(outcome).not.toHaveProperty("output");
-      expect(outcome).not.toHaveProperty("note");
-      expect(lines).toEqual([`Git: ${REL} staged`, "Git: commit skipped (commit failed: hook says no)"]);
+      expect(outcome.reason).toBe("commit failed: hook says no");
+      expect(outcome.output).toEqual({ lines: ["hook says no"], omittedLines: null });
+      expect(lines).toEqual([`Git: ${REL} staged`, "Git: commit skipped (commit failed: hook says no)", `Git: ${NOTE_CUT("line")}`, "Git:   hook says no"]);
     });
+
+    it("the same banner before and after the findings is not a one-line refusal", async () => {
+      const banner = "b".repeat(300);
+      const { outcome } = await outcomeOfBytes(`${banner}\n${FINDING}\n`, " ".repeat(KEPT), `\n${banner}\n`);
+      expect(outcome.reason).toBe(`commit failed: ${"b".repeat(197)}...`);
+      expect(outcome.output).toEqual({ lines: [`${"b".repeat(197)}...`], omittedLines: null });
+      expect(outcome.note).toBe(NOTE_CUT("line"));
+    });
+
+    const NOTE_BLANK_END = (last: string) => `${REL} written and NOT committed; git's output, last ${last} of its start (its end is blank; what is between them is not shown):`;
+
+    it("blank lines at the end do not hide a finding at the start", async () => {
+      const { outcome } = await outcomeOfBytes("b".repeat(10_000), `\n${FINDING}\n`, "\n".repeat(KEPT + 1));
+      expect(outcome.reason).toBe(`commit failed: ${"b".repeat(197)}...`);
+      expect(outcome.output).toEqual({ lines: [`${"b".repeat(197)}...`, FINDING], omittedLines: null });
+      expect(outcome.note).toBe(NOTE_BLANK_END("2 lines"));
+    });
+
+    it("a line that the kept start breaks off in is shown as broken off", async () => {
+      const { outcome } = await outcomeOfBytes("scanner 9.1\n", " ".repeat(KEPT - 12 - 9), "\n", FINDING, "\n".repeat(KEPT + 1));
+      expect(outcome.output).toEqual({ lines: ["scanner 9.1", `${FINDING.slice(0, 8)}...`], omittedLines: null });
+    });
+
+    it("output that is blank wherever it was kept says that", async () => {
+      const { outcome } = await outcomeOfBytes("\n".repeat(KEPT * 2));
+      expect(outcome.reason).toBe("commit failed: unknown error");
+      expect(outcome.output).toEqual({ lines: [], omittedLines: null });
+      expect(outcome.note).toBe(`${REL} written and NOT committed; git's output was too long to keep, and its start and its end are blank`);
+    });
+
+    // Every place where the kept start can break off in "ESC [ 2 K newline", and the kept end begin in it.
+    for (const shift of [0, 1, 2, 3, 4]) {
+      it(`a terminal code cut in two is nothing to see (${shift})`, async () => {
+        const { outcome } = await outcomeOfBytes(`${"s".repeat(10 + shift)}\n`, "\x1b[2K\n".repeat(30_000 + shift));
+        expect(outcome.reason).toBe(`commit failed: ${"s".repeat(10 + shift)}`);
+        expect(outcome.output).toEqual({ lines: ["s".repeat(10 + shift)], omittedLines: null });
+        expect(outcome.note).toBe(NOTE_BLANK_END("line"));
+      });
+    }
+
+    // One line is given back whole up to the kept bytes; a longer one gets the bounded form on purpose.
+    for (const [name, end] of [["with", "\n"], ["without", ""]] as const) {
+      it(`a single line longer than what is kept, ${name} a newline, is bounded like any other output`, async () => {
+        const { outcome } = await outcomeOfBytes("n".repeat(KEPT + 10), end);
+        expect(outcome.reason).toBe(`commit failed: ${"n".repeat(197)}...`);
+        expect(outcome.output).toEqual({ lines: [`...${"n".repeat(197)}`], omittedLines: null });
+        expect(outcome.note).toBe(NOTE_CUT("line"));
+      });
+    }
   });
 
-  it("a one-line refusal reads as it always did, however long", async () => {
-    const long = "n".repeat(5000);
-    expect((await outcomeOf(`echo '${long}' >&2`)).lines).toEqual([`Git: ${REL} staged`, `Git: commit skipped (commit failed: ${long})`]);
+  it("a one-line refusal reads as it always did, up to what is kept", async () => {
+    const long = "n".repeat(KEPT - 1);
+    expect((await outcomeOfBytes(long, "\n")).lines).toEqual([`Git: ${REL} staged`, `Git: commit skipped (commit failed: ${long})`]);
     const { outcome, lines } = await outcomeOf("echo 'hook says no' >&2");
     expect(outcome).not.toHaveProperty("output");
     expect(outcome).not.toHaveProperty("note");

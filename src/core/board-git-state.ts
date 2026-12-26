@@ -167,7 +167,7 @@ export interface GitRawResult {
   readonly spawnError: string | null;
   /** stdout reached `maxBytes` and was cut there. */
   readonly truncated: boolean;
-  /** ISS-1544: the end of a failed command's stderr, for a caller that asked (`keepStderrEnd`), when it outgrew what is kept; else absent. */
+  /** ISS-1544: the end of a failed command's stderr and some of what came before it, for a caller that asked (`keepStderrEnd`), when it outgrew what is kept; else absent. */
   readonly stderrEnd?: Buffer;
 }
 
@@ -189,8 +189,13 @@ const reportGitEnv = new AsyncLocalStorage<NodeJS.ProcessEnv>();
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_MAX_BYTES = 1024 * 1024;
-/** What is kept of stderr: its start in `stderr`, its end (and the byte before it) in `stderrEnd`. */
+/** What is kept of stderr: its start in `stderr`, its end in `stderrEnd`. */
 const STDERR_KEPT_BYTES = 64 * 1024;
+/**
+ * How much `stderrEnd` holds in front of that end, to read the end by: whether
+ * it starts a line, and whether it starts inside a terminal sequence.
+ */
+const STDERR_BEFORE_END_BYTES = 1024;
 
 /**
  * Runs git with raw output. Every call uses literal pathspecs, so a path is
@@ -251,7 +256,7 @@ export function runGitRaw(cwd: string, args: readonly string[], opts: GitRawOpti
     child.stderr!.on("data", (chunk: Buffer) => {
       if (stderrRoom > 0) stderr += stderrDecoder.write(chunk.subarray(0, stderrRoom));
       stderrRoom = Math.max(0, stderrRoom - chunk.length);
-      if (opts.keepStderrEnd) (stderrEnd ??= new OutputEnd(STDERR_KEPT_BYTES)).push(chunk);
+      if (opts.keepStderrEnd) (stderrEnd ??= new OutputEnd(STDERR_KEPT_BYTES, STDERR_BEFORE_END_BYTES)).push(chunk);
     });
     child.on("error", (err: NodeJS.ErrnoException) => finish({ ok: false, code: null, spawnError: err.code ?? err.message }));
     child.on("close", (code) => finish({ ok: !truncated && code === 0, code: truncated ? null : code, spawnError: null }));
@@ -308,23 +313,30 @@ function lastLines(all: readonly string[]): string[] {
   return lines;
 }
 
-/** What is left on a line of a colour or cursor sequence whose escape was cut off. */
-const SEQUENCE_REST = /^\[?[0-?]*[ -/]*[@-~]$/;
 /** A terminal sequence that output breaks off in. */
 const SEQUENCE_BROKEN_OFF = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*)?$/;
 
 /**
- * The lines of the kept end of stderr. Its first byte is the one before the
- * kept part, so everything through the first newline is either that newline
- * or a line whose start is gone. When only such a line has anything to see,
- * its end is what there is to show, from the first whole character.
+ * The lines of the kept end of stderr. What is shown starts one byte before
+ * it: that byte is a newline, or it is on a line whose start is gone. When
+ * only such a line has anything to see, its end is what there is to show,
+ * from the first whole character. The rest of a terminal sequence is left out
+ * when `end` holds the start of that sequence; without its start it cannot be
+ * told from text, so it is shown.
  */
 function endLines(end: Buffer): string[] {
-  const whole = end.includes(0x0a) ? plainLines(end.subarray(end.indexOf(0x0a) + 1).toString("utf-8")) : [];
+  const first = end.length - STDERR_KEPT_BYTES - 1;
+  const newline = end.indexOf(0x0a, first);
+  const whole = newline < 0 ? [] : plainLines(end.subarray(newline + 1).toString("utf-8"));
   if (whole.length > 0) return whole;
-  let from = 0;
-  while (from < 3 && (end[from]! & 0xc0) === 0x80) from++;
-  return plainLines(end.subarray(from).toString("utf-8")).filter((line) => !SEQUENCE_REST.test(line)).map((line) => capLine(line, "end"));
+  const line = end.lastIndexOf(0x0a, first) + 1;
+  let from = first;
+  for (const sequence of end.toString("latin1", line, newline < 0 ? end.length : newline).matchAll(TERMINAL_SEQUENCE)) {
+    if (line + sequence.index >= first) break;
+    from = Math.max(from, line + sequence.index + sequence[0].length);
+  }
+  for (let skipped = 0; skipped < 3 && (end[from]! & 0xc0) === 0x80; skipped++) from++;
+  return plainLines(end.subarray(from).toString("utf-8")).map((text) => capLine(text, "end"));
 }
 
 /** The lines of the kept start of stderr, for output that went on after it. */

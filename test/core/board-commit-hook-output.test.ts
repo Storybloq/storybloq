@@ -214,15 +214,43 @@ describe("a hook that refuses a board commit (ISS-1544)", () => {
       expect(outcome.note).toBe(`${REL} written and NOT committed; git's output was too long to keep, and its start and its end are blank`);
     });
 
-    // Every place where the kept start can break off in "ESC [ 2 K newline", and the kept end begin in it.
-    for (const shift of [0, 1, 2, 3, 4]) {
-      it(`a terminal code cut in two is nothing to see (${shift})`, async () => {
-        const { outcome } = await outcomeOfBytes(`${"s".repeat(10 + shift)}\n`, "\x1b[2K\n".repeat(30_000 + shift));
-        expect(outcome.reason).toBe(`commit failed: ${"s".repeat(10 + shift)}`);
-        expect(outcome.output).toEqual({ lines: ["s".repeat(10 + shift)], omittedLines: null });
-        expect(outcome.note).toBe(NOTE_BLANK_END("line"));
+    // "ESC [ 2 K newline" is five bytes: every place in it where the kept start can break off, and every one where the kept end can begin.
+    const PLACES = [0, 1, 2, 3, 4];
+    it.each([...PLACES.map((n) => [n, 0]), ...PLACES.slice(1).map((n) => [0, n])])("a terminal code cut in two is nothing to see (%i bytes more in front of them, %i after them)", async (front, after) => {
+      const banner = "s".repeat(10 + front);
+      const { outcome } = await outcomeOfBytes(`${banner}\n`, "\x1b[2K\n".repeat(30_000), " ".repeat(after));
+      expect(outcome.reason).toBe(`commit failed: ${banner}`);
+      expect(outcome.output).toEqual({ lines: [banner], omittedLines: null });
+      expect(outcome.note).toBe(NOTE_BLANK_END("line"));
+    });
+
+    it.each(["42K", "X", "[2K"])("text that looks like the rest of such a code is shown when it is not one (%s)", async (text) => {
+      // What is shown starts one byte before the kept end: with the first character of this text.
+      const { outcome } = await outcomeOfBytes("scanner 9.1\n", "freed ", text, " ".repeat(KEPT - text.length + 1));
+      expect(outcome.output).toEqual({ lines: [`...${text}`], omittedLines: null });
+      expect(outcome.note).toBe(NOTE_CUT("line"));
+    });
+
+    it("a title that was never finished takes nothing of the line after it", async () => {
+      const { outcome } = await outcomeOfBytes("scanner 9.1\n\x1b]0;checking\n", FINDING, "\x07", " ".repeat(KEPT - FINDING.length));
+      expect(outcome.output).toEqual({ lines: [`...${FINDING}`], omittedLines: null });
+    });
+
+    describe("a link that the kept end begins in", () => {
+      const link = (address: string) => `\x1b]8;;${address}\x07rule 12\x1b]8;;\x07`;
+      /** Output whose kept end begins `inside` bytes into that link. */
+      const cutInside = async (address: string, inside: number) =>
+        (await outcomeOfBytes("scanner 9.1\n", link(address), " ".repeat(KEPT - link(address).length + inside))).outcome;
+
+      it("shows its text without the rest of its address", async () => {
+        expect((await cutInside("https://example.invalid/rules/12", 20)).output).toEqual({ lines: ["...rule 12"], omittedLines: null });
       });
-    }
+
+      it("too long to know where it began: what is left of its address is shown, never dropped", async () => {
+        const { output } = await cutInside(`https://example.invalid/${"a".repeat(3000)}/12`, 3000);
+        expect(output!.lines).toEqual([expect.stringMatching(/^\.\.\.a+\/12rule 12$/)]);
+      });
+    });
 
     // One line is given back whole up to the kept bytes; a longer one gets the bounded form on purpose.
     for (const [name, end] of [["with", "\n"], ["without", ""]] as const) {

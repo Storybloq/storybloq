@@ -3,12 +3,12 @@
  * time that does not depend on how the stream is cut into chunks.
  */
 export class OutputEnd {
-  /** One byte more than is kept: it says whether the kept end starts a line. */
   private readonly ring: Buffer;
   private seen = 0;
 
-  constructor(private readonly kept: number) {
-    this.ring = Buffer.alloc(kept + 1);
+  /** `before`: how many of the bytes in front of the kept ones are held too, to read those by. */
+  constructor(private readonly kept: number, before: number) {
+    this.ring = Buffer.alloc(kept + before);
   }
 
   push(chunk: Buffer): void {
@@ -20,9 +20,10 @@ export class OutputEnd {
     this.seen += chunk.length;
   }
 
-  /** The byte before the kept end and the kept end itself; null while there is no more output than is kept. */
+  /** The kept end, with what is held of the bytes in front of it; null while there is no more output than is kept. */
   end(): Buffer | null {
     if (this.seen <= this.kept) return null;
+    if (this.seen < this.ring.length) return Buffer.from(this.ring.subarray(0, this.seen));
     const at = this.seen % this.ring.length;
     return Buffer.concat([this.ring.subarray(at), this.ring.subarray(0, at)]);
   }

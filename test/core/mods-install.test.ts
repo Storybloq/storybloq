@@ -25,7 +25,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { CLAUDE_PATH_ENV, claudeValidate, resolveClaude } from "../helpers/claude-validate.js";
+import { CLAUDE_PATH_ENV, claudeValidate, clientEnv, resolveClaude } from "../helpers/claude-validate.js";
 import { E2ECliFixture, PROTECTED_ENV_VARS } from "../helpers/e2e-cli.js";
 
 /**
@@ -654,11 +654,8 @@ describe("installMods (T-507 D)", () => {
     // The client runs under a fixture: its HOME and an empty CLAUDE_CONFIG_DIR it owns, never ~/.claude (T-577 B).
     const fx = await E2ECliFixture.create();
     onTestFinished(() => fx.cleanup());
-    const configDir = join(fx.root, "claude-config");
-    await mkdir(configDir, { recursive: true });
-    const named: Record<string, string> = { PATH: process.env.PATH ?? "", CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" };
-    if (process.env[CLAUDE_PATH_ENV] !== undefined) named[CLAUDE_PATH_ENV] = process.env[CLAUDE_PATH_ENV]!;
-    const env = fx.minimalEnv(named);
+    const env = clientEnv(fx);
+    if (process.env[CLAUDE_PATH_ENV] !== undefined) env[CLAUDE_PATH_ENV] = process.env[CLAUDE_PATH_ENV];
     const claude = resolveClaude(env);
     expect(claude.found, claude.found ? "" : `${claude.reason}, so the installed copy cannot be validated`).toBe(true);
     const { installMods, modsDir } = await import("../../src/core/mods-install.js");

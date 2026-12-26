@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { readFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { CALLS, EVENTS, CLIENT_API_VERSION } from "../../plugins/storybloq/hooks/client-api.js";
 import { MOD_VERSION } from "../../plugins/storybloq/hooks/sidebar.js";
-import { claudeVersion, locateClaude, validateWith } from "../helpers/claude-validate.js";
+import { claudeVersion, clientEnv, locateClaude, validateWith } from "../helpers/claude-validate.js";
 import { E2ECliFixture } from "../helpers/e2e-cli.js";
 
 /**
@@ -63,14 +63,9 @@ const FORBIDDEN_CALLS = ["$.fs.write", "$.process.run", "$.mcp.call"];
  * T-577 B: the client is the named one (ISS-1408: STORYBLOQ_TEST_CLAUDE, else
  * the claude beside node), chosen once, when the file is collected, and started
  * only inside the describe's beforeAll, with the fixture's HOME and an empty
- * CLAUDE_CONFIG_DIR the fixture owns; never the developer's ~/.claude or
- * ~/.claude.json. Validation needs no login.
+ * CLAUDE_CONFIG_DIR the fixture owns (clientEnv); never the developer's
+ * ~/.claude or ~/.claude.json. Validation needs no login.
  */
-function clientEnv(fx: E2ECliFixture): NodeJS.ProcessEnv {
-  const configDir = join(fx.root, "claude-config");
-  mkdirSync(configDir, { recursive: true });
-  return fx.minimalEnv({ PATH: process.env.PATH ?? "", CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" });
-}
 
 /**
  * "a, b (via f, g), c (note: x, y)" to ["a", "b", "c"]: entries are split on

@@ -4,16 +4,18 @@
  * STORYBLOQ_TEST_CLAUDE when set (an absolute path), else the claude installed
  * beside the node running the tests; PATH is never searched. Its links are
  * resolved, and it must be in an installation this suite already runs code
- * from (installations, below); that same file is then executed. Its version is
+ * from (installations, below), where only its owner can put a file in its
+ * place (forOthers); that same file is then executed. Its version is
  * read before validation. A failure names the path, its version and what
  * validate printed, since a bare execFileSync failure reports only "Command
  * failed".
  */
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { E2ECliFixture } from "./e2e-cli.js";
 
 /**
  * The version this suite was proven against, not a researched minimum: the
@@ -61,10 +63,27 @@ function installations(nodePath: string): readonly string[] {
   return [bin, join(bin, "..", "lib", "node_modules"), join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules")];
 }
 
-function inside(dir: string, realPath: string): boolean {
-  if (!existsSync(dir)) return false;
-  const rel = relative(realpathSync(dir), realPath);
-  return rel !== "" && !isAbsolute(rel) && rel.split(sep)[0] !== "..";
+/** The way from `dir` to the file `realPath`: that directory, each one below it on the way, and the file. Undefined when it is not in `dir`. */
+function wayTo(dir: string, realPath: string): readonly string[] | undefined {
+  if (!existsSync(dir)) return undefined;
+  const root = realpathSync(dir);
+  const rel = relative(root, realPath);
+  if (rel === "" || isAbsolute(rel) || rel.split(sep)[0] === "..") return undefined;
+  const names = rel.split(sep);
+  return [root, ...names.map((_, i) => join(root, ...names.slice(0, i + 1)))];
+}
+
+/**
+ * Why somebody else can decide what is at `path`, or null: it belongs to neither the user who runs the tests nor root, or
+ * its mode lets others write. That is asked of every part of the way to a client, before the client is started. What is
+ * above the installation is not looked at, and neither are access lists (ACLs). Windows has no such owner and mode.
+ */
+function forOthers(path: string): string | null {
+  const me = process.getuid?.();
+  if (me === undefined) return null;
+  const { uid, mode } = statSync(path);
+  if (uid !== 0 && uid !== me) return `belongs to another user (uid ${uid})`;
+  return (mode & 0o022) === 0 ? null : `is writable by other users (mode ${(mode & 0o777).toString(8)})`;
 }
 
 /**
@@ -87,9 +106,26 @@ export function locateClaude(env: NodeJS.ProcessEnv, nodePath: string = process.
   if (!existsSync(named)) throw new Error(`${label} is not an executable file`);
   const path = realpathSync(named);
   const allowed = installations(nodePath);
-  if (!allowed.some((dir) => inside(dir, path))) throw new Error(`${label} leads to ${path}, outside the installations this suite runs code from (${allowed.join(", ")})`);
+  const way = allowed.map((dir) => wayTo(dir, path)).find((parts) => parts !== undefined);
+  if (way === undefined) throw new Error(`${label} leads to ${path}, outside the installations this suite runs code from (${allowed.join(", ")})`);
+  for (const part of way) {
+    const why = forOthers(part);
+    if (why !== null) throw new Error(`${label} leads to ${path}, but ${part} ${why}`);
+  }
   if (!executable(path)) throw new Error(`${label} is not an executable file`);
   return { found: true, path };
+}
+
+/**
+ * What a client is started with, under the fixture `fx`: its homes, and an empty CLAUDE_CONFIG_DIR and a TMPDIR in it.
+ * PATH is not the inherited one: a client can begin with "#!/usr/bin/env node", and the node that this starts has to be
+ * the one that runs the tests.
+ */
+export function clientEnv(fx: Pick<E2ECliFixture, "root" | "minimalEnv">): NodeJS.ProcessEnv {
+  const [CLAUDE_CONFIG_DIR, TMPDIR] = [join(fx.root, "claude-config"), join(fx.root, "client-tmp")];
+  for (const dir of [CLAUDE_CONFIG_DIR, TMPDIR]) mkdirSync(dir, { recursive: true });
+  const PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+  return fx.minimalEnv({ PATH, TMPDIR, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1" });
 }
 
 /** Starts the located client for its version line; throws unless that identifies Claude Code. Which versions will do is the caller's rule. */

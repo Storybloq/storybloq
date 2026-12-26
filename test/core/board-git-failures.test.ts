@@ -10,18 +10,19 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { join } from "node:path";
 
-interface Stub { readonly command: string; readonly code: number; readonly stderr: string }
+interface Stub { readonly command: string; readonly code: number; readonly stderr: string; /** Prints, then never exits. */ readonly hang?: true }
 const stubs = vi.hoisted(() => ({ list: [] as Stub[], hits: [] as string[] }));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  const fake = (code: number, stderr: string) => {
+  const fake = (code: number, stderr: string, hang = false) => {
     const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: PassThrough; kill: () => boolean };
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.stdin = new PassThrough();
     child.kill = () => true;
     setImmediate(() => {
+      if (hang) { child.stderr.write(stderr); return; }
       child.stdout.end();
       child.stderr.end(stderr);
       setTimeout(() => child.emit("close", code), 5);
@@ -36,7 +37,7 @@ vi.mock("node:child_process", async (importOriginal) => {
         const stub = stubs.list.find((s) => s.command === command);
         if (stub) {
           stubs.hits.push(command);
-          return fake(stub.code, stub.stderr) as unknown as ReturnType<typeof actual.spawn>;
+          return fake(stub.code, stub.stderr, stub.hang) as unknown as ReturnType<typeof actual.spawn>;
         }
       }
       return actual.spawn(...args);
@@ -139,6 +140,25 @@ describe("board git failures (ISS-1107 round 1)", () => {
         expect(text).not.toContain("commit failed");
       });
     }
+  });
+
+  it("a commit that times out says so, whatever its hook had printed by then (ISS-1544)", async () => {
+    const { root } = await makeProjectRepo();
+    const before = headSha(root);
+    stubs.list = [{ command: `commit --only -m docs(story): N-001 created -- ${REL}`, code: 1, stderr: "scanning\nstill scanning\n", hang: true }];
+    // The commit's own two minutes, and only those, are shortened.
+    const real = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => real(fn, ms === 120_000 ? 50 : ms)) as typeof setTimeout);
+    let report: Awaited<ReturnType<typeof writeAndReport>>;
+    try {
+      report = await writeAndReport(root, true);
+    } finally {
+      timers.mockRestore();
+    }
+    expect(stubs.hits).toHaveLength(1);
+    expect(headSha(root)).toBe(before);
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL] }]);
+    expect(report.lines).toEqual([`Git: ${REL} staged`, "Git: commit skipped (commit failed: timed out)"]);
   });
 
   it("F2: an unborn branch (exit 1, nothing else) still commits as the root commit", async () => {

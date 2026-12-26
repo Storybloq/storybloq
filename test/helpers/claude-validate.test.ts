@@ -10,9 +10,9 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve, sep } from "node:path";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLIENT_API_VERSION } from "../../plugins/storybloq/hooks/client-api.js";
 import { runInGroup, type GroupRun, type GroupRunOptions } from "../../src/core/process-group.js";
@@ -20,6 +20,7 @@ import { CLAUDE_PATH_ENV, MIN_CLAUDE_VERSION, claudeValidate, locateClaude, reso
 import { E2ECliFixture, PROTECTED_ENV_VARS } from "./e2e-cli.js";
 
 const PKG_ROOT = resolve(fileURLToPath(import.meta.url), "../../..");
+const HELPER = join(PKG_ROOT, "test", "helpers", "claude-validate.ts");
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -168,7 +169,7 @@ describe("where the client may be", () => {
     expect([outside.marker, inside.marker].filter((marker) => existsSync(marker))).toEqual([]);
   });
 
-  it("takes the packages npm installed for that node, and this package's own", () => {
+  it("takes the packages npm installed for that node, and this package's own", async () => {
     const prefix = tempDir();
     const pkg = join(prefix, "lib", "node_modules", "@anthropic-ai", "claude-code");
     mkdirSync(pkg, { recursive: true, mode: 0o755 });
@@ -176,12 +177,26 @@ describe("where the client may be", () => {
     const client = shim(CURRENT, 0, 0o755, pkg);
     symlinkSync(client.path, join(prefix, "bin", "claude"));
     expect(locateClaude(envWith(undefined), join(prefix, "bin", "node"))).toEqual({ found: true, path: client.path });
-    // Any executable of this package's node_modules will do: nothing is started.
-    const own = join(PKG_ROOT, "node_modules", ".bin", "tsc");
-    const located = () => locateClaude(envWith(own), join(prefix, "bin", "node"));
-    // An install made with a umask of 002 leaves its directories open to the group. Then it is refused for that.
-    if ((statSync(dirname(realpathSync(own))).mode & 0o022) !== 0) expect(thrown(located)).toContain("is writable by other users");
-    else expect(located()).toEqual({ found: true, path: realpathSync(own) });
+    // The helper finds "this package" from where it lies itself, so a copy of it in a package made here takes that one's
+    // node_modules. An install with a umask of 002 leaves directories of the real node_modules open to the group, at any
+    // place on the way to a command; this one is open only where the row opens it.
+    const own = tempDir();
+    const copy = join(own, relative(PKG_ROOT, HELPER));
+    mkdirSync(dirname(copy), { recursive: true });
+    copyFileSync(HELPER, copy);
+    const modules = join(own, "node_modules");
+    mkdirSync(join(modules, "client", "bin"), { recursive: true, mode: 0o755 });
+    const ours = shim(CURRENT, 0, 0o755, join(modules, "client", "bin"));
+    mkdirSync(join(modules, ".bin"), { mode: 0o755 });
+    const link = join(modules, ".bin", "claude");
+    symlinkSync(ours.path, link);
+    const helper = (await import(copy)) as typeof import("./claude-validate.js");
+    const located = () => helper.locateClaude(envWith(link), join(prefix, "bin", "node"));
+    expect(located()).toEqual({ found: true, path: ours.path });
+    // Open to the group at its top, and not where the client is.
+    chmodSync(modules, 0o775);
+    expect(thrown(located)).toContain(`leads to ${ours.path}, but ${modules} is writable by other users (mode 775)`);
+    expect(existsSync(ours.marker)).toBe(false);
   });
 
   it("takes the client beside node when node's directory is given through a link", () => {
@@ -236,11 +251,13 @@ describe("the sidebar contract's rows, in a child run beside a stand-in client",
     /** The rows that did not pass, with what they said. */
     readonly rows: { title: string; message: string }[];
     readonly ran: number;
-    /** The environment of the run and that of the client, when it was started. */
-    readonly seen: { run: Record<string, string>; client: Record<string, string> | null };
+    /** The environment of the run, and that of the client when it was asked for its version and when it validated; null when it was not started for that. */
+    readonly seen: { run: Record<string, string>; version: Record<string, string> | null; validate: Record<string, string> | null };
     readonly otherNodeRan: boolean;
   }
 
+  /** The directory that NODE_COMPILE_CACHE and NODE_V8_COVERAGE name in PLANTED. It goes in afterAll, when every run has ended and was seen gone; it is no tempDir(), because no afterEach runs when beforeAll fails. */
+  let planted = "";
   /** The fixture of each run, and the run once it was started. A fixture is removed when its run has ended and was seen gone. */
   const made: { readonly e2e: E2ECliFixture; group?: Promise<GroupRun> }[] = [];
   let [pinned, ahead, none]: SidebarRun[] = [];
@@ -260,7 +277,7 @@ describe("the sidebar contract's rows, in a child run beside a stand-in client",
         at("bin", "claude"),
         `#!/usr/bin/env node
 const { readFileSync, writeFileSync } = require("node:fs");
-writeFileSync(${JSON.stringify(at("client-env.json"))}, JSON.stringify(process.env));
+writeFileSync(${JSON.stringify(at("client-env."))} + process.argv[2] + ".json", JSON.stringify(process.env));
 console.log(process.argv[2] === "--version" ? ${JSON.stringify(`${version} (Claude Code)`)} : readFileSync(${JSON.stringify(shape)}, "utf8") + "\\nValidation passed");
 `,
         { mode: 0o755 },
@@ -290,13 +307,14 @@ console.log(process.argv[2] === "--version" ? ${JSON.stringify(`${version} (Clau
       ...(file.assertionResults.every((row) => row.status !== "failed") && file.status === "failed" ? [{ title: "(the file)", message: file.message }] : []),
       ...file.assertionResults.filter((row) => row.status !== "passed").map((row) => ({ title: row.title, message: row.failureMessages.join("\n") })),
     ]);
-    const seen = { run: read("run-env.json"), client: existsSync(at("client-env.json")) ? read("client-env.json") : null };
+    const client = (first: string) => (existsSync(at(`client-env.${first}.json`)) ? read(`client-env.${first}.json`) : null);
+    const seen = { run: read("run-env.json"), version: client("--version"), validate: client("plugin") };
     return { root: child.e2e.root, ended: { exitCode, signal, timedOut }, rows, ran: testResults.flatMap((file) => file.assertionResults).length, seen, otherNodeRan: existsSync(at("other-node-ran")) };
   }
 
   // Three child vitest starts side by side; one takes 3 s idle and up to 9 s at load 28 (ISS-1497).
   beforeAll(async () => {
-    PLANTED.NODE_COMPILE_CACHE = PLANTED.NODE_V8_COVERAGE = tempDir();
+    PLANTED.NODE_COMPILE_CACHE = PLANTED.NODE_V8_COVERAGE = planted = mkdtempSync(join(tmpdir(), "claude-planted-"));
     for (const [name, value] of Object.entries(PLANTED)) vi.stubEnv(name, value);
     try {
       const runs = [sidebarRun(CLIENT_API_VERSION), sidebarRun(newer), sidebarRun(null)];
@@ -308,10 +326,13 @@ console.log(process.argv[2] === "--version" ? ${JSON.stringify(`${version} (Clau
     }
   }, 60_000);
   afterAll(async () => {
+    let gone = true;
     for (const { e2e, group } of made) {
       const [ended] = await Promise.allSettled([group]);
       if (ended!.status === "fulfilled" && (group === undefined || ended!.value!.cleanup === "confirmed")) await e2e.cleanup();
+      else gone = false;
     }
+    if (gone && planted !== "") rmSync(planted, { recursive: true, force: true });
   }, 60_000);
 
   it("the strict pin row passes with the pinned client, older than the shared floor or not, and only it fails with a newer one; without a client the row says where one was looked for", () => {
@@ -328,13 +349,13 @@ console.log(process.argv[2] === "--version" ? ${JSON.stringify(`${version} (Clau
   });
 
   it("a run, and the client in it, keep their files in the run's own directory and see no setting of this process, nor the client one of the run", () => {
-    expect([pinned, ahead, none].map((run) => run!.seen.client !== null)).toEqual([true, true, false]);
+    expect([pinned, ahead, none].map((run) => [run!.seen.version !== null, run!.seen.validate !== null])).toEqual([[true, true], [true, true], [false, false]]);
     for (const { root, seen } of [pinned!, ahead!, none!]) {
-      for (const env of [seen.run, seen.client ?? seen.run]) {
+      for (const env of [seen.run, seen.version ?? seen.run, seen.validate ?? seen.run]) {
         expect(HOMES.filter((name) => !env[name]?.startsWith(root + sep))).toEqual([]);
         expect(Object.keys(PLANTED).filter((name) => env[name] === PLANTED[name])).toEqual([]);
       }
-      expect([seen.run, seen.client ?? {}].map((env) => env.STORYBLOQ_CLIENT_API_PIN_STRICT)).toEqual(["1", undefined]);
+      expect([seen.run, seen.version ?? {}, seen.validate ?? {}].map((env) => env.STORYBLOQ_CLIENT_API_PIN_STRICT)).toEqual(["1", undefined, undefined]);
     }
   });
 

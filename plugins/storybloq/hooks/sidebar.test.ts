@@ -778,7 +778,7 @@ test("keeps the band until the pane has actually been drawn, whatever the width 
 
   // The person closes the pane: there is nothing else drawn, so the band is
   // back at any width.
-  await h.fire("ui.close", { requestId: "storybloq" });
+  await h.fire("ui.close", { id: "storybloq", origin: { kind: "person" } });
   expect(textOf(await h.render(abovePromptEvent(200)))).toContain("Storybloq:");
 });
 
@@ -815,7 +815,7 @@ test("asks the client to place the parked pane again, once per crossing into the
 
   // The person closed it: the band is back, and no re-open is asked for a
   // pane the person dismissed (M-REOPEN-AFTER-CLOSE).
-  await h.fire("ui.close", { requestId: "storybloq" });
+  await h.fire("ui.close", { id: "storybloq", origin: { kind: "person" } });
   expect(textOf(await h.render(abovePromptEvent(200)))).toContain("Storybloq:");
   expect(h.opened).toHaveLength(3);
 });
@@ -912,7 +912,7 @@ test("keeps the narrow fallback after the person closes the pane", async () => {
   // what turns the fallback off: at 80 columns the line IS the sidebar, and
   // the person closed something they could not see. M-CLOSE-KILLS-FALLBACK
   // ties the two together and this goes red.
-  await h.fire("ui.close", { requestId: "storybloq", origin: "person" });
+  await h.fire("ui.close", { id: "storybloq", origin: { kind: "person" } });
   expect(textOf(await h.render(abovePromptEvent(80)))).toContain("Storybloq:");
 });
 
@@ -2526,7 +2526,7 @@ test("never re-opens on a prompt a pane the person closed (ISS-1251)", async () 
   const h = harness(newFixture());
   await started(h);
   await h.render(abovePromptEvent(120));
-  await h.fire("ui.close", { requestId: "storybloq", origin: "person" });
+  await h.fire("ui.close", { id: "storybloq", origin: { kind: "person" } });
   const prompt = { text: "hello" };
   expect(await h.fire("prompt.submit", prompt)).toBe(prompt);
   expect(h.opened).toHaveLength(1);

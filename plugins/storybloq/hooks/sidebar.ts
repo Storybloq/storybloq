@@ -68,7 +68,7 @@ import { DashboardMotion } from "./dashboard-motion.js";
 import type { On } from "./mod.js";
 import { extractRecord, projectSidebar, type SidebarIssue, type SidebarRecord, type SidebarTicket, } from "./sidebar-projection.js";
 type Options = Readonly<Record<string, string | number | boolean | readonly string[]>>;
-/** The pane's id. Also the `requestId` its `ui.render` and `ui.close` carry. */
+/** The pane's id: the `requestId` that its `ui.render` carries, and the `id` of its `ui.close`. */
 const PANE_ID = "storybloq";
 const PANE_TITLE = "Storybloq";
 /**
@@ -1237,10 +1237,13 @@ export function registerSidebar(on: On, _options: Options): void {
   // later `session.start` may open it again. This does not turn the Mod off,
   // which is why it touches `paneOpen` and not `sidebarEnabled`.
   on("ui.close", ($: any, e: any, next: (e: any) => unknown) => {
-    if (e.requestId === PANE_ID) {
+    if (e.id === PANE_ID) {
       dashboard.paneOpen = false;
       dashboard.paneDrawn = false;
       dashboard.reopenAsked = false;
+      // The band takes the pane's place now: the client draws it again only
+      // for a new input or when it is asked to.
+      $.ui.invalidate("ui.render");
     }
     return next(e);
   });

@@ -567,6 +567,14 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
     h.$.ui.open = async (pane: unknown) => void opened.push(pane);
   });
 
+  /** `ui.close` as the client sends it (the declarations of 2.1.303). */
+  const CLOSED_BY_PERSON = { id: PANE_ID, origin: { kind: "person" } };
+  const countRedraws = () => {
+    let n = 0;
+    h.$.ui.invalidate = () => { n += 1; };
+    return () => n;
+  };
+
   function abovePrompt(columns: number): string {
     const handler = h.handlers.get("ui.render")!;
     const node = handler(h.$, { component: "AbovePrompt", requestId: "above-prompt", viewport: { columns, rows: 30 }, props: { bodyColumns: columns } }, () => null);
@@ -610,11 +618,37 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
     seedLedger(h.fs, "/repo");
     await h.start("/repo");
     await h.settle();
-    await h.fire("ui.close", { requestId: PANE_ID, origin: "person" });
+    await h.fire("ui.close", CLOSED_BY_PERSON);
     expect(await prompt()).toBe(true);
     expect(opened).toHaveLength(1);
     // The band is still the sidebar at this width.
     expect(abovePrompt(120)).toContain("Storybloq:");
+  });
+
+  it("the band takes the place of a drawn pane that the person closed, at any width, and the next start opens it again (ISS-1543)", async () => {
+    seedLedger(h.fs, "/repo");
+    await h.start("/repo");
+    await h.settle();
+    h.render();
+    expect(abovePrompt(200)).not.toContain("Storybloq:");
+    const redraws = countRedraws();
+    await h.fire("ui.close", CLOSED_BY_PERSON);
+    expect(redraws()).toBe(1); // the client draws the band again only when it is asked to
+    expect(abovePrompt(200)).toContain("Storybloq:");
+    expect(opened).toHaveLength(1);
+    await h.start("/repo");
+    expect(opened).toHaveLength(2);
+  });
+
+  it("another plugin's pane closing leaves ours as it is (ISS-1543)", async () => {
+    seedLedger(h.fs, "/repo");
+    await h.start("/repo");
+    await h.settle();
+    h.render();
+    const redraws = countRedraws();
+    await h.fire("ui.close", { ...CLOSED_BY_PERSON, id: "notes" });
+    expect(redraws()).toBe(0);
+    expect(abovePrompt(200)).not.toContain("Storybloq:");
   });
 
   it("asks nothing in a project with no ledger", async () => {

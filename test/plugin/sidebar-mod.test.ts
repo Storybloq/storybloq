@@ -169,6 +169,9 @@ class Harness {
   readonly fs = new FakeFs();
   readonly handlers = new Map<string, Handler>();
   readonly logs: string[] = [];
+  /** What the Mod asked the client to draw again, each call with its arguments. */
+  readonly invalidated: unknown[][] = [];
+  failNextInvalidate = false;
   readonly store = new Map<string, unknown>();
   private timers: (() => void)[] = [];
   readonly $: any;
@@ -189,7 +192,13 @@ class Harness {
       ui: {
         open: async () => undefined,
         log: (line: string) => void this.logs.push(line),
-        invalidate: () => undefined,
+        invalidate: (...args: unknown[]) => {
+          if (this.failNextInvalidate) {
+            this.failNextInvalidate = false;
+            throw new Error("a hook refused ui.invalidate");
+          }
+          this.invalidated.push(args);
+        },
         resolve: () => ({
           Box: (props: any) => ({ node: "Box", ...props }),
           Text: (props: any) => ({ node: "Text", ...props }),
@@ -569,11 +578,6 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
 
   /** `ui.close` as the client sends it (the declarations of 2.1.303). */
   const CLOSED_BY_PERSON = { id: PANE_ID, origin: { kind: "person" } };
-  const countRedraws = () => {
-    let n = 0;
-    h.$.ui.invalidate = () => { n += 1; };
-    return () => n;
-  };
 
   function abovePrompt(columns: number): string {
     const handler = h.handlers.get("ui.render")!;
@@ -621,8 +625,9 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
     await h.fire("ui.close", CLOSED_BY_PERSON);
     expect(await prompt()).toBe(true);
     expect(opened).toHaveLength(1);
-    // The band is still the sidebar at this width.
+    // The band is still the sidebar at this width, and promises no board.
     expect(abovePrompt(120)).toContain("Storybloq:");
+    expect(abovePrompt(120)).not.toContain("board opens at your next prompt");
   });
 
   it("the band takes the place of a drawn pane that the person closed, at any width, and the next start opens it again (ISS-1543)", async () => {
@@ -631,11 +636,35 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
     await h.settle();
     h.render();
     expect(abovePrompt(200)).not.toContain("Storybloq:");
-    const redraws = countRedraws();
+    h.invalidated.length = 0;
     await h.fire("ui.close", CLOSED_BY_PERSON);
-    expect(redraws()).toBe(1); // the client draws the band again only when it is asked to
+    expect(h.invalidated).toEqual([["ui.render"]]); // the client draws the band again only when it is asked to
     expect(abovePrompt(200)).toContain("Storybloq:");
+    // At a width where an open pane would wait for the prompt, the band says nothing of a board: no prompt opens a closed one.
+    expect(abovePrompt(120)).toContain("Storybloq:");
+    expect(abovePrompt(120)).not.toContain("board opens at your next prompt");
+    expect(await prompt()).toBe(true);
     expect(opened).toHaveLength(1);
+    // The next start does, and then it is true again.
+    await h.start("/repo");
+    expect(opened).toHaveLength(2);
+    expect(abovePrompt(120)).toContain("board opens at your next prompt");
+  });
+
+  it("a client that refuses the redraw still gets the close as it came, and the pane counts as closed (ISS-1543)", async () => {
+    seedLedger(h.fs, "/repo");
+    await h.start("/repo");
+    await h.settle();
+    h.render();
+    h.failNextInvalidate = true;
+    const passed: unknown[] = [];
+    const answer = h.handlers.get("ui.close")!(h.$, CLOSED_BY_PERSON, (e: unknown) => { passed.push(e); return "the client's own answer"; });
+    expect(h.failNextInvalidate).toBe(false); // the redraw was asked for, and refused
+    expect(answer).toBe("the client's own answer");
+    expect(passed).toHaveLength(1);
+    expect(passed[0]).toBe(CLOSED_BY_PERSON);
+    // Closed: the band is there at the next input, and the next start opens the pane again.
+    expect(abovePrompt(200)).toContain("Storybloq:");
     await h.start("/repo");
     expect(opened).toHaveLength(2);
   });
@@ -645,9 +674,9 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
     await h.start("/repo");
     await h.settle();
     h.render();
-    const redraws = countRedraws();
+    h.invalidated.length = 0;
     await h.fire("ui.close", { ...CLOSED_BY_PERSON, id: "notes" });
-    expect(redraws()).toBe(0);
+    expect(h.invalidated).toEqual([]);
     expect(abovePrompt(200)).not.toContain("Storybloq:");
   });
 

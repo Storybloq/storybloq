@@ -1058,7 +1058,9 @@ export function registerSidebar(on: On, _options: Options): void {
         // The hint only while there is no board on screen: a placed pane keeps
         // its seat when the window shrinks (inline, ISS-1247), and the band
         // under it carries the counts the narrow board leaves out (ISS-1252).
-        return Text({ dimColor: true, children: bandText(dashboard, columns, narrow && !dashboard.paneDrawn) });
+        // And only while the pane is open: a prompt opens none that the person
+        // closed, so the band must not promise it (ISS-1543).
+        return Text({ dimColor: true, children: bandText(dashboard, columns, narrow && dashboard.paneOpen && !dashboard.paneDrawn) });
       }
     }
     return next(e);
@@ -1243,7 +1245,13 @@ export function registerSidebar(on: On, _options: Options): void {
       dashboard.reopenAsked = false;
       // The band takes the pane's place now: the client draws it again only
       // for a new input or when it is asked to.
-      $.ui.invalidate("ui.render");
+      try {
+        $.ui.invalidate("ui.render");
+      }
+      catch {
+        // Refused: the band comes with the next input. The close is passed on
+        // all the same.
+      }
     }
     return next(e);
   });

@@ -35,6 +35,10 @@ export interface TranscriptBoundary {
   readonly trigger: CompactionTrigger;
   readonly preTokens: number | null;
   readonly postTokens: number | null;
+  /** ISS-1541: the model of the last assistant record before this boundary and after the one before it. Absent when the scan did not see one. */
+  readonly model?: string;
+  /** The client version the boundary record itself carries. */
+  readonly clientVersion?: string;
 }
 
 export type ModelEvidence = "tail" | "full" | "none";
@@ -73,6 +77,16 @@ export interface ScanResult {
   readonly lastAssistantModel: string | null;
   readonly oneMillionFlag: boolean | null;
   readonly modelEvidence: ModelEvidence;
+  /**
+   * ISS-1541: the model of the SAME assistant record `contextTokens` comes
+   * from, and the 1M flag as it stood at that record. Null when the record
+   * names no model, and when there is no count. `lastAssistantModel` and
+   * `oneMillionFlag` above are what is displayed; these are what a count is
+   * judged by, because a later record without usage can change the former.
+   */
+  readonly usageModel: string | null;
+  readonly usageOneMillionFlag: boolean | null;
+  readonly usageModelEvidence: ModelEvidence;
   /** Boundaries seen in the window, ascending by timestamp. */
   readonly boundaries: readonly TranscriptBoundary[];
   /** Positive per-assistant context deltas after the epoch, in order. */
@@ -124,6 +138,43 @@ export interface TargetProvenance {
   readonly capture: TargetCapture | null;
 }
 
+/** Which recorded boundaries a measurement was taken from, by the model that ran at the time. */
+export type ModelCohort = "same-model" | "unknown-model" | "any-model";
+
+/** Why this session's own boundaries give no measurement: the first reason that explains it. */
+export type OwnExclusion = "no-proven-era" | "none-recorded" | "not-automatic" | "no-token-count" | "no-era" | "other-era" | "other-model";
+
+/** ISS-1541: what the one ledger snapshot held, counted by the resolver that judged it. */
+export interface CeilingEvidence {
+  /** The model the boundaries were compared with; null when it is not known. */
+  readonly model: string | null;
+  /** Each count is of the entries that passed the ones before it; `eligible` is what could be measured. */
+  readonly own: {
+    readonly recorded: number;
+    readonly automatic: number;
+    readonly withoutTokens: number;
+    readonly noEra: number;
+    readonly otherEra: number;
+    readonly otherModel: number;
+    readonly unknownModel: number;
+    readonly eligible: number;
+    readonly excluded: OwnExclusion | null;
+  };
+  /** Other sessions' boundaries under the same startup window. */
+  readonly pool: {
+    readonly sameWindow: number;
+    readonly matching: number;
+    readonly unknown: number;
+    readonly used: number;
+    readonly sessions: number;
+    readonly minSessions: number;
+    readonly minBoundaries: number;
+    readonly cohort: ModelCohort | null;
+  };
+  /** The source that would answer if this one could not. */
+  readonly next: CeilingSource | null;
+}
+
 export interface CeilingResolution {
   readonly ceiling: number | null;
   readonly source: CeilingSource;
@@ -137,6 +188,8 @@ export interface CeilingResolution {
   readonly captureKind: CaptureKind;
   readonly nativeWindow: number | null;
   readonly highWaterMark: number | null;
+  /** Null only on a resolution that was not made by `resolveCeiling`. */
+  readonly evidence: CeilingEvidence | null;
 }
 
 export interface TokenPressureSample {

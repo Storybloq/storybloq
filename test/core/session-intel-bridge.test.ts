@@ -113,7 +113,7 @@ const intelOf = (root: string) => readPresenceRecord(root, SID)!.sessionIntel!;
 const USAGE: UsageAdvisoryInput = { window: 1_000_000, source: "user", provenance: "capture" };
 
 function ceiling(): CeilingResolution {
-  return { ceiling: 417_737, source: "setting", confidence: "high", sampleCount: 0, independentSessions: 0, effectiveSampleWindow: 0, basis: "t", conflict: null, autoCompactWindowAtStart: 450_000, captureKind: "startup", nativeWindow: null, highWaterMark: null };
+  return { ceiling: 417_737, source: "setting", confidence: "high", sampleCount: 0, independentSessions: 0, effectiveSampleWindow: 0, basis: "t", conflict: null, autoCompactWindowAtStart: 450_000, captureKind: "startup", nativeWindow: null, highWaterMark: null, evidence: null };
 }
 
 function sampleFor(path: string, era: string | null, revisionSeen: number | null, record: SessionIntelPresence | null = null): TokenPressureSample {

@@ -15,6 +15,10 @@
  * main worktree's `.story/`, reads take the union of the main checkout and its
  * worktrees -- so a boundary seen while cwd was a linked worktree is still one
  * series (see `ledger-root.ts`).
+ *
+ * ISS-1541: an entry also names the model that ran and the client version,
+ * each only when it is known, so an entry without them reads and writes back
+ * byte for byte as before.
  */
 
 import { join } from "node:path";
@@ -46,6 +50,22 @@ export interface LedgerEntry {
   readonly preTokens: number | null;
   readonly postTokens: number | null;
   readonly autoCompactWindowAtStart: number | null;
+  /** Absent when it is not known. Never written as null. */
+  readonly model?: string;
+  readonly clientVersion?: string;
+}
+
+const NAME_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*$/;
+const nameToken = (v: unknown, max: number): string | null => (typeof v === "string" && v.length <= max && NAME_TOKEN.test(v) ? v : null);
+/** A model name the ledger accepts and compares; anything else is "not known". */
+export const ledgerModel = (v: unknown): string | null => nameToken(v, 96);
+
+/** The one place that adds the optional fields: always last, always in this order, never null. */
+export function withNames(e: LedgerEntry, model: unknown, clientVersion: unknown): LedgerEntry {
+  const { model: _m, clientVersion: _v, ...rest } = e;
+  const m = ledgerModel(model);
+  const v = nameToken(clientVersion, 32);
+  return { ...rest, ...(m !== null ? { model: m } : {}), ...(v !== null ? { clientVersion: v } : {}) };
 }
 
 const CAPTURE_KINDS = new Set(["startup", "late", "absent"]);
@@ -56,7 +76,7 @@ function parseEntry(v: unknown): LedgerEntry | null {
   if (typeof r.sessionId !== "string" || r.sessionId.length === 0 || r.sessionId.length > 128) return null;
   if (typeof r.timestamp !== "string" || r.timestamp.length > 40 || !Number.isFinite(Date.parse(r.timestamp))) return null;
   const num = (x: unknown) => (typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? x : null);
-  return {
+  return withNames({
     sessionId: r.sessionId,
     era: typeof r.era === "string" && r.era.length > 0 && r.era.length <= 64 ? r.era : null,
     captureKind: typeof r.captureKind === "string" && CAPTURE_KINDS.has(r.captureKind) ? (r.captureKind as CaptureKind) : null,
@@ -66,7 +86,7 @@ function parseEntry(v: unknown): LedgerEntry | null {
     preTokens: num(r.preTokens),
     postTokens: num(r.postTokens),
     autoCompactWindowAtStart: num(r.autoCompactWindowAtStart),
-  };
+  }, r.model, r.clientVersion);
 }
 
 export function parseLedger(text: string): LedgerEntry[] {
@@ -134,7 +154,8 @@ export interface TrimResult {
 /**
  * Pure retention. Dedupes by `(sessionId, timestamp)` (the incoming entry
  * wins only when the existing one is unclassified and the new one carries
- * an era: a classification can be gained, never lost or changed), keeps the
+ * an era: a classification can be gained, never lost or changed; the model
+ * and the client version follow the same rule, each on its own), keeps the
  * newest `perSession` per session, then fills `globalCap` round-robin.
  */
 export function trimLedger(existing: readonly LedgerEntry[], incoming: readonly LedgerEntry[], perSession: number, globalCap = LEDGER_GLOBAL_CAP): TrimResult {
@@ -143,8 +164,9 @@ export function trimLedger(existing: readonly LedgerEntry[], incoming: readonly 
   for (const e of incoming) {
     const key = `${e.sessionId}\0${e.timestamp}`;
     const cur = byKey.get(key);
-    if (!cur) byKey.set(key, e);
-    else if (cur.era === null && e.era !== null) byKey.set(key, e);
+    if (!cur) { byKey.set(key, e); continue; }
+    const base = cur.era === null && e.era !== null ? e : cur;
+    byKey.set(key, withNames(base, cur.model ?? e.model, cur.clientVersion ?? e.clientVersion));
   }
   const bySession = new Map<string, LedgerEntry[]>();
   for (const e of byKey.values()) {
@@ -185,6 +207,29 @@ export function trimLedger(existing: readonly LedgerEntry[], incoming: readonly 
   return { entries, windows, evictedSessions: order.filter((sid) => !kept.has(sid)) };
 }
 
+const serializeLedger = (entries: readonly LedgerEntry[]): string => JSON.stringify({ version: 1, entries }) + "\n";
+
+/**
+ * ISS-1541: the text to write, never over what a reader accepts. A file over
+ * the read limit reads as empty, so one long write would lose the whole
+ * series. The optional names go first, from the oldest entry on; if that is
+ * not enough the oldest entries go. `entries` is ascending by time.
+ */
+export function fitLedger(entries: readonly LedgerEntry[], maxBytes = LEDGER_MAX_INPUT_BYTES): string {
+  const text = serializeLedger(entries);
+  if (Buffer.byteLength(text) <= maxBytes) return text;
+  const size = (e: LedgerEntry) => Buffer.byteLength(JSON.stringify(e)) + 1; // and its comma
+  const kept = [...entries];
+  let total = Buffer.byteLength(serializeLedger([])) + kept.reduce((n, e) => n + size(e), 0) - 1;
+  for (let i = 0; i < kept.length && total > maxBytes; i++) {
+    const bare = withNames(kept[i]!, null, null);
+    total -= size(kept[i]!) - size(bare);
+    kept[i] = bare;
+  }
+  while (kept.length > 0 && total > maxBytes) total -= size(kept.shift()!);
+  return serializeLedger(kept);
+}
+
 export type IngestOutcome = "written" | "unchanged" | "lock-busy" | "failed";
 
 /**
@@ -213,7 +258,7 @@ export function ingestBoundaries(root: string, incoming: readonly LedgerEntry[],
     const text = readBoundedNoFollow(path, LEDGER_MAX_INPUT_BYTES);
     const existing = text === null ? [] : parseLedger(text);
     const trimmed = trimLedger(existing, incoming, perSession, globalCap);
-    const serialized = JSON.stringify({ version: 1, entries: trimmed.entries }) + "\n";
+    const serialized = fitLedger(trimmed.entries);
     if (text !== null && serialized === text) return "unchanged";
     return atomicWriteInDir(dir, path, serialized) ? "written" : "failed";
   } finally {

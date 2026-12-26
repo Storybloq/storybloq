@@ -19,7 +19,8 @@ import { arrangementRuleInForce } from "../../core/session-intel/arrangement-rul
 import { renderUsageAdvisory } from "../../core/session-intel/push.js";
 import { sampleSession, type SessionIntelResult } from "../../core/session-intel/query.js";
 import { authorizeTranscriptPath, locateTranscript } from "../../core/session-intel/transcript-locate.js";
-import { scanTail } from "../../core/session-intel/transcript-scan.js";
+import { FULL_READ_BUDGET_BYTES, scanTail } from "../../core/session-intel/transcript-scan.js";
+import type { OwnExclusion } from "../../core/session-intel/types.js";
 import { classifySessionStart, type ClassifyOptions, type SubagentCompactionVerdict, type SubagentHookSignal } from "../../autonomous/subagent-compaction.js";
 
 export interface SessionIntelOptions {
@@ -58,6 +59,35 @@ function pctText(p: number | null): string {
   return p === null ? "n/a" : `${(p * 100).toFixed(1)}%`;
 }
 
+const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : more}`;
+
+/** ISS-1541: why the forecast is not this session's own measurement, from the counts of the ledger it was made from. */
+function notMeasuredLine(r: SessionIntelResult): string | null {
+  const c = r.pressure?.ceiling;
+  const own = c?.evidence?.own;
+  if (!c?.evidence || !own?.excluded) return null;
+  const why: Record<OwnExclusion, string> = {
+    "no-proven-era": "this session's process could not be proven",
+    "none-recorded": "the boundary ledger holds no compaction of this session",
+    "not-automatic": `${many(own.recorded, "compaction")} recorded, none of them automatic`,
+    "no-token-count": `${many(own.automatic, "automatic compaction")} recorded, none with a token count`,
+    "no-era": `${many(own.noEra, "automatic compaction")} recorded, none tied to a process`,
+    "other-era": `${many(own.otherEra, "automatic compaction")} recorded from another process of this session, none from this one`,
+    "other-model": `${many(own.otherModel, "automatic compaction")} recorded from this process, none on ${c.evidence.model}`,
+  };
+  const late = r.unrecordedBoundaries > 0
+    ? `; ${many(r.unrecordedBoundaries, "compaction")} seen by this scan ${r.unrecordedBoundaries === 1 ? "was" : "were"} not in the ledger yet when it was read`
+    : "";
+  return `Not measured-session: ${why[own.excluded]}${late}`;
+}
+
+const OBSERVED_IN: Record<SessionIntelResult["coverage"], string> = {
+  none: "",
+  tail: " in the scanned tail only",
+  partial: ` in the last ${FULL_READ_BUDGET_BYTES / (1024 * 1024)} MiB`,
+  full: " in the whole transcript",
+};
+
 export function formatSessionIntelMd(r: SessionIntelResult, root: string | null = null, recordRoot: string | null = null): string {
   const lines: string[] = ["# Session intel", ""];
   const p = r.pressure;
@@ -76,6 +106,8 @@ export function formatSessionIntelMd(r: SessionIntelResult, root: string | null 
     // and words no notice; the notice itself is shown once per band per
     // compaction by the push surfaces.
   }
+  const notMeasured = notMeasuredLine(r);
+  if (notMeasured) lines.push(`- ${notMeasured}`);
   // T-501: reported on every call, whatever the pressure state, and never
   // stamped -- this surface is the diagnostic, not the push.
   if (p?.usageAdvisory) lines.push("", `Usage advisory: ${renderUsageAdvisory(p.usageAdvisory)}`);
@@ -97,7 +129,8 @@ export function formatSessionIntelMd(r: SessionIntelResult, root: string | null 
     if (facts.length) lines.push(`Facts: ${facts.join("; ")}`);
     if (s.models.length) lines.push(`Models: ${s.models.map((m) => m.model).join(" -> ")}${p?.oneMillionFlag ? " (1M context)" : ""}`);
     if (s.turns) lines.push(`Turns observed: ${s.turns.assistant} assistant, ${s.turns.user} user (user count includes peer messages)`);
-    lines.push(`Compactions observed: ${s.compactions.autoObserved} auto, ${s.compactions.manualObserved} manual${s.compactions.unknownObserved ? `, ${s.compactions.unknownObserved} unknown` : ""}${s.compactions.last ? `; last ${s.compactions.last.timestamp}` : ""}`);
+    const recorded = p?.ceiling.evidence?.own.recorded;
+    lines.push(`Compactions observed${OBSERVED_IN[r.coverage]}: ${s.compactions.autoObserved} auto, ${s.compactions.manualObserved} manual${s.compactions.unknownObserved ? `, ${s.compactions.unknownObserved} unknown` : ""}${s.compactions.last ? `; last ${s.compactions.last.timestamp}` : ""}${recorded === undefined ? "" : `; ${recorded} recorded in the boundary ledger`}`);
   }
   if (r.callerModelMismatch) lines.push(`Caller model mismatch: caller says ${r.callerModelMismatch.caller}, transcript says ${r.callerModelMismatch.transcript ?? "unknown"}`);
   lines.push(`Provenance: era ${r.provenance.era ?? "none"}, capture ${r.provenance.capture ? `${r.provenance.capture.captureKind} (autoCompactWindow ${r.provenance.capture.autoCompactWindowAtStart ?? "absent"})` : "none"}`);

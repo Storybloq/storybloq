@@ -206,6 +206,7 @@ export function parseTranscriptObject(raw: unknown, expectedSessionId: string): 
           trigger: meta.trigger === "auto" ? "auto" : meta.trigger === "manual" ? "manual" : "unknown",
           preTokens: nonNeg(meta.preTokens),
           postTokens: nonNeg(meta.postTokens),
+          ...(facts.version ? { clientVersion: facts.version } : {}),
         },
         facts,
       };
@@ -323,6 +324,11 @@ class Accumulator {
    * transition and discards the evidence.
    */
   setModel: { ts: string | null; flag: boolean; appliedTo: string | null } | null = null;
+  /** ISS-1541: the model and the 1M flag of the record that gave `contextTokens`; replaced by every new count, also with null. */
+  usageModel: string | null = null;
+  usageFlag: boolean | null = null;
+  /** The model of the last assistant record since the previous boundary, for the next boundary only. Never carried over one. */
+  private spanModel: string | null = null;
   boundaries: TranscriptBoundary[] = [];
   deltas: number[] = [];
   highWaterMark: number | null = null;
@@ -368,12 +374,15 @@ class Accumulator {
         return;
       case "boundary":
         this.mergeFacts(p.facts);
-        this.boundaries.push(p.boundary);
+        this.boundaries.push(this.spanModel === null ? p.boundary : { ...p.boundary, model: this.spanModel });
+        this.spanModel = null;
         // A compaction ends the pressure history: what was in context before
         // it is not what is in context now. Current usage is unknown until a
         // post-boundary assistant record says otherwise; counts are kept.
         this.prevContext = null;
         this.contextTokens = null;
+        this.usageModel = null;
+        this.usageFlag = null;
         this.lastAssistantAt = null;
         this.deltas = [];
         this.highWaterMark = null;
@@ -385,6 +394,7 @@ class Accumulator {
       case "assistant": {
         this.mergeFacts(p.facts);
         this.assistantTurns++;
+        this.spanModel = p.model;
         if (p.model) {
           if (this.setModel) {
             if (this.setModel.appliedTo === null) this.setModel.appliedTo = p.model;
@@ -395,6 +405,8 @@ class Accumulator {
         }
         if (p.contextTokens !== null) {
           this.contextTokens = p.contextTokens;
+          this.usageModel = p.model;
+          this.usageFlag = this.oneMillionFlag();
           this.lastAssistantAt = p.ts;
           if (this.afterEpoch(p.ts)) {
             if (this.prevContext !== null && p.contextTokens > this.prevContext) this.deltas.push(p.contextTokens - this.prevContext);
@@ -464,8 +476,8 @@ function buildResult(
     lastRecordTimestamp: acc.lastTs,
     epoch: epochOf(boundaries),
   };
+  const evidenceOf = (flag: boolean | null): ModelEvidence => (flag === null ? "none" : coverage === "full" ? "full" : "tail");
   const flag = acc.oneMillionFlag();
-  const modelEvidence: ModelEvidence = flag === null ? "none" : coverage === "full" ? "full" : "tail";
   return {
     observation,
     coverage,
@@ -475,7 +487,10 @@ function buildResult(
     lastAssistantAt: acc.lastAssistantAt,
     lastAssistantModel: acc.lastAssistantModel,
     oneMillionFlag: flag,
-    modelEvidence,
+    modelEvidence: evidenceOf(flag),
+    usageModel: acc.usageModel,
+    usageOneMillionFlag: acc.usageFlag,
+    usageModelEvidence: evidenceOf(acc.usageFlag),
     boundaries,
     deltas: acc.deltas,
     highWaterMark: acc.highWaterMark,

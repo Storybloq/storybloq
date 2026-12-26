@@ -19,11 +19,17 @@
  * it is also not monotonic, because ledger retention (per-session newest
  * `boundarySampleCount`, then the global cap) can evict the boundary the raise
  * rests on, after which the ceiling falls back to the forecast.
+ *
+ * ISS-1541: where compaction fires depends on the model, so 1 and 2 compare
+ * boundaries of the target's model first. Boundaries whose model was never
+ * recorded stand in only when not one entry matches, at medium confidence at
+ * most; a boundary known to be another model's is never used, and never
+ * raises a forecast.
  */
 
 import type { SessionIntelConfig } from "./config.js";
-import type { LedgerEntry } from "./boundary-ledger.js";
-import type { CeilingResolution, ModelEvidence, TargetProvenance } from "./types.js";
+import { ledgerModel, type LedgerEntry } from "./boundary-ledger.js";
+import type { CeilingEvidence, CeilingResolution, ModelCohort, ModelEvidence, OwnExclusion, TargetProvenance } from "./types.js";
 
 export interface ResolveCeilingInput {
   readonly sessionId: string;
@@ -31,7 +37,8 @@ export interface ResolveCeilingInput {
   readonly ledger: readonly LedgerEntry[];
   /** Current settings are retained for API compatibility, never session pressure evidence. */
   readonly liveSetting: { readonly value: number; readonly basis: string } | null;
-  readonly lastAssistantModel: string | null;
+  /** ISS-1541: the model the context was counted under; the latest model only when there is no count. The two fields below belong to it. */
+  readonly targetModel: string | null;
   readonly oneMillionFlag: boolean | null;
   readonly modelEvidence: ModelEvidence;
   readonly highWaterMark: number | null;
@@ -40,6 +47,9 @@ export interface ResolveCeilingInput {
 
 export const NATIVE_WINDOW_1M = 1_000_000;
 export const NATIVE_WINDOW_DEFAULT = 200_000;
+/** A pool measures only from this many other sessions and boundaries. */
+const POOL_MIN_SESSIONS = 2;
+const POOL_MIN_BOUNDARIES = 5;
 
 function median(values: readonly number[]): number {
   const s = [...values].sort((a, b) => a - b);
@@ -73,19 +83,23 @@ const ts = (e: LedgerEntry) => Date.parse(e.timestamp);
  * exceed it.
  *
  * Manual and unclassified triggers are excluded: a user compacting early
- * measures nothing about where compaction fires on its own.
+ * measures nothing about where compaction fires on its own. So is a boundary
+ * known to be another model's (ISS-1541).
  */
-function observedAutoFloor(ledger: readonly LedgerEntry[], sessionId: string, targetWindow: number | null): number | null {
+function observedAutoFloor(ledger: readonly LedgerEntry[], sessionId: string, targetWindow: number | null, model: string | null): number | null {
   let floor: number | null = null;
   for (const e of ledger) {
     if (e.sessionId !== sessionId || e.trigger !== "auto" || e.preTokens === null) continue;
     if (targetWindow !== null && e.autoCompactWindowAtStart !== null && e.autoCompactWindowAtStart !== targetWindow) continue;
+    if (model !== null && e.model !== undefined && e.model !== model) continue;
     if (floor === null || e.preTokens > floor) floor = e.preTokens;
   }
   return floor;
 }
 
-function withConflict(r: CeilingResolution, hwm: number | null, notes: readonly string[], observedFloor: number | null, targetWindow: number | null): CeilingResolution {
+type Unjudged = Omit<CeilingResolution, "evidence">;
+
+function withConflict(r: Unjudged, hwm: number | null, notes: readonly string[], observedFloor: number | null, targetWindow: number | null): Unjudged {
   let ceiling = r.ceiling;
   let basis = r.basis;
   let conflict = r.conflict;
@@ -122,17 +136,82 @@ function withConflict(r: CeilingResolution, hwm: number | null, notes: readonly 
   return { ...r, ceiling, conflict, basis: notes.length ? `${basis}; config: ${notes.join("; ")}` : basis, highWaterMark: hwm };
 }
 
+interface Cohort {
+  readonly entries: readonly LedgerEntry[];
+  readonly cohort: ModelCohort | null;
+  readonly matching: number;
+  readonly unknown: number;
+  /** For the basis: which boundaries these are. */
+  readonly label: string;
+}
+
+/**
+ * ISS-1541: the boundaries that may be compared with the target's model,
+ * chosen BEFORE the newest ones are taken. One matching entry is enough to
+ * rule the unrecorded ones out: they stand in for a missing answer, they do
+ * not outvote a small one.
+ *
+ * When the target's own model is not known, another session's boundaries are
+ * comparable only if theirs is not known either; this session's own are all
+ * its own (`own`).
+ */
+function cohortOf(candidates: readonly LedgerEntry[], model: string | null, own: boolean): Cohort {
+  const same = model === null ? [] : candidates.filter((e) => e.model === model);
+  const unnamed = candidates.filter((e) => e.model === undefined);
+  const counts = { matching: same.length, unknown: unnamed.length };
+  if (same.length > 0) return { ...counts, entries: same, cohort: "same-model", label: `on ${model}` };
+  if (model === null && own && candidates.length > 0) return { ...counts, entries: candidates, cohort: "any-model", label: "on any model, because the current one is not known" };
+  if (unnamed.length > 0) return { ...counts, entries: unnamed, cohort: "unknown-model", label: "whose model was not recorded" };
+  return { ...counts, entries: [], cohort: null, label: "" };
+}
+
+const newest = (entries: readonly LedgerEntry[], n: number) => [...entries].sort((a, b) => ts(b) - ts(a)).slice(0, n);
+
+/** This session's own boundaries, narrowed one reason at a time so that the first reason that leaves nothing explains the result. */
+function ownBoundaries(ledger: readonly LedgerEntry[], sessionId: string, era: string | null, model: string | null): { readonly cohort: Cohort; readonly counts: CeilingEvidence["own"] } {
+  const recorded = ledger.filter((e) => e.sessionId === sessionId);
+  const automatic = recorded.filter((e) => e.trigger === "auto");
+  const counted = automatic.filter((e) => e.preTokens !== null);
+  const placed = counted.filter((e) => e.era !== null);
+  const inEra = era === null ? [] : placed.filter((e) => e.era === era);
+  const cohort = cohortOf(inEra, model, true);
+  const excluded: OwnExclusion | null =
+    cohort.entries.length > 0 ? null
+    : era === null ? "no-proven-era"
+    : recorded.length === 0 ? "none-recorded"
+    : automatic.length === 0 ? "not-automatic"
+    : counted.length === 0 ? "no-token-count"
+    : placed.length === 0 ? "no-era"
+    : inEra.length === 0 ? "other-era"
+    : "other-model";
+  return {
+    cohort,
+    counts: {
+      recorded: recorded.length,
+      automatic: automatic.length,
+      withoutTokens: automatic.length - counted.length,
+      noEra: counted.length - placed.length,
+      otherEra: placed.length - inEra.length,
+      otherModel: model === null ? 0 : inEra.length - cohort.matching - cohort.unknown,
+      unknownModel: cohort.unknown,
+      eligible: cohort.entries.length,
+      excluded,
+    },
+  };
+}
+
 export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
   const { cfg, target, ledger, sessionId } = input;
   const capture = target.capture;
   const captureKind = capture?.captureKind ?? "absent";
   const window = capture?.captureKind === "startup" ? capture.autoCompactWindowAtStart : null;
+  // A name the ledger would not store cannot be compared with one it did.
+  const model = ledgerModel(input.targetModel);
   // ISS-1197 commit 3: computed once, applied by `withConflict` to whichever
   // source wins, so every path gets the same treatment. The window it is
   // scoped to is the startup-captured one; the model path has none and is
   // bounded by `nativeWindow` instead.
-  const targetWindow = window;
-  const floor = observedAutoFloor(ledger, sessionId, targetWindow);
+  const floor = observedAutoFloor(ledger, sessionId, window, model);
   const base = {
     sampleCount: 0,
     independentSessions: 0,
@@ -143,93 +222,101 @@ export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
     highWaterMark: input.highWaterMark,
     conflict: null as string | null,
   };
+  /** Every source that can answer, in order of precedence. The first one does. */
+  const sources: Unjudged[] = [];
 
   // 1. measured-session
-  if (target.era !== null) {
-    const own = ledger
-      .filter((e) => e.sessionId === sessionId && e.trigger === "auto" && e.era !== null && e.era === target.era && e.preTokens !== null)
-      .sort((a, b) => ts(b) - ts(a))
-      .slice(0, cfg.boundarySampleCount);
-    if (own.length > 0) {
-      const reduced = own.length < cfg.boundarySampleCount ? ` (window ${own.length} of ${cfg.boundarySampleCount} configured; ledger holds fewer)` : "";
-      return withConflict({
-        ...base,
-        ceiling: median(own.map((e) => e.preTokens!)),
-        source: "measured-session",
-        confidence: own.length >= 3 ? "high" : "medium",
-        sampleCount: own.length,
-        independentSessions: 1,
-        effectiveSampleWindow: own.length,
-        basis: `median preTokens of ${own.length} auto boundaries in this session's process era${reduced}`,
-      }, input.highWaterMark, cfg.notes, floor, targetWindow);
-    }
+  const own = ownBoundaries(ledger, sessionId, target.era, model);
+  if (own.cohort.entries.length > 0) {
+    const sample = newest(own.cohort.entries, cfg.boundarySampleCount);
+    const reduced = sample.length < cfg.boundarySampleCount ? ` (window ${sample.length} of ${cfg.boundarySampleCount} configured; ledger holds fewer)` : "";
+    sources.push({
+      ...base,
+      ceiling: median(sample.map((e) => e.preTokens!)),
+      source: "measured-session",
+      confidence: own.cohort.cohort === "same-model" && sample.length >= 3 ? "high" : "medium",
+      sampleCount: sample.length,
+      independentSessions: 1,
+      effectiveSampleWindow: sample.length,
+      basis: `median preTokens of ${sample.length} auto boundaries in this session's process era, ${own.cohort.label}${reduced}`,
+    });
   }
 
   // 2. measured-project
-  if (capture && window !== null) {
-    const pool = ledger.filter(
-      (e) => e.sessionId !== sessionId && e.trigger === "auto" && e.era !== null && e.captureKind === "startup" && e.autoCompactWindowAtStart === window && e.preTokens !== null,
-    );
-    // Select the sample FIRST, then judge diversity on what is actually
-    // pooled: three sessions in the ledger prove nothing if the newest
-    // window is one session's boundaries.
-    const sample = [...pool].sort((a, b) => ts(b) - ts(a)).slice(0, Math.max(cfg.boundarySampleCount, 5));
-    const sessions = new Set(sample.map((e) => e.sessionId));
-    if (sessions.size >= 2 && sample.length >= 5) {
-      return withConflict({
-        ...base,
-        ceiling: median(sample.map((e) => e.preTokens!)),
-        source: "measured-project",
-        confidence: sessions.size >= 3 ? "high" : "medium",
-        sampleCount: sample.length,
-        independentSessions: sessions.size,
-        effectiveSampleWindow: sample.length,
-        basis: `median preTokens of ${sample.length} auto boundaries from ${sessions.size} other sessions captured at startup with autoCompactWindow ${window}`,
-      }, input.highWaterMark, cfg.notes, floor, targetWindow);
-    }
+  const sameWindow = window === null ? [] : ledger.filter(
+    (e) => e.sessionId !== sessionId && e.trigger === "auto" && e.era !== null && e.captureKind === "startup" && e.autoCompactWindowAtStart === window && e.preTokens !== null,
+  );
+  const pool = cohortOf(sameWindow, model, false);
+  // Select the sample FIRST, then judge diversity on what is actually
+  // pooled: three sessions in the ledger prove nothing if the newest
+  // window is one session's boundaries.
+  const poolSample = newest(pool.entries, Math.max(cfg.boundarySampleCount, POOL_MIN_BOUNDARIES));
+  const poolSessions = new Set(poolSample.map((e) => e.sessionId)).size;
+  if (poolSessions >= POOL_MIN_SESSIONS && poolSample.length >= POOL_MIN_BOUNDARIES) {
+    sources.push({
+      ...base,
+      ceiling: median(poolSample.map((e) => e.preTokens!)),
+      source: "measured-project",
+      confidence: pool.cohort === "same-model" && poolSessions >= 3 ? "high" : "medium",
+      sampleCount: poolSample.length,
+      independentSessions: poolSessions,
+      effectiveSampleWindow: poolSample.length,
+      basis: `median preTokens of ${poolSample.length} auto boundaries from ${poolSessions} other sessions captured at startup with autoCompactWindow ${window}, ${pool.label}`,
+    });
   }
 
-  // 3. setting
+  // 3. setting. Live settings and late captures cannot prove what this process
+  // started with. They remain available for configuration advice, never pressure.
   if (window !== null) {
-    return withConflict({
+    sources.push({
       ...base,
       ceiling: cfg.ceilingFraction * window,
       source: "setting",
-      confidence: captureKind === "startup" ? "high" : "medium",
-      basis: `${cfg.ceilingFraction} x autoCompactWindow ${window} captured ${captureKind === "startup" ? "at process start" : "late"}`,
-    }, input.highWaterMark, cfg.notes, floor, targetWindow);
-  }
-  // Live settings and late captures cannot prove what this process started
-  // with. They remain available for configuration advice, never pressure.
-
-  if (!capture || capture.captureKind === "late") {
-    return {
-      ...base, ceiling: null, source: "unknown", confidence: null,
-      basis: "session-start compaction window was not captured; current settings are not session evidence",
-    };
-  }
-
-  // 4. model
-  if (input.lastAssistantModel !== null) {
+      confidence: "high",
+      basis: `${cfg.ceilingFraction} x autoCompactWindow ${window} captured at process start`,
+    });
+  } else if (capture && capture.captureKind !== "late" && input.targetModel !== null) {
+    // 4. model
     const nativeWindow = input.oneMillionFlag ? NATIVE_WINDOW_1M : NATIVE_WINDOW_DEFAULT;
-    const evidence = input.modelEvidence;
-    return withConflict({
+    const seen = input.modelEvidence;
+    sources.push({
       ...base,
       ceiling: cfg.ceilingFraction * nativeWindow,
       source: "model",
-      confidence: evidence === "full" ? "medium" : "low",
+      confidence: seen === "full" ? "medium" : "low",
       nativeWindow,
-      conflict: evidence === "none" ? "no model-window evidence" : null,
-      basis: `${cfg.ceilingFraction} x native window ${nativeWindow} for ${input.lastAssistantModel} (${evidence === "none" ? "no model-window record; 200k assumed" : `1M flag ${input.oneMillionFlag ? "set" : "not set"} from ${evidence} scan`})`,
-    }, input.highWaterMark, cfg.notes, floor, targetWindow);
+      conflict: seen === "none" ? "no model-window evidence" : null,
+      basis: `${cfg.ceilingFraction} x native window ${nativeWindow} for ${input.targetModel} (${seen === "none" ? "no model-window record; 200k assumed" : `1M flag ${input.oneMillionFlag ? "set" : "not set"} from ${seen} scan`})`,
+    });
   }
 
+  const evidence: CeilingEvidence = {
+    model,
+    own: own.counts,
+    pool: {
+      sameWindow: sameWindow.length,
+      matching: pool.matching,
+      unknown: pool.unknown,
+      used: poolSample.length,
+      sessions: poolSessions,
+      minSessions: POOL_MIN_SESSIONS,
+      minBoundaries: POOL_MIN_BOUNDARIES,
+      cohort: pool.cohort,
+    },
+    next: sources[1]?.source ?? null,
+  };
+  const chosen = sources[0];
+  if (chosen) return { ...withConflict(chosen, input.highWaterMark, cfg.notes, floor, window), evidence };
+
   // 5. unknown
-  return withConflict({
-    ...base,
-    ceiling: null,
-    source: "unknown",
-    confidence: null,
-    basis: "no capture, no setting, no measured boundary, no model evidence",
-  }, input.highWaterMark, cfg.notes, floor, targetWindow);
+  if (!capture || capture.captureKind === "late") {
+    return {
+      ...base, ceiling: null, source: "unknown", confidence: null, evidence,
+      basis: "session-start compaction window was not captured; current settings are not session evidence",
+    };
+  }
+  return {
+    ...withConflict({ ...base, ceiling: null, source: "unknown", confidence: null, basis: "no capture, no setting, no measured boundary, no model evidence" }, input.highWaterMark, cfg.notes, floor, window),
+    evidence,
+  };
 }

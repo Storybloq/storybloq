@@ -18,7 +18,7 @@ import { currentStorybloqClient } from "../../autonomous/client-profile.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
 import { readAutoCompactWindow } from "../claude-settings.js";
 import { readSessionIntelConfig, resolveSessionIntelConfig, type SessionIntelConfig } from "./config.js";
-import { LEDGER_GLOBAL_CAP, ingestBoundaries, readLedger, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
+import { LEDGER_GLOBAL_CAP, ingestBoundaries, readLedger, withNames, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
 import { resolveCeiling } from "./ceiling-resolver.js";
 import { readEra } from "./era-store.js";
 import { computeSample } from "./sampler.js";
@@ -88,6 +88,8 @@ export interface SessionIntelResult {
    * dropped boundary used to be entirely silent.
    */
   readonly ledgerIngest: IngestOutcome | null;
+  /** ISS-1541: compactions this scan saw that the ledger did not hold yet when the forecast was made from it. */
+  readonly unrecordedBoundaries: number;
   readonly provenance: TargetProvenance;
   readonly config: { readonly notes: readonly string[] };
 }
@@ -114,6 +116,7 @@ function unknownResult(base: Partial<SessionIntelResult>, reason: string): Sessi
     presence: "skipped",
     presenceReason: reason,
     ledgerIngest: null,
+    unrecordedBoundaries: 0,
     provenance: { era: null, capture: null },
     config: { notes: [] },
     ...base,
@@ -125,7 +128,7 @@ export function stampBoundaries(root: string, sessionId: string, era: string, sc
   const entry = readEra(root, era);
   return scan.boundaries.map((b) => {
     const inside = boundaryInsideEra(entry, b.timestamp, now);
-    return {
+    return withNames({
       sessionId,
       era: inside ? era : null,
       captureKind: inside && entry ? entry.captureKind : null,
@@ -134,7 +137,7 @@ export function stampBoundaries(root: string, sessionId: string, era: string, sc
       preTokens: b.preTokens,
       postTokens: b.postTokens,
       autoCompactWindowAtStart: inside && entry ? entry.autoCompactWindowAtStart : null,
-    };
+    }, b.model, b.clientVersion);
   });
 }
 
@@ -263,14 +266,19 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     : liveReading
       ? { window: liveReading.value, source: liveReading.source, provenance: "live" }
       : { window: null, source: null, provenance: "none" };
+  // ISS-1541: a count is judged by the record it came from. Without a count
+  // there is nothing to judge, and the forecast shown is the latest model's.
+  const counted = scan.contextTokens !== null;
+  const recordedAt = new Set(ledger.filter((e) => e.sessionId === sessionId).map((e) => Date.parse(e.timestamp)));
+  const unrecordedBoundaries = scan.boundaries.filter((b) => !recordedAt.has(Date.parse(b.timestamp))).length;
   const ceiling = resolveCeiling({
     sessionId,
     target: provenance,
     ledger,
     liveSetting,
-    lastAssistantModel: scan.lastAssistantModel,
-    oneMillionFlag: scan.oneMillionFlag,
-    modelEvidence: scan.modelEvidence,
+    targetModel: counted ? scan.usageModel : scan.lastAssistantModel,
+    oneMillionFlag: counted ? scan.usageOneMillionFlag : scan.oneMillionFlag,
+    modelEvidence: counted ? scan.usageModelEvidence : scan.modelEvidence,
     highWaterMark: scan.highWaterMark,
     cfg,
   });
@@ -343,6 +351,7 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     presence,
     presenceReason,
     ledgerIngest,
+    unrecordedBoundaries,
     provenance,
     config: { notes: cfg.notes },
   };

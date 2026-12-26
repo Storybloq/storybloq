@@ -9,7 +9,7 @@ const at = (m: number) => new Date(T0 + m * 60_000).toISOString();
 const ME = "me";
 
 function entry(sessionId: string, minute: number, pre: number, over: Partial<LedgerEntry> = {}): LedgerEntry {
-  return { sessionId, era: "1:2", captureKind: "startup", timestamp: at(minute), trigger: "auto", preTokens: pre, postTokens: 30_000, autoCompactWindowAtStart: 450_000, ...over };
+  return { sessionId, era: "1:2", captureKind: "startup", timestamp: at(minute), trigger: "auto", preTokens: pre, postTokens: 30_000, autoCompactWindowAtStart: 450_000, model: "claude-opus-5", ...over };
 }
 
 function input(over: Partial<ResolveCeilingInput> = {}): ResolveCeilingInput {
@@ -18,7 +18,7 @@ function input(over: Partial<ResolveCeilingInput> = {}): ResolveCeilingInput {
     target: { era: "1:2", capture: { captureKind: "startup", autoCompactWindowAtStart: 450_000, capturedAt: at(-10) } },
     ledger: [],
     liveSetting: null,
-    lastAssistantModel: "claude-opus-5",
+    targetModel: "claude-opus-5",
     oneMillionFlag: null,
     modelEvidence: "none",
     highWaterMark: null,
@@ -81,8 +81,8 @@ describe("resolveCeiling precedence", () => {
   });
 
   it("a model change with a window set leaves the ceiling unchanged", () => {
-    const a = resolveCeiling(input({ lastAssistantModel: "claude-opus-5" }));
-    const b = resolveCeiling(input({ lastAssistantModel: "claude-sonnet-5", oneMillionFlag: true, modelEvidence: "full" }));
+    const a = resolveCeiling(input({ targetModel: "claude-opus-5" }));
+    const b = resolveCeiling(input({ targetModel: "claude-sonnet-5", oneMillionFlag: true, modelEvidence: "full" }));
     expect(b.ceiling).toBe(a.ceiling);
     expect(b.source).toBe("setting");
   });
@@ -104,7 +104,7 @@ describe("resolveCeiling precedence", () => {
   });
 
   it("nothing at all is unknown", () => {
-    const r = resolveCeiling(input({ target: { era: null, capture: null }, lastAssistantModel: null }));
+    const r = resolveCeiling(input({ target: { era: null, capture: null }, targetModel: null }));
     expect(r).toMatchObject({ source: "unknown", ceiling: null, confidence: null });
   });
 

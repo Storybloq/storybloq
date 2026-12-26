@@ -17,13 +17,14 @@ const cfg85 = resolveSessionIntelConfig(LINE_85);
 const NOW = "2026-09-09T12:30:00.000Z";
 
 function ceiling(over: Partial<CeilingResolution> = {}): CeilingResolution {
-  return { ceiling: 417_737, source: "measured-session", confidence: "high", sampleCount: 5, independentSessions: 1, effectiveSampleWindow: 5, basis: "test", conflict: null, autoCompactWindowAtStart: 450_000, captureKind: "startup", nativeWindow: null, highWaterMark: null, ...over };
+  return { ceiling: 417_737, source: "measured-session", confidence: "high", sampleCount: 5, independentSessions: 1, effectiveSampleWindow: 5, basis: "test", conflict: null, autoCompactWindowAtStart: 450_000, captureKind: "startup", nativeWindow: null, highWaterMark: null, evidence: null, ...over };
 }
 
 function scan(contextTokens: number | null, deltas: number[] = []): ScanResult {
   return {
     observation: { era: "1:2", incarnation: "1:1", sizeAtOpen: 10, consumedOffset: 10, anchor: { offset: 10, sha256: "a".repeat(64) }, authoritative: true, revisionSeen: 0, lastRecordTimestamp: NOW, epoch: { kind: "unobserved" } },
     coverage: "tail", scannedBytes: 10, truncationReason: null, contextTokens, lastAssistantAt: NOW, lastAssistantModel: "claude-opus-5", oneMillionFlag: null, modelEvidence: "none",
+    usageModel: contextTokens === null ? null : "claude-opus-5", usageOneMillionFlag: null, usageModelEvidence: "none",
     boundaries: [], deltas, highWaterMark: contextTokens,
     session: { startedAt: null, version: null, entrypoint: null, cwd: null, gitBranch: null, permissionMode: null, aiTitle: null, slug: null, bridgeSessionId: null, effort: null, models: [], turns: null, compactions: { autoObserved: 0, manualObserved: 0, unknownObserved: 0, last: null } },
   };
@@ -232,7 +233,7 @@ describe("compact-needed", () => {
     const raised = resolveCeiling({
       sessionId: "me",
       target: { era: "1:2", capture: { captureKind: "startup", autoCompactWindowAtStart: 450_000, capturedAt: "2026-09-09T11:50:00.000Z" } },
-      ledger, liveSetting: null, lastAssistantModel: "claude-opus-5", oneMillionFlag: null,
+      ledger, liveSetting: null, targetModel: "claude-opus-5", oneMillionFlag: null,
       modelEvidence: "none", highWaterMark: null, cfg,
     });
     expect(raised.ceiling).toBe(416_642);
@@ -243,7 +244,7 @@ describe("compact-needed", () => {
     const unraised = resolveCeiling({
       sessionId: "me",
       target: { era: "1:2", capture: { captureKind: "startup", autoCompactWindowAtStart: 450_000, capturedAt: "2026-09-09T11:50:00.000Z" } },
-      ledger: [], liveSetting: null, lastAssistantModel: "claude-opus-5", oneMillionFlag: null,
+      ledger: [], liveSetting: null, targetModel: "claude-opus-5", oneMillionFlag: null,
       modelEvidence: "none", highWaterMark: null, cfg,
     });
     expect(sample(403_000, { ceiling: unraised }).pct).toBeGreaterThan(sample(403_000, { ceiling: raised }).pct!);

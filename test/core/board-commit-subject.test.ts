@@ -6,14 +6,16 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   captureTools, cleanupTempDirs, git, headFiles, isolateGit, makeProjectRepo, type CapturedTools,
 } from "../mcp/board-git-fixtures.js";
-import { runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
+import { recordBoardTarget, recordPrimaryTarget, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
 import { reportBoardWrite } from "../../src/core/board-git-state.js";
 import { handlePhaseCreate, handlePhaseDelete } from "../../src/cli/commands/phase.js";
+import { handleLessonCreate } from "../../src/cli/commands/lesson.js";
+import { handleTicketMove } from "../../src/cli/commands/move.js";
 import { writeArrangementUnlocked } from "../../src/core/arrangement-loader.js";
 import { coordinateDuet, rebindArrangement, rotateArrangement } from "../../src/core/duet-coordination.js";
 import { createJourney, JOURNEY_MIN_CLI_VERSION } from "../../src/core/journey-write.js";
@@ -259,5 +261,100 @@ describe("the commit subject names the record the command acted on (ISS-1538)", 
     await committed("journey create", async () => { id = (await createJourney(root, { title: "Sign in works", scope: "release" }, { running: "1.20.0" })).id; });
     expect(headFiles(root)).toEqual([".story/.gitattributes", `.story/journeys/${id}.json`]);
     expect(subject(root)).toBe(`docs(story): ${id} created; 1 other file changed`);
+  });
+
+  describe("a record that is not in the commit never lends its verb to one that is", () => {
+    it("ruling create with ignored rulings: the cited issue changed, it was not created", async () => {
+      const { root, tools } = await withIssue();
+      writeFileSync(join(root, ".gitignore"), ".story/rulings/\n");
+      commitAll(root, "rulings stay local");
+      await ok(tools, "storybloq_ruling_create", { ...WHO, text: "Ship it behind the flag", context: "How does the import screen ship?", cites: ["ISS-001"], commit: true });
+      expect(headFiles(root)).toEqual([".story/issues/ISS-001.json"]);
+      expect(subject(root)).toBe("docs(story): ISS-001 changed");
+    });
+
+    /** A command that acts on one issue and touches others, with the primary's bytes chosen by the row. */
+    async function touching(primary: { rewritten: boolean; recorded: boolean }) {
+      const { root, tools } = await withIssue();
+      await ok(tools, "storybloq_issue_create", { title: "Second", severity: "low", impact: "none", commit: true });
+      await ok(tools, "storybloq_issue_create", { title: "Third", severity: "low", impact: "none", commit: true });
+      const file = (id: string) => join(root, ".story", "issues", `${id}.json`);
+      const rewrite = (id: string) => writeFileSync(file(id), JSON.stringify({ ...JSON.parse(readFileSync(file(id), "utf-8")), impact: "more" }, null, 2) + "\n");
+      const outcomes = await committed("ruling create", async () => {
+        recordPrimaryTarget(file("ISS-001"));
+        if (primary.rewritten) rewrite("ISS-001");
+        if (primary.recorded) recordBoardTarget(file("ISS-001"), "write");
+        for (const id of ["ISS-002", "ISS-003"]) { rewrite(id); recordBoardTarget(file(id), "write"); }
+      });
+      expect(outcomes.map((o) => o.outcome)).toEqual(["committed"]);
+      return root;
+    }
+
+    it("a primary written with the bytes it already had: the files that changed say so, and only they are counted", async () => {
+      const root = await touching({ rewritten: false, recorded: true });
+      expect(headFiles(root)).toEqual([".story/issues/ISS-002.json", ".story/issues/ISS-003.json"]);
+      expect(subject(root)).toBe("docs(story): ISS-002 changed; 1 other file changed");
+    });
+
+    it("a primary that was named and never recorded: the recorded files changed", async () => {
+      const root = await touching({ rewritten: true, recorded: false });
+      expect(headFiles(root)).toEqual([".story/issues/ISS-002.json", ".story/issues/ISS-003.json"]);
+      expect(subject(root)).toBe("docs(story): ISS-002 changed; 1 other file changed");
+    });
+
+    it("the primary's repository refuses and the other one commits: only the neutral verb is written", async () => {
+      const { root } = await makeProjectRepo();
+      await handlePhaseCreate({ id: "p1", name: "P1", label: "P1", description: "d", after: "p0", atStart: false }, "md", root);
+      await ok(captureTools(root), "storybloq_ticket_create", { title: "Moves", type: "task", phase: "p1" });
+      commitAll(root, "setup");
+      const tickets = join(root, ".story", "tickets");
+      git(tickets, "init", "-q", "-b", "main");
+      commitAll(tickets, "tickets");
+      const hook = join(root, ".git", "hooks", "pre-commit");
+      writeFileSync(hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n");
+      chmodSync(hook, 0o755);
+      const outcomes = await committed("phase delete", () => handlePhaseDelete("p1", "p0", "md", root));
+      expect(outcomes.map((o) => o.outcome).sort()).toEqual(["committed", "skipped"]);
+      expect(subject(root)).toBe("setup");
+      expect(subject(tickets)).toBe("docs(story): T-001 changed");
+    });
+  });
+
+  describe("lesson create that supersedes another", () => {
+    const lesson = { title: "Second", content: "What we know now", context: "How we learned it", source: "manual" };
+
+    async function withLesson() {
+      const { root } = await makeProjectRepo();
+      const tools = captureTools(root);
+      await ok(tools, "storybloq_lesson_create", { ...lesson, title: "First", commit: true });
+      expect(subject(root)).toBe("docs(story): L-001 created");
+      return { root, tools };
+    }
+
+    it("the new lesson is created, the one it replaces is counted", async () => {
+      const { root, tools } = await withLesson();
+      await ok(tools, "storybloq_lesson_create", { ...lesson, supersedes: "L-001", commit: true });
+      expect(headFiles(root)).toEqual([".story/lessons/L-001.json", ".story/lessons/L-002.json"]);
+      expect(subject(root)).toBe("docs(story): L-002 created; 1 other file changed");
+    });
+
+    it("only the replaced lesson can be committed: it changed, it was not created", async () => {
+      const { root } = await withLesson();
+      writeFileSync(join(root, ".gitignore"), ".story/lessons/L-002.json\n");
+      commitAll(root, "the next lesson stays local");
+      await committed("lesson create", () => handleLessonCreate({ ...lesson, supersedes: "L-001" }, "md", root));
+      expect(headFiles(root)).toEqual([".story/lessons/L-001.json"]);
+      expect(subject(root)).toBe("docs(story): L-001 changed");
+    });
+  });
+
+  it("ticket move that first ranks the other tickets: the moved ticket takes the verb", async () => {
+    const { root } = await makeProjectRepo();
+    const tools = captureTools(root);
+    for (const title of ["One", "Two", "Three"]) await ok(tools, "storybloq_ticket_create", { title, type: "task", phase: "p0" });
+    commitAll(root, "tickets");
+    await committed("ticket move", () => handleTicketMove("T-003", root, { before: "T-001" }));
+    expect(headFiles(root)).toEqual([".story/tickets/T-001.json", ".story/tickets/T-002.json", ".story/tickets/T-003.json"]);
+    expect(subject(root)).toBe("docs(story): T-003 moved; 2 other files changed");
   });
 });

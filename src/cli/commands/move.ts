@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { generateKeyBetween, compareByRank, rebalanceRanks } from "../../core/fractional-index.js";
+import { recordPrimaryTarget } from "../../core/board-write-recorder.js";
 import { displayIdOf } from "../../core/resolver.js";
 import type { Ticket } from "../../models/index.js";
 import type { CommandResult } from "../types.js";
@@ -38,7 +39,7 @@ export async function handleTicketMove(
     return earlyFail("cannot move a ticket relative to itself.");
   }
 
-  const { withProjectLock, writeTicketUnlocked } = await import("../../core/project-loader.js");
+  const { ticketFilePath, withProjectLock, writeTicketUnlocked } = await import("../../core/project-loader.js");
 
   let output = "";
   let exitCode: 0 | 1 = 0;
@@ -98,6 +99,7 @@ export async function handleTicketMove(
       return;
     }
 
+    recordPrimaryTarget(ticketFilePath(root, ticket.id));
     // ISS-753: rank backfill. Tickets are never assigned a rank at creation, so in
     // the default state every sibling is unranked; ranking only the moved ticket
     // yanks it to the top/bottom because compareByRank sorts ranked before unranked.

@@ -504,19 +504,20 @@ async function commitMessageId(top: string, target: Target): Promise<string> {
 /**
  * ISS-1538: one line that says what happened. The command's verb goes to the
  * record it acted on, or to the only kind of record it wrote; the files
- * written with it are counted, never named with that verb. A repository that
- * holds only such files gets the neutral verb.
+ * written with it are counted, never named with that verb. When the command
+ * named its record and this commit does not hold it (another repository,
+ * ignored, unchanged, not written), the files it does hold changed.
  */
-async function commitSubject(top: string, tool: string, targets: readonly Target[], changed: readonly Target[], primaryElsewhere: boolean): Promise<string> {
-  const primary = targets.find((t) => t.primary);
+async function commitSubject(top: string, tool: string, changed: readonly Target[], primaryDeclared: boolean): Promise<string> {
+  const primary = changed.find((t) => t.primary);
   const named = primary ?? changed[0]!;
-  const verb = primaryElsewhere && !primary ? COMMIT_VERBS.change! : COMMIT_VERBS[commitVerbKey(tool)] ?? "updated";
+  const verb = primaryDeclared && !primary ? COMMIT_VERBS.change! : COMMIT_VERBS[commitVerbKey(tool)] ?? "updated";
   const others = changed.filter((t) => t !== named).length;
   const rest = others === 0 ? "" : `; ${others} other file${others === 1 ? "" : "s"} changed`;
   return `docs(story): ${await commitMessageId(top, named)} ${verb}${rest}`;
 }
 
-async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>, hasPrimary: boolean): Promise<{ outcome: BoardGitCommitOutcome; lines: string[] }> {
+async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>, primaryDeclared: boolean): Promise<{ outcome: BoardGitCommitOutcome; lines: string[] }> {
   const { top } = group;
   const repo = top;
   const skip = (reason: string, paths: string[]) => ({
@@ -569,7 +570,7 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
   }
   const add = await runGitRaw(top, ["add", "--", ...paths]);
   if (!add.ok) return skip(BOARD_GIT_TEXT.commitFailed(firstLine(add.stderr)), paths);
-  const message = await commitSubject(top, tool, group.targets, changed, hasPrimary);
+  const message = await commitSubject(top, tool, changed, primaryDeclared);
   const commit = await runGitRaw(top, ["commit", "--only", "-m", message, "--", ...paths], { timeoutMs: 120_000 });
   if (!commit.ok) {
     if (commit.timedOut) return skip(BOARD_GIT_TEXT.commitFailed(BOARD_GIT_TEXT.timedOut), paths);
@@ -700,7 +701,7 @@ async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardW
       gitCommit.push({ repo: group.top, outcome: "incomplete", reason: split, paths: group.targets.map((t) => t.rel) });
       if (group === groups[0]) commitLines = [BOARD_GIT_TEXT.splitIncomplete(split)];
     } else if (context.commit) {
-      let result = await commitGroup(group, context.tool, states, targets.some((t) => t.primary));
+      let result = await commitGroup(group, context.tool, states, context.primary !== undefined);
       states = await readStates(group.top, group.targets);
       // A required file that is ignored, or otherwise not in HEAD now, leaves
       // the ledger naming something a fresh clone does not have.

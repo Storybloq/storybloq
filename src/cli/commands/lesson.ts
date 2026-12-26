@@ -1,3 +1,5 @@
+import { join, resolve } from "node:path";
+import { recordPrimaryTarget } from "../../core/board-write-recorder.js";
 import { displayIdOf } from "../../core/resolver.js";
 import { proseFields, scanProseHygiene } from "../../core/command-hygiene.js";
 import { checkEnum } from "../../core/input-aliases.js";
@@ -223,6 +225,7 @@ export async function handleLessonCreate(
       status: "active",
     };
 
+    recordPrimaryTarget(join(resolve(root, ".story"), "lessons", `${lesson.id}.json`));
     await writeLessonUnlocked(lesson, root, { createOnly: true });
 
     if (resolvedSupersedes) {

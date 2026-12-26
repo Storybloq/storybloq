@@ -313,8 +313,8 @@ function lastLines(all: readonly string[]): string[] {
   return lines;
 }
 
-/** A terminal sequence that output breaks off in. */
-const SEQUENCE_BROKEN_OFF = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*)?$/;
+/** A terminal sequence that output breaks off in, on its last line: a title that an earlier line never finished takes nothing after it. */
+const SEQUENCE_BROKEN_OFF = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b\n]*)?$/;
 
 /**
  * The lines of the kept end of stderr. What is shown starts one byte before

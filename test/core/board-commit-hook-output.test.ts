@@ -236,6 +236,23 @@ describe("a hook that refuses a board commit (ISS-1544)", () => {
       expect(outcome.output).toEqual({ lines: [`...${FINDING}`], omittedLines: null });
     });
 
+    it("a title that was never finished takes nothing of the lines after it in the start either", async () => {
+      const other = "ISS-001.json:9 private-key";
+      const { outcome } = await outcomeOfBytes(`scanner 9.1\n\x1b]0;checking\n${FINDING}\n${other}\n`, "\n".repeat(KEPT + 1));
+      expect(outcome.output).toEqual({ lines: ["scanner 9.1", "0;checking", FINDING, other], omittedLines: null });
+    });
+
+    it.each([["BEL", "\x07"], ["ST", "\x1b\\"]])("a title that was finished with %s takes nothing of the text behind it", async (_name, finish) => {
+      const title = `\x1b]0;checking${finish}`;
+      const { outcome } = await outcomeOfBytes("scanner 9.1\n", " ".repeat(KEPT - 12 - 1 - title.length - 8), "\n", title, FINDING, "\n".repeat(KEPT + 1));
+      expect(outcome.output).toEqual({ lines: ["scanner 9.1", `${FINDING.slice(0, 8)}...`], omittedLines: null });
+    });
+
+    it("a title that the kept start breaks off in is nothing to see", async () => {
+      const { outcome } = await outcomeOfBytes("scanner 9.1\n", " ".repeat(KEPT - 12 - 9), "\x1b]0;checking 1 file\x07", "\n".repeat(KEPT + 1));
+      expect(outcome.output).toEqual({ lines: ["scanner 9.1"], omittedLines: null });
+    });
+
     describe("a link that the kept end begins in", () => {
       const link = (address: string) => `\x1b]8;;${address}\x07rule 12\x1b]8;;\x07`;
       /** Output whose kept end begins `inside` bytes into that link. */

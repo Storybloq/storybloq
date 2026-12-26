@@ -92,6 +92,8 @@ export interface SpawnResultView extends SpawnWorkerResult {
   readonly arrangement:
     | { mode: "auto"; id: string; coordinationSessionId: string; bounds: readonly string[] }
     | { mode: "none"; reason: string };
+  /** ISS-1540: what to send the worker when nobody can type in its window; absent when the window loads /story itself. */
+  readonly firstWorkerMessage?: string;
 }
 
 const CLOSE = (id: string) => `close it with \`storybloq arrangement update ${id} --lifecycle closed\``;
@@ -234,6 +236,7 @@ export async function handleDuetSpawn(args: DuetSpawnArgs, format: OutputFormat,
       arrangement: handshake
         ? { mode: "auto", id: handshake.arrangementId, coordinationSessionId: handshake.coordinationSessionId, bounds }
         : { mode: "none", reason: v.decision.reason ?? "" },
+      ...(result.autoLoad ? {} : { firstWorkerMessage: firstWorkerMessage(result.name, result.rolePath, Boolean(handshake)) }),
     };
     return { output: render(view, format), exitCode: ExitCode.OK };
   } catch (error) {
@@ -411,11 +414,11 @@ function receiptCommand(name: string, h: SpawnHandshake, workerTaskId: string): 
 }
 
 /** ISS-1540: the path for a pen that cannot type in another window; nothing when the window loads /story itself. */
-function noTypingLines(r: SpawnResultView, handshake: boolean): string[] {
-  if (r.autoLoad) return [];
+function noTypingLines(r: SpawnResultView): string[] {
+  if (r.firstWorkerMessage === undefined) return [];
   return [
-    "", `If nobody can type in that window, send ${r.name} this as its first message, by name${handshake ? "; its role covers the rest" : ""}:`,
-    "", "    " + firstWorkerMessage(r.name, r.rolePath, handshake),
+    "", `If nobody can type in that window, send ${r.name} this as its first message, by name${r.handshake ? "; its role covers the rest" : ""}:`,
+    "", "    " + r.firstWorkerMessage,
   ];
 }
 
@@ -441,11 +444,11 @@ function render(r: SpawnResultView, format: OutputFormat): string {
     lines.push("", r.autoLoad
       ? `The worker loads /story on its own and sends the nonce to you by name. When the nonce echo arrives from ${r.name}, record the receipt:`
       : `--no-auto-load: type /story in the worker window first; the role then tells it to send the nonce to you by name. When the nonce echo arrives from ${r.name}, record the receipt:`,
-      "", "    " + receiptCommand(r.name, r.handshake, r.workerTaskId), "", "Fill observedAt with the time you saw the echo and senderTool with the tool the worker named. Then dispatch.", ...noTypingLines(r, true));
+      "", "    " + receiptCommand(r.name, r.handshake, r.workerTaskId), "", "Fill observedAt with the time you saw the echo and senderTool with the tool the worker named. Then dispatch.", ...noTypingLines(r));
   } else {
     lines.push(`Arrangement: none (${r.arrangement.mode === "none" ? r.arrangement.reason : ""})`);
     lines.push("", `Once the session is up${r.autoLoad ? "" : ", type /story in it"}, then handshake by name from the pen (${penFromCommand(r)}): project, both identities, coordination session id, nonce.`);
-    lines.push(...noTypingLines(r, false));
+    lines.push(...noTypingLines(r));
   }
   return lines.join("\n");
 }

@@ -2,6 +2,7 @@ import { chmodSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, op
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { sanitizeDisplayPath } from "./display-text.js";
 import { discoverProjectRoot, PROJECT_ROOT_ENV_VAR, LEGACY_PROJECT_ROOT_ENV_VAR } from "./project-root-discovery.js";
 
 /**
@@ -347,11 +348,12 @@ export interface WorkerRoleContext {
 /**
  * ISS-1540: the first message a pen sends to a worker that started with an
  * empty prompt, when nobody types in its window. The role file is named, not
- * trusted: the worker already runs under it.
+ * trusted: the worker already runs under it. Its path is shown so that no
+ * character in it can break the message into lines or drive a terminal.
  */
 export function firstWorkerMessage(name: string, rolePath: string, handshake: boolean): string {
   const then = handshake ? "then send me the nonce line from its Handshake section" : "then wait for my handshake";
-  return `You are duet worker ${name}. Your role file is ${rolePath}. Load the story skill (/story) now, ${then}.`;
+  return `You are duet worker ${name}. Your role file is ${sanitizeDisplayPath(rolePath)}. Load the story skill (/story) now, ${then}.`;
 }
 
 /** T-575 section 10: the one line a manual spawn prints, and its generated role carries. */

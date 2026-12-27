@@ -404,7 +404,7 @@ Unattended callers (review-lens filing and deferred-finding drains) are never re
 
 The CLI's board write commands take `--commit`, which commits exactly the files that call wrote; the MCP write tools have it as a parameter. The option's own help says when it is refused. Beyond that:
 
-- After a refusal that the call saw to its end, the mark on a new file (`git add -N`) is taken back. Otherwise the reply says where a mark stays, or that this is not known.
+- After a refusal that the call saw to its end, it tries to take back any new marks (`git add -N`). The reply says where a mark stays or where that is not known.
 - The branch's reflog names such a commit `commit (storybloq <id>): <subject>`, and the call reads there whether its commit was made. Without a usable reflog HEAD is asked instead, and less can be said after a commit that failed.
 - What another writer stages at one of these files after the last look is replaced by the file on disk.
 - A writer in another process between the write and the commit is not serialized.

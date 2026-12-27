@@ -689,6 +689,170 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
   });
 });
 
+/**
+ * ISS-1543: a redraw is cosmetic. When the client refuses one, nothing else may be lost with it: not the event, not a
+ * tool's result, not the rest of what the hook or the scan does. One row for each place that asks for a redraw; the
+ * close hook's is in the block above.
+ */
+describe("ISS-1543: a refused redraw costs nothing but the redraw", () => {
+  const usage = (tokens: number) => async () => ({ context: { tokens, breakdown: { autoCompactThreshold: 100 } } });
+  let h: Harness;
+
+  /** A session with a drawn pane, a finished scan and a context of 20 percent. */
+  async function drawn(): Promise<void> {
+    h = new Harness();
+    seedLedger(h.fs, "/repo");
+    h.$.session.usage = usage(20);
+    await h.start("/repo");
+    await h.settle();
+    h.render();
+    h.invalidated.length = 0;
+  }
+  /** Sends `e` while the client refuses the next redraw: the client gets that very event, once, and its answer comes back. */
+  async function refusedAt(event: string, e: Record<string, unknown>): Promise<void> {
+    h.failNextInvalidate = true;
+    const passed: unknown[] = [];
+    let answer: unknown;
+    try {
+      answer = await h.handlers.get(event)!(h.$, e, (x: unknown) => { passed.push(x); return "the client's own answer"; });
+    } catch (error) {
+      answer = `the hook failed: ${(error as Error).message}`;
+    }
+    expect(h.failNextInvalidate).toBe(false); // the redraw was asked for, and refused
+    expect(answer).toBe("the client's own answer");
+    expect(passed).toHaveLength(1);
+    expect(passed[0]).toBe(e);
+  }
+  /** Lets a scan that was asked for list its files and ask for its first redraw; no timer runs. */
+  async function listed(): Promise<void> {
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+  const node = (key: string, placement?: "dock"): any => findUi(h.handlers.get("ui.render")!(h.$, {
+    component: "Pane", requestId: PANE_ID, viewport: { columns: 164, rows: 40 },
+    props: { bodyColumns: 160, ...(placement ? { placement, scroll: { offset: 0, bodyRows: 40 } } : {}) },
+  }, (e: any) => e), key);
+  /** The wordmark is one string at rest, and nine letters with a colour each while a turn runs. */
+  const atWork = (): boolean => Array.isArray(node("wordmark").children);
+  /** Adds `count` tickets in progress: more than one tick of a scan reads. */
+  function manyTickets(count: number): void {
+    for (let i = 0; i < count; i += 1) h.fs.addFile(`/repo/.story/tickets/T-1${String(i).padStart(2, "0")}.json`, ticket(`T-1${String(i).padStart(2, "0")}`, "inprogress"));
+  }
+  /** What a finished scan shows: every ticket in progress is counted. */
+  const inProgress = (): string => JSON.stringify(h.handlers.get("ui.render")!(h.$, {
+    component: "Pane", requestId: PANE_ID, viewport: { columns: 49, rows: 40 }, props: { bodyColumns: 45, placement: "inline", scroll: { offset: 0, bodyRows: 20 } },
+  }, (e: any) => e));
+
+  it("turn.start: the turn starts, and the pane shows it at work", async () => {
+    await drawn();
+    expect(atWork()).toBe(false);
+    await refusedAt("turn.start", { turnId: "main", text: "build" });
+    expect(atWork()).toBe(true);
+  });
+
+  it("turn.complete: the turn ends, the context is read, and what the turn wrote is on the board", async () => {
+    await drawn();
+    await h.fire("turn.start", { turnId: "main", text: "build" });
+    h.$.session.usage = usage(90);
+    h.fs.addFile("/repo/.story/tickets/T-002.json", ticket("T-002", "inprogress"));
+    await refusedAt("turn.complete", { turnId: "main" });
+    await h.settle();
+    expect(atWork()).toBe(false);
+    expect(node("context").children).toMatch(/ 90%$/);
+    expect(JSON.stringify(node("board-inprogress"))).toContain("T-002");
+  });
+
+  it("session.compact: the compaction goes on, and the gauge has its figure", async () => {
+    await drawn();
+    h.$.session.usage = usage(10);
+    await refusedAt("session.compact", {});
+    expect(node("context").children).toMatch(/ 10%$/);
+  });
+
+  it("config.set: the setting is written, and the pane has the theme's text", async () => {
+    await drawn();
+    expect(node("context", "dock").color).toBe("white");
+    await refusedAt("config.set", { key: "theme", value: "light" });
+    expect(node("context", "dock").color).toBe("black");
+  });
+
+  it("tool.call: the tool's result comes back, and the gauge has its figure", async () => {
+    await drawn();
+    h.$.session.usage = usage(90);
+    await refusedAt("tool.call", { tool: "Read", file_path: "/repo/src/a.ts" });
+    expect(node("context").children).toMatch(/ 90%$/);
+  });
+
+  it("ui.render: the first draw of the pane draws the board", async () => {
+    h = new Harness();
+    seedLedger(h.fs, "/repo");
+    await h.start("/repo");
+    await h.settle();
+    h.failNextInvalidate = true;
+    let first: string;
+    try {
+      first = h.render();
+    } catch (error) {
+      first = `the hook failed: ${(error as Error).message}`;
+    }
+    expect(h.failNextInvalidate).toBe(false);
+    expect(first).toContain("T-001");
+  });
+
+  it("the start of a scan: the ledger is read, and nobody is told that it was not", async () => {
+    h = new Harness();
+    seedLedger(h.fs, "/repo");
+    h.failNextInvalidate = true;
+    await h.start("/repo");
+    await listed();
+    expect(h.failNextInvalidate).toBe(false);
+    await h.settle();
+    expect(h.render()).toContain("T-001");
+    expect(h.logs).toEqual([]);
+  });
+
+  it("the end of a scan: nobody is told that a scan that finished did not", async () => {
+    h = new Harness();
+    seedLedger(h.fs, "/repo");
+    await h.start("/repo");
+    await listed();
+    expect(h.invalidated).toHaveLength(1); // the start's
+    h.failNextInvalidate = true;
+    await h.settle();
+    expect(h.failNextInvalidate).toBe(false);
+    expect(h.render()).toContain("T-001");
+    expect(h.logs).toEqual([]);
+  });
+
+  it("the intro's frames: the scan that runs beside them reads every file", async () => {
+    h = new Harness(true);
+    seedLedger(h.fs, "/repo");
+    manyTickets(60);
+    await h.start("/repo");
+    await listed();
+    expect(h.render()).toContain("storyfield-0"); // the intro runs, and no file is read yet
+    h.failNextInvalidate = true;
+    await h.settle(2);
+    expect(h.failNextInvalidate).toBe(false);
+    await h.settle(100);
+    expect(inProgress()).toContain('"children":" 61"');
+    expect(h.logs).toEqual([]);
+  });
+
+  it("the moving wordmark: the scan that runs beside it reads every file", async () => {
+    await drawn();
+    await h.fire("turn.start", { turnId: "main", text: "build" });
+    manyTickets(60);
+    await h.fire("tool.call", { tool: "Write", file_path: "/repo/.story/tickets/T-100.json" });
+    await listed();
+    h.failNextInvalidate = true;
+    await h.settle(2);
+    expect(h.failNextInvalidate).toBe(false);
+    await h.settle(20);
+    expect(inProgress()).toContain('"children":" 61"');
+    expect(h.logs).toEqual([]);
+  });
+});
+
 describe("ISS-1252: below 60 body columns the pane draws the narrow board", () => {
   let h: Harness;
   beforeEach(() => {

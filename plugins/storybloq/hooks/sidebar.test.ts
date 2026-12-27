@@ -974,11 +974,12 @@ test("a refused invalidate does not wedge every later scan", async () => {
   await h.fire("turn.complete", {});
   await h.tick();
 
-  // M-STUCK-SCAN: the throw is what matters a turn LATER, not on the turn it
-  // happened. A detached scan that leaves its in-flight flag set makes every
-  // later request return early, so this write is never picked up. Asserting
-  // the state before the write would pass under the mutant, because the first
-  // scan's queue was already built and still drains.
+  // M-STUCK-SCAN: a refusal is taken where the redraw is asked for (ISS-1543),
+  // so it does not reach the scan. What matters is the turn LATER: a detached
+  // scan that leaves its in-flight flag set makes every later request return
+  // early, so this write is never picked up. Asserting the state before the
+  // write would pass under the mutant, because the first scan's queue was
+  // already built and still drains.
   expect(headingOf(await h.render(paneEvent()), "board-inprogress")).toBe("In progress 0");
 });
 

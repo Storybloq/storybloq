@@ -381,6 +381,21 @@ async function saveCache(dashboard: DashboardState, $: any): Promise<void> {
     // A store that refuses costs a cold start next session, nothing more.
   }
 }
+/**
+* Asks the client to draw again, and takes a refusal. A redraw is cosmetic:
+* what changed is drawn with the client's next input anyway. Thrown on, the
+* refusal would end the hook or the scan that asked, and with it whatever they
+* still had to do: pass an event on, hand back a tool call's result, read the
+* ledger (ISS-1543). Every redraw of this Mod is asked for here.
+*/
+function askForRedraw($: any): void {
+  try {
+    $.ui.invalidate("ui.render");
+  }
+  catch {
+    // Refused: the next input draws.
+  }
+}
 /** One guarded line, once: a failing sidebar must not become a chatty one. */
 function noteFailure(dashboard: DashboardState, $: any, what: string): void {
   if (dashboard.saidScanFailed)
@@ -679,7 +694,7 @@ async function beginScan(dashboard: DashboardState, $: any): Promise<void> {
     dashboard.queue = items;
     dashboard.scanActive = true;
     reproject(dashboard);
-    $.ui.invalidate("ui.render");
+    askForRedraw($);
   }
   finally {
     dashboard.scanInitializing = false;
@@ -706,11 +721,11 @@ async function tick(dashboard: DashboardState, $: any): Promise<void> {
       if (dashboard.logoElapsed >= LOGO_DURATION_MS)
         dashboard.logoFinished = true;
       if (dashboard.logoTicks % 2 === 0 || dashboard.logoFinished)
-        $.ui.invalidate("ui.render");
+        askForRedraw($);
     }
   }
   if (dashboard.motion.advance(SCAN_TICK_MS) && dashboard.sidebarEnabled && ((dashboard.paneOpen && dashboard.paneDrawn) || dashboard.bandDrawn))
-    $.ui.invalidate("ui.render");
+    askForRedraw($);
   await drainChunk(dashboard, $);
   dashboard.idleTicks += 1;
   if (dashboard.idleTicks < IDLE_POLL_TICKS)
@@ -832,7 +847,7 @@ async function drainChunk(dashboard: DashboardState, $: any): Promise<void> {
       dashboard.warm = true;
       reproject(dashboard, true);
       await saveCache(dashboard, $);
-      $.ui.invalidate("ui.render");
+      askForRedraw($);
       outcome = "done";
     }
   }
@@ -936,7 +951,7 @@ export function registerSidebar(on: On, _options: Options): void {
         // while the client keeps the pane up). One redraw and it stands down.
         dashboard.paneDrawn = true;
         dashboard.reopenAsked = false;
-        $.ui.invalidate("ui.render");
+        askForRedraw($);
       }
       const elements = $.ui.resolve(e);
       const { Box, Text } = elements;
@@ -1159,7 +1174,7 @@ export function registerSidebar(on: On, _options: Options): void {
   on("turn.start", ($: any, e: any, next: (e: any) => unknown) => {
     if (dashboard.uiAvailable && dashboard.sidebarEnabled && !dashboard.noLedger) {
       dashboard.motion.setWorking(true, e.turnId);
-      $.ui.invalidate("ui.render");
+      askForRedraw($);
     }
     return next(e);
   });
@@ -1169,7 +1184,7 @@ export function registerSidebar(on: On, _options: Options): void {
     if (!dashboard.uiAvailable || !dashboard.sidebarEnabled)
       return next(e);
     dashboard.motion.finishTurn(e.turnId, e.agentId);
-    $.ui.invalidate("ui.render");
+    askForRedraw($);
     if (dashboard.noLedger) {
       await attachIfLedgerArrived(dashboard, $);
       return next(e);
@@ -1218,7 +1233,7 @@ export function registerSidebar(on: On, _options: Options): void {
         if (read !== null && read.value !== dashboard.contextPercent) {
           dashboard.contextPercent = read.value;
           dashboard.motion.setContext(read.value);
-          $.ui.invalidate("ui.render");
+          askForRedraw($);
         }
       }
     }
@@ -1232,7 +1247,7 @@ export function registerSidebar(on: On, _options: Options): void {
       dashboard.contextPercent = read.value;
       dashboard.motion.setContext(read.value);
     }
-    $.ui.invalidate("ui.render");
+    askForRedraw($);
     return next(e);
   });
   // The person closed the pane: there is no longer one to draw into, and a
@@ -1245,13 +1260,7 @@ export function registerSidebar(on: On, _options: Options): void {
       dashboard.reopenAsked = false;
       // The band takes the pane's place now: the client draws it again only
       // for a new input or when it is asked to.
-      try {
-        $.ui.invalidate("ui.render");
-      }
-      catch {
-        // Refused: the band comes with the next input. The close is passed on
-        // all the same.
-      }
+      askForRedraw($);
     }
     return next(e);
   });
@@ -1263,7 +1272,7 @@ export function registerSidebar(on: On, _options: Options): void {
       const light = isLightTheme(e.value);
       if (light !== dashboard.themeLight) {
         dashboard.themeLight = light;
-        $.ui.invalidate("ui.render");
+        askForRedraw($);
       }
     }
     return next(e);

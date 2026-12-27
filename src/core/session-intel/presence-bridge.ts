@@ -901,7 +901,8 @@ export interface HandoverStampObservation {
    * ISS-1428: what the reply may say, all read from the record the stamp was
    * written into, under the same lock. `asked`: a band notice was delivered in
    * this era. `covers`: `eraCovered` holds. `pastCompact`: the stamp's tokens
-   * are at or past the compact line. `tokens` and `point` are the stamp's.
+   * are at or past the compact line. `tokens` and `point` are the stamp's;
+   * the count can be known without a point (ISS-1541).
    */
   asked?: boolean;
   covers?: boolean;
@@ -969,13 +970,14 @@ export function stampIntoRecord(root: string, sessionId: string, base: SessionPr
   // status: an expired pending event of this era takes the ASSUMED reset,
   // which reports "complete" while nulling the sample, and reporting the
   // pre-reset reading would describe a compaction that has already happened.
-  // ISS-1541: a sample that older rules judged is not described either.
+  // ISS-1541: of a sample that older rules judged only the count is told: that
+  // is a fact, and the stamp keeps it. Its state and its point are not.
   const judged = currentSample(intel);
   let sampleHolds = false;
-  if (observe && judged) {
+  if (observe && last) {
     const rec = reconcileIntel(intel, null, peekPending(root, sessionId, now), observe.cfg, now);
-    sampleHolds = rec.status === "complete" && rec.intel.lastSample === judged;
-    if (sampleHolds) observe.out.state = judged.state;
+    sampleHolds = rec.status === "complete" && rec.intel.lastSample === last;
+    if (sampleHolds && judged) observe.out.state = judged.state;
   }
   const stamped: SessionIntelPresence = {
     ...intel,

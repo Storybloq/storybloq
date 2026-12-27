@@ -121,7 +121,7 @@ function kindOf(text: string): NoticeKind {
   if (/covers this compaction: nothing to write|This compaction is covered by/.test(text)) return "covered";
   if (/handover suppressed by session rule/.test(text)) return "rule";
   if (/No handover that covers this compaction is recorded/.test(text)) return "uncovered";
-  if (/No handover is recorded for this session for the auto-compaction that just happened/.test(text)) return "catch-up";
+  if (/No handover is recorded for this session for the compaction that just happened/.test(text)) return "catch-up";
   throw new Error(`unclassified notice: ${text}`);
 }
 
@@ -557,7 +557,7 @@ describe("T8 after a compaction", () => {
     boundary(s);
     for (const p of [70, 75, 80]) at(s, p);
     expect(kinds(s)).toEqual(["ask@91", "catch-up@70"]);
-    expect(s.pushed[1]!.text).toBe("[storybloq] No handover is recorded for this session for the auto-compaction that just happened. If you wrote one, nothing more is needed. Otherwise write one now with storybloq_handover_create, from the summary above, before new work; then keep working.");
+    expect(s.pushed[1]!.text).toBe("[storybloq] No handover is recorded for this session for the compaction that just happened. If you wrote one, nothing more is needed. Otherwise write one now with storybloq_handover_create, from the summary above, before new work; then keep working.");
   });
 });
 

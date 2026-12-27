@@ -1733,6 +1733,12 @@ describe("ISS-1428 T13: the stamp sentence says what the stamp achieved (plan se
     expect(empty).not.toMatch(/covers|close and expected/);
   });
 
+  it("does not cover, tokens known and no expected point: the count, and not that it was unknown (ISS-1541)", () => {
+    expect(reply({ tokens: 347_079 })).toBe(
+      `Created handover: ${FILE}\n\nHandover recorded. It was written at 347,079 tokens in use, and where auto-compaction is expected is not known, so the notice may still ask for one. Keep working in this same turn.`,
+    );
+  });
+
   it("does not cover, tokens unknown (or no observation at all)", () => {
     const unknown = `Created handover: ${FILE}\n\nHandover recorded. The context size was not known when it was written, so the notice may still ask for one near the compaction point. Keep working in this same turn.`;
     expect(reply({ point: 228_000 })).toBe(unknown);

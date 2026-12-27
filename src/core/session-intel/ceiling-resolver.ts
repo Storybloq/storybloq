@@ -206,7 +206,7 @@ function ownBoundaries(ledger: readonly LedgerEntry[], sessionId: string, era: s
   };
 }
 
-const named = (s: Unjudged): DisprovenSource => ({ source: s.source, ceiling: s.ceiling! });
+const named = (s: Unjudged): DisprovenSource => ({ source: s.source, ceiling: s.ceiling!, sampleCount: s.sampleCount });
 const listed = (l: readonly DisprovenSource[]) => l.map((d) => `${d.source} ${Math.round(d.ceiling)}`).join(", ");
 
 export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {

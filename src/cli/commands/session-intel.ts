@@ -61,6 +61,12 @@ function pctText(p: number | null): string {
 
 const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : more}`;
 
+/** What a forecast is the median of: all that are eligible, or the newest of them. */
+function madeFrom(used: number, eligible: number): string {
+  if (used === eligible) return eligible === 1 ? "it" : "them";
+  return used === 1 ? "the newest of them" : `the newest ${used} of them`;
+}
+
 /** ISS-1541: why the forecast is not this session's own measurement, from the counts of the ledger it was made from. */
 function notMeasuredLine(r: SessionIntelResult): string | null {
   const c = r.pressure?.ceiling;
@@ -75,8 +81,8 @@ function notMeasuredLine(r: SessionIntelResult): string | null {
     "no-era": `${many(own.noEra, "automatic compaction")} recorded, none tied to a process`,
     "other-era": `${many(own.otherEra, "automatic compaction")} recorded from another process of this session, none from this one`,
     "other-model": `${many(own.otherModel, "automatic compaction")} recorded from this process, none on ${c.evidence.model}`,
-    // The forecast is a median of the newest ones, so passing it is not passing each of them.
-    "disproven": `${many(own.eligible, "automatic compaction")} recorded from this process, but this session has passed the forecast made from ${own.eligible === 1 ? "it" : "them"}${passed ? `, ${Math.round(passed.ceiling).toLocaleString("en-US")} tokens` : ""}`,
+    // The forecast is a median, so passing it is not passing each of them.
+    "disproven": `${many(own.eligible, "automatic compaction")} recorded from this process, but this session has passed the forecast made from ${madeFrom(passed?.sampleCount ?? own.eligible, own.eligible)}${passed ? `, ${Math.round(passed.ceiling).toLocaleString("en-US")} tokens` : ""}`,
   };
   const late = r.unrecordedBoundaries > 0
     ? `; ${many(r.unrecordedBoundaries, "compaction")} seen by this scan ${r.unrecordedBoundaries === 1 ? "was" : "were"} not in the ledger yet when it was read`

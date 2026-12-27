@@ -180,6 +180,8 @@ export interface CeilingEvidence {
 export interface DisprovenSource {
   readonly source: CeilingSource;
   readonly ceiling: number;
+  /** How many boundaries the forecast is the median of, the newest of those that were eligible; 0 when it is not measured. */
+  readonly sampleCount: number;
 }
 
 export interface CeilingResolution {

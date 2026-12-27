@@ -3082,6 +3082,8 @@ export function formatHandoverStampedLine(r: HandoverStampReply | null): string 
   if (r !== null && r.covers && r.pastCompact) return `Handover recorded.${writtenOn} Auto-compaction is close and expected: keep working through it.`;
   if (r !== null && r.covers) return `Handover recorded: it covers this compaction and the notice will not ask again before it.${writtenOn} Keep working in this same turn; do not stop, defer the next step, or ask the user whether to continue.`;
   if (known) return `Handover recorded. It was written well before the compaction point (${enUS(r.tokens!)} of about ${enUS(r.point!)} tokens in use), so the notice may still ask for one nearer to it. Keep working in this same turn.`;
+  // ISS-1541: a count without a point: no forecast stands, or none was judged by today's rules yet.
+  if (r !== null && r.tokens !== null) return `Handover recorded. It was written at ${enUS(r.tokens)} tokens in use, and where auto-compaction is expected is not known, so the notice may still ask for one. Keep working in this same turn.`;
   return "Handover recorded. The context size was not known when it was written, so the notice may still ask for one near the compaction point. Keep working in this same turn.";
 }
 

@@ -249,7 +249,7 @@ describe("tokenPressureBannerFor", () => {
       // first reading after it is the catch-up notice.
       const caught = tokenPressureBannerFor(f.root, { now: later, ...seams(f) });
       expect(caught).toMatchObject({ state: "ok", notice: "catch-up" });
-      expect(caught!.text).toMatch(/^No handover is recorded for this session for the auto-compaction that just happened\./);
+      expect(caught!.text).toMatch(/^No handover is recorded for this session for the compaction that just happened\./);
       expect(intelOf(f.root).owed).toMatchObject({ boundaryAt: at(6) });
       expect(intelOf(f.root).lastSample?.sampledBy).toBe("mcp-refresh");
       expect(intelOf(f.root).lastSample?.state).toBe("ok");

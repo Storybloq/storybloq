@@ -204,11 +204,14 @@ export function handleSessionAlert(o: SessionAlertOptions = {}): SessionAlertRes
 /** Plan 7.2: the reply from `eraCovered` on the record the stamp was written into, under the same lock. */
 export function coverReply(text: string, obs: HandoverStampObservation): string {
   if (obs.covers === true) return `Recorded: this compaction is covered by ${text}.`;
-  if (obs.tokens !== null && obs.tokens !== undefined && obs.pastForecast) {
+  if (obs.tokens === null || obs.tokens === undefined) {
+    return `Recorded ${text}, but the context size is not known yet, so the notice may still ask near the compaction point.`;
+  }
+  if (obs.pastForecast) {
     return `Recorded ${text}, but it was given at ${n(obs.tokens)} tokens in use, in a session that has passed every auto-compaction forecast, so the notice may still ask later.`;
   }
-  if (obs.tokens === null || obs.tokens === undefined || obs.point === null || obs.point === undefined) {
-    return `Recorded ${text}, but the context size is not known yet, so the notice may still ask near the compaction point.`;
+  if (obs.point === null || obs.point === undefined) {
+    return `Recorded ${text}. It was given at ${n(obs.tokens)} tokens in use. Where auto-compaction is expected is not known yet, so whether it covers this compaction is not known either, and the notice may still ask.`;
   }
   return `Recorded ${text}, but it was given well before the compaction point (${n(obs.tokens)} of about ${n(obs.point)} tokens in use), so the notice may still ask near it. Give it again nearer the point.`;
 }

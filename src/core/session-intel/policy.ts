@@ -310,7 +310,7 @@ export function renderNotice(kind: NoticeKind, facts: NoticeFacts, surface: Noti
     case "catch-up":
       text = detail.earlier
         ? `No handover is recorded for an earlier compaction in this session. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`
-        : `No handover is recorded for this session for the auto-compaction that just happened. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`;
+        : `No handover is recorded for this session for the compaction that just happened. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`;
       break;
   }
   return surface === "hook" ? `[storybloq] ${text}` : text;

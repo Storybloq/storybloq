@@ -480,7 +480,7 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
     });
   });
 
-  it("passed: it names the forecast made from them, their median, which one of them may be above and not all may be in", () => {
+  it("passed: it names the forecast, which is the median of all of them or only of the newest, and which one of them may be above", () => {
     withFixture((f) => {
       const era = bind(f.root);
       ingestBoundaries(f.root, [200_000, 350_000, 210_000].map((pre, i) => entry(SID, i + 1, pre, { era })), 40);
@@ -494,7 +494,7 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
       ingestBoundaries(f.root, Array.from({ length: 25 }, (_, i) => entry(SID, i - 20, i < 5 ? 100_000 : 200_000 + i, { era })), 40);
       transcript(f, [assistantRecord({ ts: at(20), model: B, read: 239_998 })]);
       expect(cfg.boundarySampleCount).toBe(20);
-      expect(line(f)).toBe("- Not measured-session: 25 automatic compactions recorded from this process, but this session has passed the forecast made from them, 200,015 tokens");
+      expect(line(f)).toBe("- Not measured-session: 25 automatic compactions recorded from this process, but this session has passed the forecast made from the newest 20 of them, 200,015 tokens");
     });
     processEra.reset();
     withFixture((f) => {
@@ -502,6 +502,14 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
       ingestBoundaries(f.root, [entry(SID, 1, 210_000, { era })], 40);
       transcript(f, [assistantRecord({ ts: at(20), model: B, read: 239_998 })]);
       expect(line(f)).toBe("- Not measured-session: 1 automatic compaction recorded from this process, but this session has passed the forecast made from it, 210,000 tokens");
+    });
+    processEra.reset();
+    withFixture((f) => {
+      const era = bind(f.root);
+      writeFileSync(join(f.root, ".story", "config.json"), JSON.stringify({ sessionIntel: { boundarySampleCount: 1 } }));
+      ingestBoundaries(f.root, [200_000, 210_000].map((pre, i) => entry(SID, i + 1, pre, { era })), 40);
+      transcript(f, [assistantRecord({ ts: at(20), model: B, read: 239_998 })]);
+      expect(line(f)).toBe("- Not measured-session: 2 automatic compactions recorded from this process, but this session has passed the forecast made from the newest of them, 210,000 tokens");
     });
   });
 

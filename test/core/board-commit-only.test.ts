@@ -89,7 +89,7 @@ function besideMark(root: string, known: string, fix?: string) {
   return { marks: [REL], reason, look, ...(fix === undefined ? {} : { fix }) };
 }
 const GONE = "the file is gone, and a tracked empty file that was deleted reads the same";
-const FOLDER = "the path is a folder now, entries under it are marked for adding, and whose they are is not known";
+const UNDER = "the index holds entries under this path that are marked for adding, and whose they are is not known";
 const STAGED = "another writer staged content where a mark for adding (git add -N) was, and it stays as it is";
 /** A hook that writes down what it finds staged, in the index that git gives it and in the repository's own, and refuses. */
 const SEES = [
@@ -262,7 +262,7 @@ describe("before the commit", () => {
     }];
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
     const look = `git status --short -- ${REL}`;
-    expect(report.gitCommit).toEqual([{ ...skipped(root, `${REL} is not a regular file`)[0], index: { unknown: [REL], reason: FOLDER, look } }]);
+    expect(report.gitCommit).toEqual([{ ...skipped(root, `${REL} is not a regular file`)[0], index: { unknown: [REL], reason: UNDER, look } }]);
     expect(verbs()).toEqual(["add"]);
     expect(marked(root)).toEqual([theirs]);
   });
@@ -457,19 +457,21 @@ describe("a refusal takes the mark back, and nothing that holds content", () => 
     }];
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
     const look = `git status --short -- ${REL}`;
-    expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no")[0], index: { unknown: [REL], reason: FOLDER, look } }]);
-    expect(report.lines.at(-1)).toBe(`Git: whether a mark for adding (git add -N) is still there is not known for ${REL}: ${FOLDER}. To look, in ${root} run: ${look}`);
+    expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no")[0], index: { unknown: [REL], reason: UNDER, look } }]);
+    expect(report.lines.at(-1)).toBe(`Git: whether a mark for adding (git add -N) is still there is not known for ${REL}: ${UNDER}. To look, in ${root} run: ${look}`);
     expect(verbs()).toEqual(["add", "commit"]);
     expect(marked(root)).toEqual([`${REL}/theirs`]);
   });
 
   onEveryGit(() => {
-    it.each<readonly [string, string[], string[], string]>([
-      ["its file is", ["a"], [], `the path is a folder now; ${REL}/a is gone from the disk`],
-      ["two of its three files are", ["a", "b"], ["c"], `${FOLDER}; ${REL}/a and 1 more are gone from the disk`],
-    ])("a folder comes to the file's place before git add -N, and %s gone right after it: the entries stay, and the reply says what nobody can say", async (_, gone, there, why) => {
+    const ONE_GONE = `the index holds ${REL}/a without content, and whether that is a mark for adding or a tracked empty file is not known`;
+    it.each<readonly [string, string[], string[], string, string]>([
+      ["its file is", ["a"], [], ONE_GONE, "is not a regular file"],
+      ["two of its three files are", ["a", "b"], ["c"], `${UNDER}; the index holds ${REL}/a and 1 more without content, and whether these are marks for adding or tracked empty files is not known`, "is not a regular file"],
+      ["the whole folder is", ["", "a"], [], ONE_GONE, "no longer differs from HEAD"],
+    ])("a folder comes to the file's place before git add -N, and %s gone right after it: the entries stay, and the reply says what the index holds, and nobody can say whose", async (_, gone, there, reason, now) => {
       const { root } = await makeProjectRepo();
-      const names = [...gone, ...there].map((name) => `${REL}/${name}`);
+      const names = [...gone, ...there].filter((name) => name !== "").map((name) => `${REL}/${name}`);
       stubs.meanwhile = [{
         command: "add -N",
         before: () => {
@@ -477,12 +479,11 @@ describe("a refusal takes the mark back, and nothing that holds content", () => 
           mkdirSync(join(root, REL));
           for (const name of names) writeFileSync(join(root, name), "theirs\n");
         },
-        after: () => { for (const name of gone) rmSync(join(root, REL, name)); },
+        after: () => { for (const name of gone) rmSync(join(root, REL, name), { recursive: true, force: true }); },
       }];
       const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
       const look = `git status --short -- ${REL}`;
-      const reason = `${why}, and whether the index holds a mark for adding or a tracked empty file there is not known`;
-      expect(report.gitCommit).toEqual([{ ...skipped(root, `${REL} is not a regular file`)[0], index: { unknown: [REL], reason, look } }]);
+      expect(report.gitCommit).toEqual([{ ...skipped(root, `${REL} ${now}`)[0], index: { unknown: [REL], reason, look } }]);
       expect(report.lines.at(-1)).toBe(`Git: whether a mark for adding (git add -N) is still there is not known for ${REL}: ${reason}. To look, in ${root} run: ${look}`);
       expect(verbs()).toEqual(["add"]);
       expect(entry(root, REL)).toBe(names.map((name) => `100644 ${EMPTY_BLOB} 0\t${name}\n`).join(""));
@@ -605,6 +606,33 @@ describe("a refusal takes the mark back, and nothing that holds content", () => 
       expect(marked(root)).toEqual([REL]);
     });
 
+    onEveryGit(() => {
+      it("what the comparison has shown stays shown when what HEAD holds cannot be read: only the path without a row is told as the mark that was seen", async () => {
+        const { root } = await makeProjectRepo();
+        const third = ".story/issues/ISS-003.json";
+        installHook(root, "pre-commit", REFUSE);
+        stubs.meanwhile = [
+          { command: COMMIT, after: () => { commitTheirs(root, OTHER, ""); commitTheirs(root, third, "theirs\n"); } },
+          { command: "diff-index --cached --raw", before: () => void stage(root, REL, "staged\n") },
+        ];
+        stubs.list = [NOT_APPLIED, { command: "ls-tree", code: 128, stderr: "fatal: no\n" }];
+        const report = await writeAndCommit({ [join(root, REL)]: "one\n", [join(root, OTHER)]: "two\n", [join(root, third)]: "three\n" });
+        const [stays, fix] = ["taking the mark back failed (error: no)", `git restore --staged -- ${third} ${OTHER}`];
+        const deletion = `HEAD is now ${headSha(root)} and holds ${third}. The index holds no content there, so a plain git commit would delete what HEAD holds. Look first, in ${root}: git status --short -- ${third}. Then: git restore --staged -- ${third}`;
+        expect(report.gitCommit).toEqual([{
+          ...skipped(root, "commit failed: no", [REL, OTHER, third])[0],
+          index: { marks: [OTHER], unknown: [REL], notInStep: [third], reason: `${deletion}; ${stays}; ${STAGED}`, fix, look: `git status --short -- ${third} ${OTHER} ${REL}` },
+        }]);
+        expect(report.lines.slice(-2)).toEqual([
+          `Git: still marked for adding (git add -N, no content staged): ${OTHER}; ${stays}. While a mark is there, git stash fails and git commit -a takes the file. Look first, in ${root}: git status --short -- ${OTHER}. Then: git restore --staged -- ${OTHER}`,
+          `Git: ${REL}: ${STAGED}. To look, in ${root} run: ${look}`,
+        ]);
+        expect(report.lines.filter((line) => line.includes("Then:") && line.includes(REL)), "no command is printed for what they staged").toEqual([]);
+        execSync(fix, { cwd: root });
+        expect([staged(root), git(root, "show", `:${REL}`)]).toEqual([[REL], "staged\n"]);
+      });
+    });
+
     it("another writer committed one of two files, and no mark can be taken back: two notices, both reasons, one look and one command for both", async () => {
       const { root } = await makeProjectRepo();
       installHook(root, "pre-commit", `(${theirCommit(REL)})\n${REFUSE}`);
@@ -661,6 +689,17 @@ describe("a refusal takes the mark back, and nothing that holds content", () => 
       `Git: still marked for adding (git add -N, no content staged): ${REL}; ${stays}. While a mark is there, git stash fails and git commit -a takes the file. Look first, in ${root}: git status --short -- ${REL}. Then: ${fix}`,
       `Git: whether a mark for adding (git add -N) is still there is not known for ${OTHER}: ${GONE}. To look, in ${root} run: git status --short -- ${OTHER}`,
     ]);
+  });
+
+  it("a mark cannot be taken back, and the look after that fails: what the first look said of the other file stays", async () => {
+    const { root } = await makeProjectRepo();
+    installHook(root, "pre-commit", REFUSE);
+    stubs.meanwhile = [{ command: COMMIT, after: () => rmSync(join(root, OTHER)) }];
+    stubs.list = [{ command: "apply --cached", code: 1, stderr: "error: no\n" }, { command: "diff-files --raw", code: 128, stderr: "fatal: no\n", skip: 1 }];
+    const report = await writeAndCommit({ [join(root, REL)]: "one\n", [join(root, OTHER)]: "two\n" });
+    const index = { unknown: [REL, OTHER], reason: `the index could not be read (fatal: no); ${GONE}`, look: `git status --short -- ${REL} ${OTHER}` };
+    expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no", [REL, OTHER])[0], index }]);
+    expect(marked(root)).toEqual([REL]);
   });
 
   it.each<readonly [string, string, (root: string) => void, readonly [string[], string[]]]>([
@@ -1507,6 +1546,17 @@ describe("files that are only right together", () => {
       const sha = headSha(root);
       expect(git(root, "show", `HEAD:${REL}`)).toBe(ONE);
       expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason: `what commit ${sha} holds could not be read (${detail})`, paths: [REL] }]);
+    });
+
+    it("a hook commits other content at one file, and the look into the commit fails: the reply says both", async () => {
+      const root = await board();
+      installHook(root, "pre-commit", `git update-index --cacheinfo "100644,$(echo hook | git hash-object -w --stdin),${REL}"`);
+      stubs.list = [{ command: "ls-tree", code: 128, stderr: "fatal: bad tree\n" }];
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      const sha = headSha(root);
+      expect(git(root, "show", `HEAD:${REL}`)).toBe("hook\n");
+      const reason = `the commit holds other content than this call recorded at ${REL}, and what commit ${sha} holds could not be read (fatal: bad tree)`;
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason, paths: [REL] }]);
     });
 
     it("a file is changed on disk while the commit runs: the commit holds what was written, and the reply says so", async () => {

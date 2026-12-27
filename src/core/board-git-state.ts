@@ -74,10 +74,10 @@ export const BOARD_GIT_TEXT = {
   indexUnread: (detail: string) => `the index could not be read (${detail})`,
   indexNotCompared: (detail: string) => `the index could not be compared with HEAD (${detail})`,
   markedFileGone: "the file is gone, and a tracked empty file that was deleted reads the same",
-  /** `marked`: entries under it are marks. `gone`: entries under it without content whose files are gone. One of the two is there. */
-  folderNow: (marked: boolean, gone: readonly string[]) => [
-    `the path is a folder now${marked ? ", entries under it are marked for adding, and whose they are is not known" : ""}`,
-    ...(gone.length === 0 ? [] : [`${gone[0]!}${gone.length === 1 ? " is" : ` and ${gone.length - 1} more are`} gone from the disk, and whether the index holds a mark for adding or a tracked empty file there is not known`]),
+  /** `marked`: entries under the path are marks. `gone`: entries under it without content whose files are gone. What the path itself is on the disk, nobody looked at. */
+  entriesUnder: (marked: boolean, gone: readonly string[]) => [
+    ...(marked ? ["the index holds entries under this path that are marked for adding, and whose they are is not known"] : []),
+    ...(gone.length === 0 ? [] : [`the index holds ${gone[0]!}${gone.length === 1 ? "" : ` and ${gone.length - 1} more`} without content, and whether ${gone.length === 1 ? "that is a mark for adding or a tracked empty file" : "these are marks for adding or tracked empty files"} is not known`]),
   ].join("; "),
   takeBackFailed: (detail: string) => `taking the mark back failed (${detail})`,
   /** The end of a notice that has a command, or only a look. */
@@ -956,12 +956,13 @@ async function entriesIn(read: GitRead, sha: string, paths: readonly string[]): 
 /**
  * ISS-1561: what this commit does not hold of the files that are only right
  * together, or null. Read in the commit itself, also for a file that it does
- * not change: neither the files on disk nor HEAD say what it holds.
+ * not change: neither the files on disk nor HEAD say what it holds. When it
+ * cannot be read, `known` is still said: the differences that were seen before.
  */
-async function notTogetherIn(read: GitRead, sha: string, together: Attempt["together"]): Promise<string | null> {
+async function notTogetherIn(read: GitRead, sha: string, together: Attempt["together"], known = ""): Promise<string | null> {
   if (together.size === 0) return null;
   const held = await entriesIn(read, sha, [...together.keys()]);
-  if (typeof held === "string") return BOARD_GIT_TEXT.holdsUnread(sha, held);
+  if (typeof held === "string") return `${known === "" ? "" : `${known}, and `}${BOARD_GIT_TEXT.holdsUnread(sha, held)}`;
   const out: string[] = [];
   const other: string[] = [];
   for (const [path, ids] of together) {
@@ -1075,7 +1076,7 @@ async function judgeRecorded(read: GitRead, attempt: Attempt, commit: GitRawResu
   const why = differencesOf(held).join(", ");
   // One commit with other content is still this call's: a formatting hook makes it so at every write. After a hook that moved the branch on, nothing but the exact files is.
   if (moved && why !== "") return { outcome: "verification_failed", sha, reason: BOARD_GIT_TEXT.branchEndedAt(sha, `: ${why}`), notes: still, standing };
-  const apart = held.wrong.length > 0 ? why : await notTogetherIn(read, sha, attempt.together);
+  const apart = held.wrong.length > 0 ? why : await notTogetherIn(read, sha, attempt.together, why);
   if (apart !== null) return { outcome: "verification_failed", sha, reason: apart, notes: still, standing };
   const end = commit.ok ? [] : [commit.mayStillRun ? BOARD_GIT_TEXT.commitThereNotEnded : BOARD_GIT_TEXT.failedAfterCommit(failed)];
   return { outcome: "committed", sha, notes: [...end, ...hooks], standing, ...(held.other.length > 0 ? { differs: held.other } : {}) };
@@ -1185,8 +1186,8 @@ async function marksAt(read: GitRead, paths: readonly string[]): Promise<MarksSe
     marks: paths.filter((path) => marked.includes(path)),
     unsure: [
       { paths: paths.filter((path) => gone.includes(path)), reason: BOARD_GIT_TEXT.markedFileGone },
-      { paths: folders.filter((folder) => folder.marked && folder.gone.length === 0).map(({ path }) => path), reason: BOARD_GIT_TEXT.folderNow(true, []) },
-      ...folders.filter((folder) => folder.gone.length > 0).map((folder) => ({ paths: [folder.path], reason: BOARD_GIT_TEXT.folderNow(folder.marked, folder.gone) })),
+      { paths: folders.filter((folder) => folder.marked && folder.gone.length === 0).map(({ path }) => path), reason: BOARD_GIT_TEXT.entriesUnder(true, []) },
+      ...folders.filter((folder) => folder.gone.length > 0).map((folder) => ({ paths: [folder.path], reason: BOARD_GIT_TEXT.entriesUnder(folder.marked, folder.gone) })),
     ].filter((some) => some.paths.length > 0),
   };
 }
@@ -1212,7 +1213,7 @@ function patchName(path: string): string {
 interface AgainstHead {
   /** HEAD holds these and the index holds no content for them, no entry or only a mark: git calls that a staged deletion. */
   readonly deleted: readonly string[];
-  /** Marks beside no file of HEAD. */
+  /** Marks beside no file of HEAD, and those of which only the look before knows. */
   readonly marks: readonly string[];
   /** Marks at the look before, and content now, which another writer staged in between. */
   readonly staged: readonly string[];
@@ -1226,6 +1227,8 @@ interface AgainstHead {
  * since, so each is taken for a mark only while the comparison itself shows no
  * content. It shows no row where both sides are the same: then the mark still
  * stands only if HEAD's file is empty, because a mark reads as an empty file.
+ * When HEAD's file cannot be read then, the look before decides for these paths
+ * alone: what the comparison has shown for the others stays.
  */
 async function againstHead(read: GitRead, head: Head, paths: readonly string[], seen: readonly string[]): Promise<AgainstHead> {
   const unread = (why: string): AgainstHead => ({ deleted: [], marks: seen, staged: [], unread: why });
@@ -1237,12 +1240,12 @@ async function againstHead(read: GitRead, head: Head, paths: readonly string[], 
   const at = new Map(rows.map((row) => [row.path, row]));
   const same = seen.filter((path) => !at.has(path));
   const held = same.length === 0 ? new Map<string, never>() : await entriesIn(read, head.sha, same);
-  if (typeof held === "string") return unread(BOARD_GIT_TEXT.indexNotCompared(held));
+  const unsure = typeof held === "string" ? same : [];
   const empty = (id: string | undefined) => id !== undefined && EMPTY_BLOBS.has(id);
-  const marks = seen.filter((path) => empty(at.has(path) ? at.get(path)!.newId : held.get(path)?.id));
+  const marks = seen.filter((path) => empty(at.has(path) ? at.get(path)!.newId : typeof held === "string" ? undefined : held.get(path)?.id));
   return {
     deleted: paths.filter((path) => at.get(path)?.status === "D" || (marks.includes(path) && at.get(path)?.status !== "A")),
-    marks: marks.filter((path) => at.get(path)?.status === "A"),
+    marks: seen.filter((path) => unsure.includes(path) || (marks.includes(path) && at.get(path)?.status === "A")),
     staged: seen.filter((path) => at.has(path) && at.get(path)!.status !== "D" && !marks.includes(path)),
   };
 }
@@ -1272,7 +1275,9 @@ async function takeBack(top: string, read: GitRead, writes: IndexWrites, marked:
     if (applied.ok) left = { ...seen, marks: [] };
     else {
       failed = failureDetail(applied);
-      left = await marksAt(read, marked);
+      // Only the marks are looked at again, so a look that fails takes nothing from what the first one said of the others.
+      const again = await marksAt(read, seen.marks);
+      left = { marks: again.marks, unsure: [...again.unsure, ...seen.unsure] };
     }
   }
   const notices = marksUnseen(top, left.unsure);

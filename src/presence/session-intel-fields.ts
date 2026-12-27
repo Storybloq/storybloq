@@ -577,6 +577,8 @@ function parseBoundaryCursor(value: unknown): SessionIntelBoundaryCursor | null 
   if (model === null && v.model !== null) return null;
   const tries = nonNegativeIntOrNull(v.tries);
   if (tries === null || tries >= MAX_BOUNDARY_ATTEMPTS) return null;
+  // Inside a line there is no record to name a model or to be tried again, and no line begins before the file.
+  if (v.insideLine && (anchor.offset === 0 || model !== null || tries !== 0)) return null;
   return { ...anchor, incarnation, insideLine: v.insideLine, model, tries };
 }
 

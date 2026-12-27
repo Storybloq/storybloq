@@ -279,10 +279,27 @@ function readRange(fd: number, offset: number, length: number): Buffer {
   return buf.subarray(0, total);
 }
 
-function anchorFor(fd: number, consumedOffset: number): string {
-  const len = Math.min(ANCHOR_BYTES, consumedOffset);
-  const bytes = len > 0 ? readRange(fd, consumedOffset - len, len) : Buffer.alloc(0);
-  return createHash("sha256").update(bytes).digest("hex");
+/** The bytes in front of an offset that identify it. */
+function readBefore(fd: number, offset: number): Buffer {
+  const len = Math.min(ANCHOR_BYTES, offset);
+  return len > 0 ? readRange(fd, offset - len, len) : Buffer.alloc(0);
+}
+
+/** As much of two neighbouring ranges as a hash needs. */
+const lastOf = (a: Buffer, b: Buffer) => Buffer.concat([a, b.subarray(-ANCHOR_BYTES)]).subarray(-ANCHOR_BYTES);
+
+const hashOf = (before: Buffer) => createHash("sha256").update(before.subarray(-ANCHOR_BYTES)).digest("hex");
+
+/** The hash of an offset from the file as it is now. A scan's own hashes come from the bytes it parsed instead. */
+function anchorFor(fd: number, offset: number): string {
+  return hashOf(readBefore(fd, offset));
+}
+
+/** A range together with the bytes in front of it, out of one read, so that a hash speaks for the bytes that were parsed. */
+function readPiece(fd: number, offset: number, length: number): { readonly buf: Buffer; readonly before: Buffer; readonly hashAt: (at: number) => string } {
+  const lead = Math.min(ANCHOR_BYTES, offset);
+  const all = readRange(fd, offset - lead, lead + length);
+  return { buf: all.subarray(lead), before: all.subarray(0, lead), hashAt: (at) => hashOf(all.subarray(0, lead + at)) };
 }
 
 /** Reads the last `maxBytes` as complete lines with offsets. Null when the open prelude refuses. */
@@ -293,7 +310,7 @@ function readTailWindow(path: string, maxBytes: number): Window | null {
     const size = opened.size;
     const len = Math.min(size, maxBytes);
     const start = size - len;
-    const buf = readRange(opened.fd, start, len);
+    const { buf, hashAt } = readPiece(opened.fd, start, len);
     const text = buf.toString("utf-8");
     let lines = text.split("\n");
     // The last element is either "" (file ends with "\n") or a partial line
@@ -303,7 +320,7 @@ function readTailWindow(path: string, maxBytes: number): Window | null {
     lines = lines.slice(0, -1);
     // A mid-file window's first line is almost always a partial record.
     if (start > 0 && lines.length > 0) lines = lines.slice(1);
-    return { incarnation: opened.incarnation, sizeAtOpen: size, start, lines, end, anchorSha256: anchorFor(opened.fd, end) };
+    return { incarnation: opened.incarnation, sizeAtOpen: size, start, lines, end, anchorSha256: hashAt(end - start) };
   } catch {
     return null;
   } finally {
@@ -530,14 +547,15 @@ export function scanTail(req: ScanRequest): ScanResult | null {
  * Boundary-only scan of the last 4 MiB, newest boundary wins. Non-
  * authoritative (it consumed nothing for pressure). Null when unopenable.
  */
-export function scanBackwardForBoundary(req: ScanRequest): { boundary: TranscriptBoundary | null; scannedBytes: number } | null {
+export function scanBackwardForBoundary(req: ScanRequest): { boundary: TranscriptBoundary | null; scannedBytes: number; place: TranscriptPlace } | null {
   const w = readTailWindow(req.path, BACKWARD_READ_BYTES);
   if (!w) return null;
+  const read = { scannedBytes: w.end - w.start, place: { offset: w.end, sha256: w.anchorSha256, incarnation: w.incarnation } };
   for (let i = w.lines.length - 1; i >= 0; i--) {
     const p = parseTranscriptRecord(w.lines[i]!, req.sessionId);
-    if (p.kind === "boundary") return { boundary: p.boundary, scannedBytes: w.end - w.start };
+    if (p.kind === "boundary") return { boundary: p.boundary, ...read };
   }
-  return { boundary: null, scannedBytes: w.end - w.start };
+  return { boundary: null, ...read };
 }
 
 // ---------------------------------------------------------------------------
@@ -584,8 +602,9 @@ function whyCursorUnusable(fd: number, file: { size: number; incarnation: string
  * piece ends at a line end, so an unfinished line stays for the next caller. A
  * line that fills a whole piece is passed over unparsed, piece by piece
  * (`insideLine`): there is always progress. Without a usable cursor the piece
- * is the last `maxBytes`, and begins inside a line. Null when the transcript
- * cannot be opened or read.
+ * is the last `maxBytes`, and the byte in front of it says whether it begins
+ * inside a line. Null when the transcript cannot be opened or read, or when it
+ * was rewritten during the read.
  */
 export function scanForward(req: { readonly path: string; readonly sessionId: string; readonly cursor: SessionIntelBoundaryCursor | null }, maxBytes = BACKWARD_READ_BYTES): ForwardScan | null {
   const opened = openTranscriptReadOnly(req.path);
@@ -593,18 +612,19 @@ export function scanForward(req: { readonly path: string; readonly sessionId: st
   const { fd, size, incarnation } = opened;
   try {
     const restarted = whyCursorUnusable(fd, opened, req.cursor);
-    const from = restarted === null ? req.cursor! : { offset: Math.max(0, size - maxBytes), insideLine: size > maxBytes, model: null };
+    const from = restarted === null ? req.cursor! : { offset: Math.max(0, size - maxBytes), insideLine: null, model: null };
     const wanted = Math.min(maxBytes, size - from.offset);
-    const buf = readRange(fd, from.offset, wanted);
+    const { buf, before, hashAt } = readPiece(fd, from.offset, wanted);
     if (buf.length < wanted) return null; // cut while it was read
+    if (restarted === null && hashAt(0) !== req.cursor!.sha256) return null; // rewritten since the cursor was checked
     const reachedEnd = from.offset + buf.length >= size;
     const position = (at: number, insideLine: boolean, model: string | null): ForwardPosition =>
-      ({ offset: from.offset + at, sha256: anchorFor(fd, from.offset + at), incarnation, insideLine, model: modelOrNull(model) });
+      ({ offset: from.offset + at, sha256: hashAt(at), incarnation, insideLine, model: modelOrNull(model) });
 
     // The rest of a line whose beginning was not read says nothing, not even
     // when it would parse by itself.
     let at = 0;
-    let inside = from.insideLine;
+    let inside = from.insideLine ?? (before.length > 0 && before[before.length - 1] !== 0x0a);
     let passedOver = 0;
     if (inside) {
       const nl = buf.indexOf(0x0a);
@@ -619,12 +639,12 @@ export function scanForward(req: { readonly path: string; readonly sessionId: st
     let first: ForwardScan["first"] = null;
     let newestAt: number | null = null;
     for (let nl = inside ? -1 : buf.indexOf(0x0a, at); nl >= 0; nl = buf.indexOf(0x0a, at)) {
-      const before = span.model;
+      const model = span.model;
       const boundary = span.follow(parseTranscriptRecord(buf.subarray(at, nl).toString("utf-8"), req.sessionId));
       if (boundary !== null) {
         boundaries.push(boundary);
         newestAt = at;
-        first ??= { at: position(at, false, before), behind: position(nl + 1, false, null) };
+        first ??= { at: position(at, false, model), behind: position(nl + 1, false, null) };
       }
       at = nl + 1;
     }
@@ -634,11 +654,14 @@ export function scanForward(req: { readonly path: string; readonly sessionId: st
       inside = true;
       span.model = null;
     }
+    const end = position(at, inside, span.model);
+    // The bytes parsed must still be the file's, at both ends: otherwise the place says nothing about what stands before it now.
+    if ([position(0, false, null), end].some((p) => anchorFor(fd, p.offset) !== p.sha256)) return null;
     return {
       restarted,
       boundaries,
       first,
-      end: position(at, inside, span.model),
+      end,
       readBytes: buf.length,
       leftBytes: size - from.offset - at,
       reachedEnd,
@@ -652,10 +675,26 @@ export function scanForward(req: { readonly path: string; readonly sessionId: st
   }
 }
 
-/** Whether the path still names the file a forward read went through, with the bytes it read last where they were. */
+/** Where a read ended, with what shows whether the file still is the one it read. */
+export interface TranscriptPlace {
+  readonly offset: number;
+  readonly sha256: string;
+  readonly incarnation: string;
+}
+
+/** The place of a scan that made an observation. */
+export function placeOf(o: SessionIntelObservation): TranscriptPlace {
+  return { ...o.anchor, incarnation: o.incarnation };
+}
+
+/** For each place, whether the path still names the file it was read from, with the bytes read last where they were. One descriptor for all; no place holds nowhere. */
+export function placesStillHold(path: string, places: ReadonlyArray<TranscriptPlace | null | undefined>): boolean[] {
+  const check = anchorsStillMatch(path, places.map((p) => p ?? { offset: 0, sha256: "" }));
+  return places.map((p, i) => p != null && check.pathStillIdentifies && check.incarnation === p.incarnation && check.ok[i]!);
+}
+
 export function forwardStillHolds(path: string, scan: ForwardScan): boolean {
-  const check = anchorsStillMatch(path, [scan.end]);
-  return check.pathStillIdentifies && check.incarnation === scan.end.incarnation && check.ok[0]!;
+  return placesStillHold(path, [scan.end])[0]!;
 }
 
 /**
@@ -675,6 +714,9 @@ export function scanFull(req: ScanRequest, budgetBytes = FULL_READ_BUDGET_BYTES)
     let offset = start;
     let carry: Buffer = Buffer.alloc(0);
     let end = start;
+    // The last bytes in front of `end`, and in front of the buffer in hand.
+    let beforeEnd = readBefore(opened.fd, start);
+    let beforeBuf = beforeEnd;
     let first = partial;
     while (offset < size) {
       const chunk = readRange(opened.fd, offset, Math.min(CHUNK_BYTES, size - offset));
@@ -690,12 +732,15 @@ export function scanFull(req: ScanRequest, budgetBytes = FULL_READ_BUDGET_BYTES)
         if (first) { first = false; continue; } // partial first line of a mid-file start
         acc.feed(line, req.sessionId);
       }
+      if (cursor > 0) beforeEnd = beforeBuf = lastOf(beforeBuf, buf.subarray(0, cursor));
       carry = buf.subarray(cursor);
-      if (carry.length > MAX_LINE_BYTES) carry = Buffer.alloc(0);
+      if (carry.length > MAX_LINE_BYTES) {
+        beforeBuf = lastOf(beforeBuf, carry);
+        carry = Buffer.alloc(0);
+      }
       buf = Buffer.alloc(0);
     }
-    const anchorSha256 = anchorFor(opened.fd, end);
-    const w = { incarnation: opened.incarnation, sizeAtOpen: size, end, anchorSha256 };
+    const w = { incarnation: opened.incarnation, sizeAtOpen: size, end, anchorSha256: hashOf(beforeEnd) };
     return buildResult(
       req,
       acc,

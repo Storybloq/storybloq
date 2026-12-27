@@ -344,7 +344,7 @@ describe("scanBackwardForBoundary", () => {
   it("is null-boundary when none is present and null when unopenable", () => {
     withDir((dir) => {
       const path = writeTranscript(dir, "p", SID, growingSession(2, 1, 1));
-      expect(scanBackwardForBoundary(req(path))).toEqual({ boundary: null, scannedBytes: statSync(path).size });
+      expect(scanBackwardForBoundary(req(path))).toMatchObject({ boundary: null, scannedBytes: statSync(path).size });
       expect(scanBackwardForBoundary(req(join(dir, "x.jsonl")))).toBeNull();
     });
   });
@@ -368,6 +368,23 @@ describe("scanFull", () => {
       const tail = scanTail(req(path))!;
       expect(tail.contextTokens).toBe(r.contextTokens);
       expect(tail.observation.anchor).toEqual(r.observation.anchor);
+    });
+  });
+
+  // ISS-1565: the digest comes from the bytes that were read, piece by piece, so a piece alone can be too short for it.
+  const MIB = 1024 * 1024;
+  const last = (size: number) => `${"x".repeat(size - 1)}\n`;
+  it.each<readonly [string, readonly string[], number | undefined, number]>([
+    ["the last line read is unfinished, and it is all there is in reach", [last(1000), "y".repeat(2000)], 500, 2500],
+    ["a short line stands alone behind a piece's end", [last(MIB), "short\n", "y".repeat(100)], undefined, MIB + 6],
+    ["a line too long to be kept ends right behind a piece's end", [last(5 * MIB + 5), "y".repeat(100)], undefined, 5 * MIB + 5],
+  ])("the anchor holds the 64 bytes in front of where the scan ended: %s", (_name, parts, budget, end) => {
+    withDir((dir) => {
+      const path = writeTranscript(dir, "p", SID, []);
+      writeFileSync(path, parts.join(""));
+      const { anchor } = scanFull(req(path), budget)!.observation;
+      const before = readFileSync(path).subarray(end - 64, end);
+      expect(anchor).toEqual({ offset: end, sha256: createHash("sha256").update(before).digest("hex") });
     });
   });
 

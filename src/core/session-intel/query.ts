@@ -28,7 +28,7 @@ import { computeSample, jumpAllowanceFor } from "./sampler.js";
 import { peekPending, persistSample, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, resolveTargetProvenance, type CallerBinding, type CandidateIdentity, type SampleResolution, type WorktreeWalkOptions } from "./presence-bridge.js";
 import { processEra } from "./process-era.js";
 import { authorizeTranscriptPath, explainTranscriptRefusal, locateTranscript, REFUSAL_NO_SESSION_ID } from "./transcript-locate.js";
-import { scanFull, scanTail, type ScanRequest } from "./transcript-scan.js";
+import { forwardStillHolds, placeOf, scanFull, scanTail, type ForwardScan, type ScanRequest } from "./transcript-scan.js";
 import type { ScanResult, ScannedSessionFacts, SampledBy, TargetProvenance, TokenPressureSample, UsageAdvisoryInput } from "./types.js";
 import { TRY_LOCK_BUDGET_MS } from "../presence-enrichment.js";
 
@@ -218,12 +218,12 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   let unusableReason: string | null = null;
   let recordNow = intelBefore;
   const work = opts.boundaryWork ?? new BoundaryWork();
-  const seen = new Set(scan.boundaries.map((b) => Date.parse(b.timestamp)));
+  let look: ForwardScan | null = null;
   if (bound && opts.root) {
-    const caller = { era: binding!.era, tailIncarnation: scan.observation.incarnation, authoritative: scan.observation.authoritative, rootIdentity: opts.rootIdentity ?? null };
-    const rec = reconcileUnderLock({ root: opts.root, sessionId, cfg, tailBoundaries: scan.boundaries, transcriptPath, now, caller }, TRY_LOCK_BUDGET_MS);
+    const caller = { era: binding!.era, authoritative: scan.observation.authoritative, rootIdentity: opts.rootIdentity ?? null };
+    const rec = reconcileUnderLock({ root: opts.root, sessionId, cfg, tailBoundaries: scan.boundaries, tailPlace: placeOf(scan.observation), transcriptPath, now, caller }, TRY_LOCK_BUDGET_MS);
     work.add(rec, opts.budget);
-    for (const b of rec.open?.boundaries ?? []) seen.add(Date.parse(b.timestamp));
+    look = rec.look;
     if (rec.status === "incomplete") {
       usable = false;
       unusableReason = rec.reason ?? "reconciliation incomplete";
@@ -276,6 +276,9 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   // there is nothing to judge, and the forecast shown is the latest model's.
   const counted = scan.contextTokens !== null;
   const recordedAt = new Set(ledger.filter((e) => e.sessionId === sessionId).map((e) => Date.parse(e.timestamp)));
+  // By the scan the answer comes from and by the forward read, whether or not that one left work for the ledger.
+  const forward = look !== null && look.boundaries.length > 0 && forwardStillHolds(transcriptPath, look) ? look.boundaries : [];
+  const seen = new Set([...scan.boundaries, ...forward].map((b) => Date.parse(b.timestamp)));
   const unrecordedBoundaries = [...seen].filter((at) => !recordedAt.has(at)).length;
   const jump = jumpAllowanceFor(scan.deltas, cfg);
   const sampledAt = new Date(now).toISOString();

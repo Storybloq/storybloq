@@ -149,6 +149,10 @@ describe("session intel fields (T-499)", () => {
       { offset: -1 }, { offset: 1.5 }, { offset: "1" }, { sha256: "ab" }, { sha256: null }, { incarnation: "x" }, { incarnation: "1".repeat(MAX_INCARNATION_BYTES) + ":1" }, { incarnation: null },
       { insideLine: 1 }, { insideLine: undefined }, { model: 5 }, { model: "m".repeat(MAX_MODEL_BYTES + 1) }, { model: undefined }, { tries: -1 }, { tries: MAX_BOUNDARY_ATTEMPTS }, { tries: 0.5 }, { tries: null },
     ];
+    // Inside a line nothing names a model or is tried again, and no line begins before the file.
+    const inside = { insideLine: true, model: null, tries: 0 };
+    expect(read({ ...good, ...inside })).toEqual({ ...good, ...inside });
+    illegal.push({ ...inside, offset: 0 }, { ...inside, model: "claude-a-1" }, { ...inside, tries: 1 });
     for (const field of illegal) expect(read({ ...good, ...field }), JSON.stringify(field)).toBeNull();
     for (const junk of [null, 3, "x", [], {}]) expect(read(junk)).toBeNull();
   });
@@ -331,7 +335,11 @@ describe("session intel fields (T-499)", () => {
   it("a full subtree with a plain path at its cap sheds nothing", () => {
     const plain: SessionIntelPresence = { ...full(), transcriptPath: "p".repeat(MAX_TRANSCRIPT_PATH_BYTES) };
     expect(parseSessionIntel(JSON.parse(JSON.stringify(plain)))).toEqual(plain);
-    expect(sessionIntelBytes(full())).toBeLessThan(MAX_SESSION_INTEL_BYTES * 0.55); // 0.5 before the boundary cursor (ISS-1565), 202 bytes as a rule
+    const { boundaryCursor, ...without } = full();
+    expect(sessionIntelBytes(without as SessionIntelPresence)).toBeLessThan(MAX_SESSION_INTEL_BYTES * 0.5);
+    // ISS-1565: what the cursor adds.
+    expect(boundaryCursor).not.toBeNull();
+    expect(sessionIntelBytes(full()) - sessionIntelBytes(without as SessionIntelPresence)).toBe(195);
   });
 });
 

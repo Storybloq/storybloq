@@ -311,9 +311,10 @@ export function acquireLock(lockPath: string, budgetMs = LOCK_ACQUIRE_BUDGET_MS)
         if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return false;
       }
     }
-    if (Date.now() >= deadline) return false;
-    // Only sleep when we are genuinely waiting on someone else's live lock.
-    if (!stale && !vanished) sleepSync(LOCK_POLL_MS);
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    // Only sleep when we are genuinely waiting on someone else's live lock, and never past the budget.
+    if (!stale && !vanished) sleepSync(Math.min(LOCK_POLL_MS, left));
   }
 }
 

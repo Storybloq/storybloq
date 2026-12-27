@@ -138,7 +138,8 @@ export function readLedger(root: string, opts: WorktreeWalkOptions = {}): Ledger
 }
 
 const ts = (e: LedgerEntry) => Date.parse(e.timestamp);
-const keyOf = (e: LedgerEntry) => `${e.sessionId}\0${e.timestamp}`;
+/** What makes two entries the same boundary: its session and its time. */
+export const ledgerKeyOf = (e: Pick<LedgerEntry, "sessionId" | "timestamp">) => `${e.sessionId}\0${e.timestamp}`;
 
 export interface TrimResult {
   readonly entries: LedgerEntry[];
@@ -156,9 +157,9 @@ export interface TrimResult {
  */
 export function trimLedger(existing: readonly LedgerEntry[], incoming: readonly LedgerEntry[], perSession: number, globalCap = LEDGER_GLOBAL_CAP): TrimResult {
   const byKey = new Map<string, LedgerEntry>();
-  for (const e of existing) byKey.set(keyOf(e), e);
+  for (const e of existing) byKey.set(ledgerKeyOf(e), e);
   for (const e of incoming) {
-    const key = keyOf(e);
+    const key = ledgerKeyOf(e);
     const cur = byKey.get(key);
     if (!cur) { byKey.set(key, e); continue; }
     const base = cur.era === null && e.era !== null ? e : cur;
@@ -237,7 +238,7 @@ export interface IngestOptions extends WorktreeWalkOptions {
   readonly lockBudgetMs?: number;
 }
 
-/** ISS-1565: what became of the boundaries offered, by timestamp, once all three limits have had their say. */
+/** ISS-1565: what became of the boundaries offered, by `ledgerKeyOf`, once all three limits have had their say. */
 export interface IngestReport {
   readonly outcome: IngestOutcome;
   /** In the file now, and not before. */
@@ -273,7 +274,9 @@ export function ingestWithReport(root: string, incoming: readonly LedgerEntry[],
   if (!dir) return nothing("failed");
   const path = join(dir, LEDGER_FILE);
   const lockPath = join(dir, "boundaries.lock");
-  if (!acquireLock(lockPath, opts.lockBudgetMs ?? LEDGER_LOCK_BUDGET_MS)) return nothing("lock-busy");
+  // Counted here and not by the caller: the era lookup and the routing above take their part of the time.
+  const left = opts.deadline === undefined ? Infinity : Math.max(0, opts.deadline - (opts.clock ?? Date.now)());
+  if (!acquireLock(lockPath, Math.min(opts.lockBudgetMs ?? LEDGER_LOCK_BUDGET_MS, left))) return nothing("lock-busy");
   try {
     const text = readBoundedNoFollow(path, LEDGER_MAX_INPUT_BYTES);
     const existing = text === null ? [] : parseLedger(text);
@@ -282,13 +285,13 @@ export function ingestWithReport(root: string, incoming: readonly LedgerEntry[],
     const serialized = serializeLedger(kept);
     const same = text !== null && serialized === text;
     if (!same && !atomicWriteInDir(dir, path, serialized)) return nothing("failed");
-    const before = new Set(existing.map(keyOf));
-    const after = new Set(kept.map(keyOf));
-    const timesOf = (pick: (e: LedgerEntry) => boolean) => new Set(incoming.filter(pick).map((e) => e.timestamp));
+    const before = new Set(existing.map(ledgerKeyOf));
+    const after = new Set(kept.map(ledgerKeyOf));
+    const keysOf = (pick: (key: string) => boolean) => new Set(incoming.map(ledgerKeyOf).filter(pick));
     return {
       outcome: same ? "unchanged" : "written",
-      added: timesOf((e) => after.has(keyOf(e)) && !before.has(keyOf(e))),
-      notKept: timesOf((e) => !after.has(keyOf(e))),
+      added: keysOf((key) => after.has(key) && !before.has(key)),
+      notKept: keysOf((key) => !after.has(key)),
     };
   } finally {
     releaseLock(lockPath);

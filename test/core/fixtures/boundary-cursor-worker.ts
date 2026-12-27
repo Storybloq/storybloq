@@ -3,6 +3,7 @@
  * argv: root, transcript, session id, now (ms), kill point, ready file, barrier file.
  * A kill point ends the process with SIGKILL around a rename: "before-first"
  * and "after-first" the write that counts an attempt, "after-ledger" the ledger's.
+ * "before-ready" is an error before the barrier.
  */
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -20,6 +21,7 @@ fs.renameSync = ((from: string, to: string) => {
 syncBuiltinESMExports();
 
 const { handleSessionIntelPrompt } = await import("../../../src/cli/commands/session-intel.js");
+if (kill === "before-ready") throw new Error("not ready");
 fs.writeFileSync(ready, "ready");
 while (barrier && !fs.existsSync(barrier)) await new Promise((r) => setTimeout(r, 2));
 const home = join(dirname(root), "home", ".claude");

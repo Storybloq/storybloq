@@ -11,7 +11,7 @@
  */
 
 import { MAX_BOUNDARY_ATTEMPTS } from "../../presence/session-intel-fields.js";
-import { LEDGER_GLOBAL_CAP, LEDGER_LOCK_BUDGET_MS, ingestWithReport, withNames, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
+import { LEDGER_GLOBAL_CAP, LEDGER_LOCK_BUDGET_MS, ingestWithReport, ledgerKeyOf, withNames, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
 import { readEra } from "./era-store.js";
 import { boundaryInsideEra, revalidateCandidateIdentity, settleBoundaryCursor, type BoundaryRefusal, type OpenBoundaryWork, type ReconcileOutcome } from "./presence-bridge.js";
 import { forwardStillHolds, type ForwardScan } from "./transcript-scan.js";
@@ -128,13 +128,24 @@ function runStep(work: OpenBoundaryWork, time: BoundaryStepTime | undefined): Bo
     lockBudgetMs: Math.min(time?.ledgerWaitMs ?? (time ? 0 : LEDGER_LOCK_BUDGET_MS), left),
   });
   if (ingest.outcome !== "written" && ingest.outcome !== "unchanged") return failedStep(work, ingest.outcome);
-  const count = (times: ReadonlySet<string>) => new Set(work.look.boundaries.map((b) => b.timestamp).filter((t) => times.has(t))).size;
+  const stretch = new Set(work.look.boundaries.map((b) => ledgerKeyOf({ sessionId: work.sessionId, timestamp: b.timestamp })));
+  const count = (keys: ReadonlySet<string>) => [...stretch].filter((key) => keys.has(key)).length;
   return reportOf(work.look, ingest.outcome, {
     written: count(ingest.added),
     notKept: count(ingest.notKept),
     attempt: work.attempt,
-    cursor: work.settled === null ? null : rootHolds() ? settleBoundaryCursor(work, work.settled) : "not written",
+    cursor: settle(work, rootHolds),
   });
+}
+
+/** The ledger has the stretch. Whatever goes wrong from here on is the cursor's alone. */
+function settle(work: OpenBoundaryWork, rootHolds: () => boolean): BoundaryReport["cursor"] {
+  if (work.settled === null) return null;
+  try {
+    return rootHolds() ? settleBoundaryCursor(work, work.settled) : "not written";
+  } catch {
+    return "not written";
+  }
 }
 
 const LEDGER_OUTCOMES: ReadonlySet<string> = new Set(["written", "unchanged", "lock-busy", "failed"]);
@@ -158,6 +169,10 @@ export function describeBoundaryReport(r: BoundaryReport): string {
   if (r.givenUp) parts.push(`the compaction of ${r.givenUp.timestamp} is given up after ${MAX_BOUNDARY_ATTEMPTS} attempts`);
   if (r.newestDistance !== null) parts.push(`the newest begins ${bytes(r.newestDistance)} before the end of what was read`);
   if (r.cursor === "moved") parts.push("moved by another caller");
+  if (r.cursor === "not written") {
+    // The last attempt's first write has the cursor behind its boundary already.
+    parts.push(`the cursor could not be moved, so the next call reads ${r.attempt >= MAX_BOUNDARY_ATTEMPTS ? "what stands behind the first compaction" : "this stretch"} again`);
+  }
   if (r.restarted !== null) parts.push(`the cursor was not usable (${r.restarted}), so nothing further back than ${bytes(r.readBytes)} is seen`);
   if (r.passedOverBytes > 0) parts.push(`${bytes(r.passedOverBytes)} of a long line passed over`);
   if (r.leftBytes > 0) parts.push(`${bytes(r.leftBytes)} left for the next call`);

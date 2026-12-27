@@ -31,7 +31,7 @@ import { sampleSession } from "./query.js";
 import { usageAdvisoryFrom } from "./sampler.js";
 import type { UsageAdvisory } from "./types.js";
 import { locateTranscript } from "./transcript-locate.js";
-import { scanTail } from "./transcript-scan.js";
+import { placeOf, scanTail } from "./transcript-scan.js";
 import { claudeConfigDisplay } from "../claude-config-dir.js";
 
 export const BANNER_SOFT_BUDGET_MS = 150;
@@ -708,9 +708,9 @@ function stampForCaller(root: string, opts: HandoverStampOptions, work: Boundary
     if (binding.recordRootIdentity && !revalidateCandidateIdentity(resolvedRoot, binding.recordRootIdentity)) {
       return { status: "skipped", reason: "candidate root changed since discovery", kind: "outcome" };
     }
-    const caller = { era: mode === "bound" ? binding.era : null, tailIncarnation: tail?.observation.incarnation ?? null, authoritative: true, rootIdentity: binding.recordRootIdentity };
+    const caller = { era: mode === "bound" ? binding.era : null, authoritative: true, rootIdentity: binding.recordRootIdentity };
     work.add(
-      reconcileUnderLock({ root: resolvedRoot, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], transcriptPath: located?.path ?? null, now, caller }, LIFECYCLE_LOCK_BUDGET_MS),
+      reconcileUnderLock({ root: resolvedRoot, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], tailPlace: tail && placeOf(tail.observation), transcriptPath: located?.path ?? null, now, caller }, LIFECYCLE_LOCK_BUDGET_MS),
       { startedAt, softMs: LIFECYCLE_LOCK_BUDGET_MS, clock, ledgerWaitMs: LEDGER_LOCK_BUDGET_MS },
     );
     if (binding.recordRootIdentity && !revalidateCandidateIdentity(resolvedRoot, binding.recordRootIdentity)) {

@@ -7,8 +7,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
-import { tmpdir } from "node:os";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** Test seams: called before each locked write of the record ("busy": its lock is held, "unwritten": the disk refuses the bytes), and before each try for the ledger's lock. */
@@ -21,7 +22,20 @@ const seam: {
   /** Before each scan of the tail; "fail" makes it unreadable. */
   tail: ((call: number) => "fail" | void) | null;
   tailCalls: number;
-} = { record: null, refuseWrite: false, recordCalls: 0, ledger: null, ledgerWaits: [], tail: null, tailCalls: 0 };
+  /** Behind each scan of the tail. */
+  tailDone: (() => void) | null;
+  /** Behind each read of a file in place: where it began and how much was asked for. */
+  read: ((position: number, length: number) => void) | null;
+} = { record: null, refuseWrite: false, recordCalls: 0, ledger: null, ledgerWaits: [], tail: null, tailCalls: 0, tailDone: null, read: null };
+vi.mock("node:fs", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("node:fs")>();
+  const readSync = ((fd: number, buf: NodeJS.ArrayBufferView, offset: number, length: number, position: number) => {
+    const n = mod.readSync(fd, buf, offset, length, position);
+    seam.read?.(position, length);
+    return n;
+  }) as typeof mod.readSync;
+  return { ...mod, readSync };
+});
 vi.mock("../../src/core/presence-enrichment.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../../src/core/presence-enrichment.js")>();
   const wrapped: typeof mod.applyPresenceEnrichment = (root, sessionId, budgetMs, source, mutate, now) => {
@@ -45,20 +59,26 @@ vi.mock("../../src/presence/io.js", async (importOriginal) => {
 });
 vi.mock("../../src/core/session-intel/transcript-scan.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../../src/core/session-intel/transcript-scan.js")>();
-  return { ...mod, scanTail: ((req) => (seam.tail?.(++seam.tailCalls) === "fail" ? null : mod.scanTail(req))) as typeof mod.scanTail };
+  const scanTail: typeof mod.scanTail = (req) => {
+    if (seam.tail?.(++seam.tailCalls) === "fail") return null;
+    try { return mod.scanTail(req); } finally { seam.tailDone?.(); }
+  };
+  return { ...mod, scanTail };
 });
 import { formatSessionIntelMd, handleSessionIntelPrompt, handleSessionIntelStart, handleStopHookSample } from "../../src/cli/commands/session-intel.js";
-import { LEDGER_FILE, LEDGER_GLOBAL_CAP, LEDGER_MAX_INPUT_BYTES, LEDGER_SUBDIR, ingestBoundaries, readLedger, type LedgerEntry } from "../../src/core/session-intel/boundary-ledger.js";
+import { LEDGER_FILE, LEDGER_GLOBAL_CAP, LEDGER_MAX_INPUT_BYTES, LEDGER_SUBDIR, ingestBoundaries, ingestWithReport, ledgerKeyOf, readLedger, type LedgerEntry } from "../../src/core/session-intel/boundary-ledger.js";
 import { ERA_STORE_SUBDIR, createEraIfAbsent } from "../../src/core/session-intel/era-store.js";
 import { publishCompactPending } from "../../src/core/session-intel/capture.js";
 import { PENDING_SUBDIR, readPresenceRecord } from "../../src/core/session-intel/presence-bridge.js";
 import { resetLedgerRoutingCache } from "../../src/core/session-intel/ledger-root.js";
 import { processEra } from "../../src/core/session-intel/process-era.js";
 import { cliBannerFor, stampHandoverForCaller, tokenPressureBannerFor } from "../../src/core/session-intel/push.js";
-import { BoundaryWork } from "../../src/core/session-intel/boundary-step.js";
+import { BoundaryWork, describeBoundaryReport, type BoundaryReport } from "../../src/core/session-intel/boundary-step.js";
 import { runReadCommandWithRoot } from "../../src/cli/run.js";
 import { runMcpReadTool, runMcpWriteTool } from "../../src/mcp/tools.js";
 import { runPresenceHook } from "../../src/presence/handler.js";
+import { acquireLock } from "../../src/presence/io.js";
+import { presenceFileBase } from "../../src/presence/types.js";
 import { sampleSession, type SampleSessionOptions } from "../../src/core/session-intel/query.js";
 import { applyPresenceEnrichment, LIFECYCLE_LOCK_BUDGET_MS } from "../../src/core/presence-enrichment.js";
 import { emptySessionIntel, type SessionIntelBoundaryCursor, type SessionIntelPresence } from "../../src/presence/session-intel-fields.js";
@@ -140,20 +160,31 @@ function session(lines?: readonly string[], config?: Record<string, unknown>, ro
 }
 
 const saved = { ...process.env };
+/** The home of every row and of every process it starts. */
+let home = "";
 beforeEach(() => {
+  home = realpathSync(mkdtempSync(join(tmpdir(), "si-home-")));
+  process.env.HOME = home;
   process.env.CLAUDE_CODE_SESSION_ID = SID;
   process.env.CLAUDE_PID = String(process.pid);
   delete process.env.STORYBLOQ_CLIENT;
   processEra.reset();
-  Object.assign(seam, { record: null, recordCalls: 0, ledger: null, ledgerWaits: [], tail: null, tailCalls: 0 });
+  Object.assign(seam, { record: null, recordCalls: 0, ledger: null, ledgerWaits: [], tail: null, tailCalls: 0, tailDone: null, read: null });
 });
 afterEach(() => {
-  for (const k of ["CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "STORYBLOQ_CLIENT", "CLAUDE_CONFIG_DIR"]) {
+  seam.read = null;
+  for (const k of ["HOME", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "STORYBLOQ_CLIENT", "CLAUDE_CONFIG_DIR"]) {
     if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
   vi.useRealTimers();
   processEra.reset();
   for (const s of open.splice(0)) rmSync(s.base, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
+});
+
+it("the rows run in a home of their own", () => {
+  expect(homedir()).toBe(home);
+  expect(home).not.toBe(saved.HOME);
 });
 
 describe("one compaction", () => {
@@ -372,7 +403,7 @@ describe("14: a sample that fails leaves the boundary recorded or waiting, never
   ];
 
   for (const [form, reason, change] of changes) {
-    it.each([["in front of the tail", 600_000], ["in the tail", 1000]])(`e: the transcript is ${form} before the first write, B1 %s: nothing is offered and the cursor stays`, (where, bytes) => {
+    it.each([["in front of the tail", 600_000], ["in the tail", 1000]])(`e: the transcript is ${form} before the first write, B1 %s: nothing is offered, record and cursor stay, and the next caller goes by the file as it is`, (_where, bytes) => {
       const s = session().bind();
       s.query(1);
       const from = s.size();
@@ -381,8 +412,13 @@ describe("14: a sample that fails leaves the boundary recorded or waiting, never
       beforeWrite(1, () => change(s, from));
       expect(s.query(7).boundaries).toMatchObject({ status: "transcript changed during the call" });
       expect(s.ledger()).toEqual([]);
-      expect(s.intel().lastBoundaryAt).toBe(where === "in the tail" ? at(5) : null);
-      expect(s.cursor()).toEqual(cursor);
+      expect(s.intel().lastBoundaryAt).toBeNull();
+      expect(s.cursor()).toEqual(cursor); // BETWEEN
+      seam.record = null;
+      s.query(8);
+      const there = form.startsWith("replaced");
+      expect(s.intel().lastBoundaryAt).toBe(there ? at(5) : null);
+      expect(times(s)).toEqual(there ? [at(5)] : []);
     });
 
     it(`f: the transcript is ${form} between the first write and the step: nothing is offered, the next caller says why it starts anew`, () => {
@@ -400,6 +436,16 @@ describe("14: a sample that fails leaves the boundary recorded or waiting, never
       expect(s.query(8).boundaries!.restarted).toMatch(reason);
     });
   }
+
+  it("h: the second write finds the record busy: the reply says that the cursor stands and the stretch is read again", () => {
+    const s = begun();
+    s.append(B1, filler(600_000), after());
+    seam.ledger = () => { seam.record = () => "busy"; };
+    const r = s.query(7);
+    expect(r.boundaries).toMatchObject({ status: "written", written: 1, attempt: 1, cursor: "not written" });
+    expect(formatOf(r)).toContain("1 written; the newest begins");
+    expect(formatOf(r)).toContain("the cursor could not be moved, so the next call reads this stretch again");
+  });
 
   it.each([[1880, 120], [1200, 300]])("g: a stamp with the clock at %i of 2000 ms waits for the ledger's lock at most %i ms", (reached, wait) => {
     const s = session().bind();
@@ -566,12 +612,48 @@ describe("the record beside the ledger", () => {
     expect(s.cursor()).toEqual(cursor);
   });
 
-  it("36: the cursor's move does not raise the revision: a sample computed before it is still accepted", () => {
+  it.each([
+    ["a query, the cursor at the last look's end", 1, false],
+    ["a query, no cursor yet", 1, true],
+    ["the hook, no cursor yet", 2, true],
+  ])("25: a real SessionEnd while %s waits for the lock: nothing of the session comes back", (who, write, bare) => {
+    const s = begun();
+    if (bare) s.edit((i) => ({ ...i, boundaryCursor: null }));
+    s.mark(4);
+    s.append(B1, filler(1000), after());
+    const file = join(s.root, ".story", "telemetry", "presence", `${presenceFileBase(SID)}.json`);
+    /** A write of the same content is another file. */
+    const record = () => ({ ...readPresenceRecord(s.root, SID)!, file: statSync(file).ino });
+    let ended: ReturnType<typeof record> | null = null;
+    beforeWrite(write, () => {
+      runPresenceHook({ hook_event_name: "SessionEnd", session_id: SID, cwd: s.root, reason: "exit" }, new Date(ms(7)));
+      ended = record();
+      expect(s.marks()).toHaveLength(1);
+    });
+    const r = who.startsWith("the hook") ? s.hook(8) : s.query(8);
+    expect(r.boundaries).toMatchObject({ status: "session ended", cursor: null });
+    expect(ended).toMatchObject({ endedAt: at(7), sessionIntel: null });
+    expect(record()).toEqual(ended);
+    expect(s.marks()).toHaveLength(1);
+    expect(s.ledger()).toEqual([]);
+  });
+
+  it("36: another caller moves the cursor between a sample and its write: the sample is accepted, the cursor stays the other's", () => {
     const s = begun();
     const rev = s.intel().revision;
     s.append(filler(600_000), after());
-    s.query(7);
-    expect(s.cursor()!.offset).toBe(s.size());
+    const seenTo = s.size();
+    let theirs: SessionIntelBoundaryCursor | null = null;
+    beforeWrite(2, () => {
+      s.append(filler(1000));
+      s.hook(6.9);
+      theirs = s.cursor();
+    });
+    expect(s.query(7)).toMatchObject({ usable: true, presence: "persisted" });
+    expect(theirs).toMatchObject({ offset: s.size() });
+    expect(s.size()).toBeGreaterThan(seenTo);
+    expect(s.cursor()).toEqual(theirs);
+    expect(s.intel().lastSample).toMatchObject({ sampledAt: at(7), observation: { consumedOffset: seenTo } });
     expect(s.intel().revision).toBe(rev);
   });
 
@@ -620,7 +702,9 @@ describe("giving up", () => {
     s.append(B1, filler(600_000), B2, filler(600_000), after());
     s.edit((i) => ({ ...i, boundaryCursor: { ...i.boundaryCursor!, tries: 19 } }));
     seam.ledger = () => { seam.record = () => "busy"; };
-    expect(s.prompt(8).boundaries).toMatchObject({ status: "written", attempt: 20, cursor: "not written" });
+    const r = s.prompt(8).boundaries!;
+    expect(r).toMatchObject({ status: "written", attempt: 20, cursor: "not written" });
+    expect(describeBoundaryReport(r)).toContain("the cursor could not be moved, so the next call reads what stands behind the first compaction again");
     expect(times(s)).toEqual([at(5), at(6)]); // BETWEEN
     expect(s.cursor()).toMatchObject({ offset: behind, tries: 0 });
     Object.assign(seam, { record: null, ledger: null });
@@ -628,6 +712,15 @@ describe("giving up", () => {
     expect(s.prompt(9).boundaries!.status).toBe("unchanged");
     expect(s.ledgerBytes()).toBe(bytes);
     expect(s.cursor()).toMatchObject({ offset: s.size(), tries: 0 });
+  });
+
+  it("27: the second write of the twentieth attempt throws: the ledger's outcome stands and nothing is given up", () => {
+    const s = begun();
+    s.append(B1, filler(600_000), B2, filler(600_000), after());
+    s.edit((i) => ({ ...i, boundaryCursor: { ...i.boundaryCursor!, tries: 19 } }));
+    seam.ledger = () => { seam.record = () => { throw new Error("no record"); }; };
+    expect(s.prompt(8).boundaries).toMatchObject({ status: "written", written: 2, attempt: 20, givenUp: null, cursor: "not written" });
+    expect(times(s)).toEqual([at(5), at(6)]);
   });
 
   it("27: another caller begins with the next boundary inside the twentieth attempt: its count stays", () => {
@@ -769,6 +862,28 @@ describe("30: a cursor that cannot be used", () => {
     expect(s.cursor()).toMatchObject({ tries: 0 });
   });
 
+  it("the last 4 MiB begin exactly with the boundary's record: it is found", () => {
+    const s = session().bind();
+    s.append(filler(100_000), B1, filler(4 * MIB - Buffer.byteLength(B1) - 1));
+    s.hook(7);
+    expect(times(s)).toEqual([at(5)]);
+  });
+
+  it("the last 4 MiB begin inside a line whose rest reads like a boundary: it is none", () => {
+    const s = session().bind();
+    s.append(filler(100_000), `{"type":"attachment","text":"${B1}`, filler(4 * MIB - Buffer.byteLength(B1) - 1));
+    expect(s.hook(7).boundaries).toMatchObject({ status: "none", readBytes: 4 * MIB, passedOverBytes: 0 });
+    expect(s.ledger()).toEqual([]);
+  });
+
+  it("a stored cursor inside a line at the very start of the file is none: the first record is read", () => {
+    const s = session([B1, after()]).bind();
+    const st = statSync(s.transcript);
+    s.edit((i) => ({ ...i, boundaryCursor: { offset: 0, sha256: createHash("sha256").digest("hex"), incarnation: `${st.dev}:${st.ino}`, insideLine: true, model: null, tries: 0 } }));
+    expect(s.hook(7).boundaries).toMatchObject({ status: "written", restarted: "there is none yet" });
+    expect(times(s)).toEqual([at(5)]);
+  });
+
   it("the old model is not carried into another file", () => {
     const s = session([assistantRecord({ ts: at(1), model: "claude-a-1", read: 9 })]).bind();
     s.hook(2);
@@ -906,6 +1021,106 @@ describe("19: a new process on an old transcript", () => {
   });
 });
 
+describe("the transcript is rewritten in place during the call", () => {
+  /** Everything from `keep` on is another text now, in the same file. */
+  function rewrite(s: Session, keep: number, ...parts: string[]): void {
+    truncateSync(s.transcript, keep);
+    s.append(...parts);
+  }
+  /** Once, behind the first read that `which` names. */
+  function behindRead(which: (position: number, length: number) => boolean, fn: () => void): void {
+    seam.read = (position, length) => {
+      if (!which(position, length)) return;
+      seam.read = null;
+      fn();
+    };
+  }
+
+  it.each([
+    ["behind the tail's read", false, {}],
+    ["inside the tail's read", true, {}],
+    ["inside a full read", true, { full: true }],
+  ])("%s: the boundary that is gone resets nothing and is recorded nowhere", (_name, inside, more) => {
+    const s = begun();
+    const from = s.size();
+    const before = s.intel();
+    s.append(B1, after());
+    const change = () => rewrite(s, from, filler(20_000), after(7));
+    if (inside) behindRead((position, length) => position === 0 && length === s.size(), change);
+    else seam.tailDone = () => { seam.tailDone = null; change(); };
+    expect(s.query(8, more).boundaries).toMatchObject({ status: "none", cursor: null });
+    expect(s.size()).toBeGreaterThan(from + 20_000);
+    expect(s.ledger()).toEqual([]);
+    expect(s.intel()).toMatchObject({ lastBoundaryAt: null, epoch: before.epoch, boundaryCursor: { offset: s.size(), tries: 0 } });
+  });
+
+  it("behind the look back at the last 4 MiB: a boundary that only it saw resets nothing", () => {
+    const s = begun();
+    s.append(filler(5 * MIB));
+    const behind = s.size();
+    s.append(B2, filler(600_000), after());
+    beforeWrite(1, () => rewrite(s, behind, filler(700_000), after(7)));
+    expect(s.query(8).boundaries).toMatchObject({ status: "none", readBytes: 4 * MIB });
+    expect(s.intel().lastBoundaryAt).toBeNull();
+  });
+
+  // What the scan parsed is gone; what stands in its place has a boundary the scan never saw.
+  it.each([["behind the stretch's first byte", false], ["in front of the stretch, with the end as it was", true]])("inside the forward read, %s: the look is void and the next caller finds the new boundary", (_name, front) => {
+    const s = begun();
+    const from = s.size();
+    const cursor = s.cursor();
+    s.append(filler(600_000), after());
+    const size = s.size();
+    behindRead((position, length) => position > 0 && length >= size - from && length < size - from + 100, () => {
+      if (!front) return rewrite(s, from, B2, filler(700_000), after(7));
+      const text = readFileSync(s.transcript);
+      writeFileSync(s.transcript, Buffer.concat([Buffer.from(`${B2}\n`), Buffer.from(filler(size - 500 - Buffer.byteLength(B2) - 1)), text.subarray(size - 500)]));
+    });
+    expect(s.query(8).boundaries).toMatchObject({ status: "transcript not read" });
+    expect(seam.read).toBeNull();
+    expect(s.cursor()).toEqual(cursor); // BETWEEN
+    s.query(9);
+    expect(times(s)).toEqual([at(6)]);
+  });
+
+  it("between the check of the cursor and the read from it: the look is void and the next caller begins anew", () => {
+    const s = begun();
+    const from = s.size();
+    const cursor = s.cursor();
+    s.append(filler(600_000), after());
+    behindRead((position, length) => position === from - 64 && length === 64, () => rewrite(s, 0, B2, filler(700_000 + from), after(7)));
+    expect(s.query(8).boundaries).toMatchObject({ status: "transcript not read" });
+    expect(s.cursor()).toEqual(cursor); // BETWEEN
+    expect(s.query(9).boundaries!.restarted).toMatch(/others now/);
+    expect(times(s)).toEqual([at(6)]);
+  });
+});
+
+describe("the count of compactions the ledger does not hold yet", () => {
+  it("one written between the reconciliation and the second scan is counted with the one before it", () => {
+    const s = begun();
+    s.append(B1, after(5.5));
+    seam.tailCalls = 0;
+    seam.tail = (call) => { if (call === 2) s.append(B2, after(6.5)); };
+    expect(s.query(7).unrecordedBoundaries).toBe(2);
+  });
+
+  it("one in front of the tail is counted also when the record could not be written", () => {
+    const s = begun();
+    s.append(B1, filler(600_000), after());
+    beforeWrite(1, () => "busy");
+    expect(s.query(7)).toMatchObject({ unrecordedBoundaries: 1, boundaries: { status: "not reconciled" } });
+  });
+
+  it("one that is no longer in the file is not counted", () => {
+    const s = begun();
+    const from = s.size();
+    s.append(B1, filler(600_000), after());
+    beforeWrite(1, () => { truncateSync(s.transcript, from); s.append(after()); });
+    expect(s.query(7).unrecordedBoundaries).toBe(0);
+  });
+});
+
 describe("33: several callers at once", () => {
   /** What another caller leaves in the record between this one's look and its write. */
   const replace = (s: Session, change: (c: SessionIntelBoundaryCursor) => SessionIntelBoundaryCursor) =>
@@ -944,8 +1159,15 @@ describe("33: several callers at once", () => {
   it("c: the cursor is replaced between the ledger's write and the second write: the entry stands, and so does the other's count", () => {
     const s = begun();
     s.append(B1, filler(600_000), after());
-    seam.ledger = () => replace(s, (c) => ({ ...c, tries: 7 }));
+    let entries = -1;
+    seam.ledger = () => {
+      beforeWrite(1, () => {
+        entries = s.ledger().length;
+        replace(s, (c) => ({ ...c, tries: 7 }));
+      });
+    };
     const r = s.query(7);
+    expect(entries).toBe(1); // BETWEEN
     expect(r.boundaries).toMatchObject({ status: "written", cursor: "moved" });
     expect(formatOf(r)).toContain("moved by another caller");
     expect(times(s)).toEqual([at(5)]);
@@ -989,13 +1211,45 @@ describe("33: several callers at once", () => {
 });
 
 describe("real processes", () => {
-  async function start(s: Session, name: string, m: number, kill = "", barrier = ""): Promise<{ ready: string; done: Promise<NodeJS.Signals | null> }> {
+  type End = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
+  interface Worker { readonly ready: string; readonly done: Promise<End>; readonly child: ChildProcess }
+  const started: Worker[] = [];
+  afterEach(async () => {
+    const all = started.splice(0);
+    for (const w of all) w.child.kill("SIGKILL"); // one that has ended already takes no signal
+    await Promise.all(all.map((w) => w.done));
+  });
+
+  function start(s: Session, name: string, m: number, kill = "", barrier = ""): Worker {
     const ready = join(s.base, `${name}.ready`);
     const worker = join(process.cwd(), "test", "core", "fixtures", "boundary-cursor-worker.ts");
-    const child = spawn(process.execPath, ["--import", "tsx", worker, s.root, s.transcript, SID, String(ms(m)), kill, ready, barrier], { stdio: "ignore", env: process.env });
-    const done = new Promise<NodeJS.Signals | null>((resolve) => child.once("exit", (_c, signal) => resolve(signal)));
-    return { ready, done };
+    const child = spawn(process.execPath, ["--import", "tsx", worker, s.root, s.transcript, SID, String(ms(m)), kill, ready, barrier], { stdio: "ignore", env: { ...process.env, HOME: home } });
+    const done = new Promise<End>((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+      child.once("error", () => resolve({ code: -1, signal: null }));
+    });
+    const w = { ready, done, child };
+    started.push(w);
+    return w;
   }
+
+  /** Until every worker stands at the barrier. One that ends before that, or 30 seconds, is an error. */
+  async function allReady(workers: readonly Worker[]): Promise<void> {
+    let early: End | null = null;
+    for (const w of workers) void w.done.then((end) => { early ??= end; });
+    const until = Date.now() + 30_000;
+    while (!workers.every((w) => existsSync(w.ready))) {
+      if (early !== null) throw new Error(`a worker ended before it was ready: ${JSON.stringify(early)}`);
+      if (Date.now() > until) throw new Error("a worker was not ready in time");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+
+  it("a worker that ends before it is ready is an error of the row, not a wait without an end", async () => {
+    const s = begun();
+    const barrier = join(s.base, "go");
+    await expect(allReady([start(s, "p", 7, "", barrier), start(s, "q", 7, "before-ready", barrier)])).rejects.toThrow('ended before it was ready: {"code":1,"signal":null}');
+  }, 60_000);
 
   /** A killed process leaves the lock it held; 30 seconds later anyone may take it. */
   function releaseDeadLocks(s: Session): void {
@@ -1009,7 +1263,7 @@ describe("real processes", () => {
     const s = begun();
     const from = s.size();
     s.append(B1, filler(600_000), after());
-    expect(await (await start(s, "k", 7, kill)).done).toBe("SIGKILL");
+    expect(await start(s, "k", 7, kill).done).toEqual({ code: null, signal: "SIGKILL" });
     expect(s.ledger()).toHaveLength(entries); // BETWEEN
     expect(s.cursor()).toMatchObject({ offset: from, tries });
     const bytes = s.ledgerBytes();
@@ -1022,17 +1276,25 @@ describe("real processes", () => {
     expect(s.cursor()).toMatchObject({ offset: s.size(), tries: 0 });
   }, 60_000);
 
-  it("33e: two processes released together: one entry, the cursor at the end", async () => {
+  it("33e: two processes released together: one entry, and the cursor where their reports say", async () => {
     const s = begun();
+    const from = s.size();
     s.append(B1, filler(600_000), after());
     const barrier = join(s.base, "go");
-    const both = await Promise.all([start(s, "p", 7, "", barrier), start(s, "q", 7, "", barrier)]);
-    while (!both.every((b) => existsSync(b.ready))) await new Promise((r) => setTimeout(r, 5));
+    const both = [start(s, "p", 7, "", barrier), start(s, "q", 7, "", barrier)];
+    await allReady(both);
     writeFileSync(barrier, "go");
-    expect(await Promise.all(both.map((b) => b.done))).toEqual([null, null]);
-    expect(s.ledger()).toHaveLength(1);
+    expect(await Promise.all(both.map((b) => b.done))).toEqual([{ code: 0, signal: null }, { code: 0, signal: null }]);
+    const reports = both.map((b) => JSON.parse(readFileSync(`${b.ready}.out`, "utf-8")) as BoundaryReport);
+    // BETWEEN: whoever finds a lock held, or the cursor moved, leaves the work to the one that holds it.
+    expect(reports.filter((r) => r.status === "written"), JSON.stringify(reports)).toHaveLength(1);
+    expect(times(s)).toEqual([at(5)]);
+    expect(s.cursor()).toMatchObject(reports.some((r) => r.cursor === "settled")
+      ? { offset: s.size(), tries: 0 }
+      : { offset: from, tries: Math.max(...reports.map((r) => r.attempt)) });
+    const bytes = s.ledgerBytes();
     s.prompt(8);
-    expect(s.ledger()).toHaveLength(1);
+    expect(s.ledgerBytes()).toBe(bytes);
     expect(s.cursor()).toMatchObject({ offset: s.size(), tries: 0 });
   }, 60_000);
 });
@@ -1093,6 +1355,38 @@ describe("35: a session in a worktree", () => {
     expect(s.prompt(7, { clock, softBudgetMs: 500 }).boundaries).toMatchObject({ status: "written", cursor: "settled" });
     expect([own(main), own(s.root)]).toEqual([false, true]);
     expect(seam.ledgerWaits).toEqual([0]);
+  });
+
+  it.each([[2000, 0], [1900, 100]])("a stamp with 120 ms left whose routing ends at %i of 2000: it waits %i ms for a held lock, not 120", (reached, wait) => {
+    const { s, main } = inWorktree();
+    for (const root of [main, s.root]) mkdirSync(join(root, ".story", "telemetry", LEDGER_SUBDIR, "boundaries.lock"), { recursive: true });
+    let inStep = false;
+    const clock = () => {
+      if (inStep) return reached;
+      inStep = new Error().stack!.includes("boundary-step");
+      if (inStep) resetLedgerRoutingCache();
+      return inStep ? 1880 : 0;
+    };
+    seam.ledgerWaits = [];
+    s.stamp(7, { clock });
+    expect(seam.ledgerWaits).toEqual([wait]);
+    expect([own(main), own(s.root)]).toEqual([false, false]);
+    expect(s.cursor()!.tries).toBe(1);
+  });
+
+  it("a wait for a held lock never sleeps past its budget", () => {
+    const s = session();
+    const lock = join(s.base, "held.lock");
+    mkdirSync(lock);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const slept: number[] = [];
+    const wait = vi.spyOn(Atomics, "wait").mockImplementation(((_a: unknown, _i: number, _v: number, sleep: number) => {
+      slept.push(sleep);
+      vi.setSystemTime(Date.now() + sleep);
+      return "timed-out";
+    }) as typeof Atomics.wait);
+    try { expect(acquireLock(lock, 12)).toBe(false); } finally { wait.mockRestore(); }
+    expect(slept).toEqual([5, 5, 2]);
   });
 
   it.each([["the ledger's write", 1], ["the second write", 2]])("the time ends inside %s: written, the cursor at the end", (_name, where) => {
@@ -1174,6 +1468,13 @@ describe("41: the ledger's limits are no failure", () => {
     expect(formatOf(r)).toContain("1 written, 1 not kept");
     expect(times(s)).toEqual([at(6)]);
     expect(s.cursor()).toMatchObject({ offset: s.size(), tries: 0 });
+  });
+
+  it("two sessions with a boundary at the same time, room for one: the report says which of them stayed", () => {
+    const s = session();
+    const [a, b] = others(2, () => ({ timestamp: at(5) })) as [LedgerEntry, LedgerEntry];
+    expect(ingestWithReport(s.root, [a, b], 5, 1)).toEqual({ outcome: "written", added: new Set([ledgerKeyOf(a)]), notKept: new Set([ledgerKeyOf(b)]) });
+    expect(s.ledger()).toEqual([a]);
   });
 
   it("an older boundary beside a newer one that is there already", () => {

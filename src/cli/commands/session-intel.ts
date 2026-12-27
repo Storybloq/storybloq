@@ -21,7 +21,7 @@ import { arrangementRuleInForce } from "../../core/session-intel/arrangement-rul
 import { renderUsageAdvisory } from "../../core/session-intel/push.js";
 import { sampleSession, type SessionIntelResult } from "../../core/session-intel/query.js";
 import { authorizeTranscriptPath, locateTranscript } from "../../core/session-intel/transcript-locate.js";
-import { scanTail } from "../../core/session-intel/transcript-scan.js";
+import { placeOf, scanTail } from "../../core/session-intel/transcript-scan.js";
 import type { OwnExclusion } from "../../core/session-intel/types.js";
 import { classifySessionStart, type ClassifyOptions, type SubagentCompactionVerdict, type SubagentHookSignal } from "../../autonomous/subagent-compaction.js";
 
@@ -295,8 +295,8 @@ function startSession(options: SessionIntelStartOptions, work: BoundaryWork): Om
       ?? locateTranscript({ sessionId, cwd: options.cwd ?? process.cwd(), hint: record?.sessionIntel?.transcriptPath ?? null, allowGlob: false, projectsDir: options.projectsDir })?.path
       ?? null;
     const tail = transcriptPath ? scanTail({ path: transcriptPath, sessionId, era: null, revisionSeen: null, epochSince: null }) : null;
-    const caller = { era: "era" in capture ? capture.era : null, tailIncarnation: tail?.observation.incarnation ?? null, authoritative: true };
-    const reconcile = reconcileUnderLock({ root, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], transcriptPath, now, caller }, LIFECYCLE_LOCK_BUDGET_MS);
+    const caller = { era: "era" in capture ? capture.era : null, authoritative: true };
+    const reconcile = reconcileUnderLock({ root, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], tailPlace: tail && placeOf(tail.observation), transcriptPath, now, caller }, LIFECYCLE_LOCK_BUDGET_MS);
     work.add(reconcile, { startedAt, softMs: LIFECYCLE_LOCK_BUDGET_MS, clock, ledgerWaitMs: LEDGER_LOCK_BUDGET_MS });
     return { status: "done", reason: null, capture, reconcile };
   } catch (err) {

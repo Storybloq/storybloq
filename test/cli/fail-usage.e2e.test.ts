@@ -214,12 +214,14 @@ describe("ISS-1189: array-option separator rule is visible in the usage appendix
 });
 
 describe("ISS-1189: text-mode 4 KiB truncation carries an explicit marker", () => {
-  it("a command with a very large options surface still fits under budget with a truncation marker when it wraps", () => {
-    // ruling create's help text is well under 4 KiB already; this asserts the
-    // untruncated case stays clean (no marker) as the negative side of the
-    // truncation contract exercised at the unit level in fail-usage.test.ts.
+  // The two commands with the longest help. Both stay under 4 KiB; this asserts
+  // the untruncated case stays clean (no marker) as the negative side of the
+  // truncation contract exercised at the unit level in fail-usage.test.ts.
+  // ISS-1560: a text shared by many options, such as --commit's, once made both too long.
+  it.each([["ruling", "create"], ["ticket", "update"]])("the usage error of `%s %s` has the command's whole help text, with no truncation marker", (...command) => {
     const dir = newProject("iss1189-no-truncation");
-    const res = run(dir, "ruling", "create");
+    const res = run(dir, ...command);
+    expect(res.out).toContain(`storybloq ${command.join(" ")}`);
     expect(res.out).not.toContain("truncated");
     expect(Buffer.byteLength(res.out, "utf8")).toBeLessThan(4096 + 200);
   });

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  BOARD_GIT_TEXT, COMMIT_VERBS, boardUncommitted, commitVerbKey, parseStatusZ, renderBoardUncommitted,
+  BOARD_GIT_TEXT, COMMIT_PARAM_DESCRIPTION, COMMIT_VERBS, boardUncommitted, commitVerbKey, parseStatusZ, renderBoardUncommitted,
   reportBoardWrite, runGitRaw, stateOf,
 } from "../../src/core/board-git-state.js";
 import { runWithBoardWriteContext, recordBoardTarget } from "../../src/core/board-write-recorder.js";
@@ -209,5 +209,14 @@ describe("board git state module (ISS-1107)", () => {
     // C-v4.1 commit 7: the full sha in the line and the outcome.
     expect(sha).toMatch(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [".story/notes/N-002.json"] }]);
+  });
+});
+
+describe("the commit option's own text (ISS-1560)", () => {
+  // It stands in the help of 78 commands, and a usage error carries a command's whole help in 4 KiB (fail-usage.e2e).
+  it("is 700 bytes at most, and the section of the README it names exists", () => {
+    expect(Buffer.byteLength(COMMIT_PARAM_DESCRIPTION, "utf8")).toBeLessThanOrEqual(700);
+    const section = /README, ([^.]+)\.$/.exec(COMMIT_PARAM_DESCRIPTION)?.[1];
+    expect(readFileSync(new URL("../../README.md", import.meta.url), "utf8")).toContain(`\n### ${section}\n`);
   });
 });

@@ -20,9 +20,13 @@ import { readBoundedRegularFile as readWholeFile } from "./pin-utils.js";
  * failing command all degrade to a stated reason.
  */
 
-/** The one wording of the commit option, shared by the MCP param, the CLI flag and the reference. */
+/**
+ * The commit option's wording on every CLI command that has it. A command's
+ * whole help text goes into its usage error, 4 KiB at most (ISS-1189), so what a
+ * caller need not know before the call stands in the README instead.
+ */
 export const COMMIT_PARAM_DESCRIPTION =
-  "Commit exactly the board file(s) this call wrote, with `git commit --only`: refused if any of those files already has a staged change, and verified to contain only those files. Nothing is staged for it; a new file is only marked (`git add -N`). After a refusal that the call saw to its end the mark is taken back, and the reply says where a mark stays or where that is not known. The branch's reflog names such a commit `commit (storybloq <id>): <subject>`. Two limits: without a usable reflog HEAD is asked, and less can be said after a commit that failed; what another writer stages at one of these files after the last look is replaced by the file on disk. Needs git 2.34 or newer. Default false. Leave it false in a worker seat: the pen commits ledger files (N-109), and with one pen per repo the pen decides when. A git hook in the repository can refuse the commit: the file stays written and uncommitted, and the reply gives the last lines of the hook's output. A writer in another process between this write and the commit is not serialized.";
+  "Commit exactly the board file(s) this call wrote, with `git commit --only`: refused if any of those files already has a staged change, and verified to contain only those files. Nothing is staged for it; a new file is only marked (`git add -N`), and after a refusal the reply says where a mark stays or may stay. Needs git 2.34 or newer. Default false. Leave it false in a worker seat: the pen commits ledger files (N-109), and with one pen per repo the pen decides when. A git hook in the repository can refuse the commit: the file stays written and uncommitted, and the reply gives the last lines of the hook's output. Its limits: README, Committing board writes.";
 
 /**
  * The MCP schema's short form: it repeats on every board write tool, so it

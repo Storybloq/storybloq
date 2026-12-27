@@ -172,6 +172,7 @@ class Harness {
   /** What the Mod asked the client to draw again, each call with its arguments. */
   readonly invalidated: unknown[][] = [];
   failNextInvalidate = false;
+  failNextLog = false;
   readonly store = new Map<string, unknown>();
   private timers: (() => void)[] = [];
   readonly $: any;
@@ -191,7 +192,13 @@ class Harness {
       },
       ui: {
         open: async () => undefined,
-        log: (line: string) => void this.logs.push(line),
+        log: (line: string) => {
+          if (this.failNextLog) {
+            this.failNextLog = false;
+            throw new Error("a hook refused ui.log");
+          }
+          this.logs.push(line);
+        },
         invalidate: (...args: unknown[]) => {
           if (this.failNextInvalidate) {
             this.failNextInvalidate = false;
@@ -689,10 +696,15 @@ describe("ISS-1251: the person's prompt re-opens a pane parked by a narrow start
   });
 });
 
+/** Lets a scan that was asked for list its files and ask for its first redraw; no timer runs. */
+async function listed(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
 /**
- * ISS-1543: a redraw is cosmetic. When the client refuses one, nothing else may be lost with it: not the event, not a
- * tool's result, not the rest of what the hook or the scan does. One row for each place that asks for a redraw; the
- * close hook's is in the block above.
+ * ISS-1543: a refused redraw can leave the pane stale until the client next renders it. Nothing else may be lost with
+ * it: not the event, not a tool's result, not the rest of what the hook or the scan does. One row for each place that
+ * asks for a redraw (the close hook's is in the block above), and one for the scans that come after.
  */
 describe("ISS-1543: a refused redraw costs nothing but the redraw", () => {
   const usage = (tokens: number) => async () => ({ context: { tokens, breakdown: { autoCompactThreshold: 100 } } });
@@ -722,10 +734,6 @@ describe("ISS-1543: a refused redraw costs nothing but the redraw", () => {
     expect(answer).toBe("the client's own answer");
     expect(passed).toHaveLength(1);
     expect(passed[0]).toBe(e);
-  }
-  /** Lets a scan that was asked for list its files and ask for its first redraw; no timer runs. */
-  async function listed(): Promise<void> {
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
   }
   const node = (key: string, placement?: "dock"): any => findUi(h.handlers.get("ui.render")!(h.$, {
     component: "Pane", requestId: PANE_ID, viewport: { columns: 164, rows: 40 },
@@ -850,6 +858,70 @@ describe("ISS-1543: a refused redraw costs nothing but the redraw", () => {
     await h.settle(20);
     expect(inProgress()).toContain('"children":" 61"');
     expect(h.logs).toEqual([]);
+  });
+
+  it("scanning goes on after a refused redraw: the counts follow what a later turn wrote", async () => {
+    h = new Harness();
+    seedLedger(h.fs, "/repo");
+    await h.start("/repo");
+    await listed();
+    h.failNextInvalidate = true;
+    await h.settle();
+    expect(h.failNextInvalidate).toBe(false);
+    const count = (column: string): string => JSON.stringify(node(`${column}-heading`));
+    expect(count("board-inprogress")).toContain('"children":" 1"');
+    expect(count("board-done")).toContain('"children":" 0"');
+    h.fs.addFile("/repo/.story/tickets/T-001.json", ticket("T-001", "complete"));
+    await h.fire("turn.complete", { turnId: "main" });
+    await h.settle();
+    expect(count("board-inprogress")).toContain('"children":" 0"');
+    expect(count("board-done")).toContain('"children":" 1"');
+    expect(h.logs).toEqual([]);
+  });
+});
+
+/**
+ * A listing, a stat or a read that the client refuses does not end a scan: it passes over that one and goes on. What
+ * does end it as failed is a refusal of the line that it logs when the ledger is too large to be kept between sessions.
+ */
+describe("ISS-1543: a scan that fails stops nothing but itself", () => {
+  const FAILED = "storybloq sidebar: a ledger scan did not finish, so the pane may be behind the ledger until a later turn";
+  const TOO_LARGE = "storybloq sidebar: the ledger cache is over 3000000 bytes, so it is not kept between sessions";
+  const column = (h: Harness, key: string): string => JSON.stringify(findUi(JSON.parse(h.render()), key));
+
+  /** A session whose first scan has listed its files and fails once they are read. One long id makes the ledger too large. */
+  async function failing(): Promise<Harness> {
+    const h = new Harness();
+    seedLedger(h.fs, "/repo");
+    h.fs.addFile("/repo/.story/tickets/T-900.json", JSON.stringify({ ...JSON.parse(ticket("T-900", "complete")), blockedBy: ["x".repeat(3_000_000)] }));
+    await h.start("/repo");
+    await listed();
+    h.failNextLog = true;
+    return h;
+  }
+
+  it("a refresh that was asked for while it ran is still made", async () => {
+    const h = await failing();
+    // The scan has listed its files, so only the refresh can find this one.
+    h.fs.addFile("/repo/.story/tickets/T-003.json", ticket("T-003", "inprogress"));
+    await h.fire("turn.complete", { turnId: "main" });
+    await h.settle();
+    expect(h.failNextLog).toBe(false);
+    expect(h.logs).toEqual([FAILED, TOO_LARGE]);
+    expect(column(h, "board-inprogress")).toContain("T-003");
+  });
+
+  it("the scan of a later turn runs, and reads what was written since", async () => {
+    const h = await failing();
+    await h.settle();
+    expect(h.failNextLog).toBe(false);
+    expect(h.logs).toEqual([FAILED]);
+    expect(column(h, "board-inprogress")).toContain("T-001");
+    h.fs.addFile("/repo/.story/tickets/T-001.json", ticket("T-001", "complete"));
+    await h.fire("turn.complete", { turnId: "main" });
+    await h.settle();
+    expect(column(h, "board-inprogress")).not.toContain("T-001");
+    expect(column(h, "board-done")).toContain("T-001");
   });
 });
 

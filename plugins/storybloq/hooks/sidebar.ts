@@ -382,18 +382,18 @@ async function saveCache(dashboard: DashboardState, $: any): Promise<void> {
   }
 }
 /**
-* Asks the client to draw again, and takes a refusal. A redraw is cosmetic:
-* what changed is drawn with the client's next input anyway. Thrown on, the
-* refusal would end the hook or the scan that asked, and with it whatever they
-* still had to do: pass an event on, hand back a tool call's result, read the
-* ledger (ISS-1543). Every redraw of this Mod is asked for here.
+* Asks the client to draw again, and takes a refusal. A refused redraw can
+* leave the display stale until the client next renders the affected
+* component. The hook or scan must still finish: pass its event on, hand back
+* a tool call's result, read the ledger (ISS-1543). Every redraw of this Mod
+* is asked for here.
 */
 function askForRedraw($: any): void {
   try {
     $.ui.invalidate("ui.render");
   }
   catch {
-    // Refused: the next input draws.
+    // Refused: what is drawn stays as it was until the client next renders it.
   }
 }
 /** One guarded line, once: a failing sidebar must not become a chatty one. */

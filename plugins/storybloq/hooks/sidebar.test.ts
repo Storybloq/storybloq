@@ -962,24 +962,22 @@ test("picks up a write made while the first scan was still running", async () =>
   expect(textOf(await h.render(paneEvent()))).toContain("Arrived mid scan");
 });
 
-test("a refused invalidate does not wedge every later scan", async () => {
+test("scanning goes on after a refused redraw", async () => {
   const h = harness(newFixture());
   h.failNextInvalidate = true;
   await h.fire("session.start", START);
   await h.tick();
+  expect(h.failNextInvalidate).toBe(false);
 
-  h.failNextInvalidate = false;
   h.fixture.files[".story/tickets/T-001.json"] = ticketText({ id: "T-001", status: "complete", title: "Working on it" });
   h.fixture.mtimes[".story/tickets/T-001.json"] = 2000;
   await h.fire("turn.complete", {});
   await h.tick();
 
-  // M-STUCK-SCAN: a refusal is taken where the redraw is asked for (ISS-1543),
-  // so it does not reach the scan. What matters is the turn LATER: a detached
-  // scan that leaves its in-flight flag set makes every later request return
-  // early, so this write is never picked up. Asserting the state before the
-  // write would pass under the mutant, because the first scan's queue was
-  // already built and still drains.
+  // A refused redraw is taken where it is asked for (ISS-1543), so it does not
+  // disturb the scan, and the turn LATER still reads this write. That a scan
+  // which FAILS leaves no in-flight flag set (M-STUCK-SCAN) is not tested
+  // here but in test/plugin/sidebar-mod.test.ts.
   expect(headingOf(await h.render(paneEvent()), "board-inprogress")).toBe("In progress 0");
 });
 
@@ -1028,7 +1026,7 @@ test("drops a ticket that left the ledger", async () => {
   expect(headingOf(await h.render(paneEvent()), "board-inprogress")).toBe("In progress 0");
 });
 
-test("runs the refresh that was asked for during a scan that then failed", async () => {
+test("runs the refresh that was asked for during a scan whose redraw was then refused", async () => {
   const h = harness(newFixture());
   // The scan is initialized with its queue built, and nothing has drained.
   await h.fire("session.start", START);
@@ -1041,15 +1039,14 @@ test("runs the refresh that was asked for during a scan that then failed", async
   h.fixture.mtimes[".story/tickets/T-003.json"] = 1500;
   await h.fire("turn.complete", {});
 
-  // The scan now fails at the very end, after its files are read: the pending
-  // request is the only record that a refresh is owed.
   h.failNextInvalidate = true;
   await h.tick();
+  expect(h.failNextInvalidate).toBe(false);
 
-  // M-PENDING-LOST: a failure path that clears the in-flight flags but leaves
-  // the pending flag set strands the request. Later ticks return at once
-  // because no scan is active, so the write waits for a turn that may never
-  // come.
+  // A refused redraw does not disturb the scan (ISS-1543): it finishes, and
+  // the refresh that was asked for while it ran is made. That a scan which
+  // FAILS makes it too (M-PENDING-LOST) is not tested here but in
+  // test/plugin/sidebar-mod.test.ts.
   expect(textOf(await h.render(paneEvent()))).toContain("Arrived mid scan");
 });
 

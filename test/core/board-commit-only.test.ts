@@ -1356,7 +1356,7 @@ describe("what the commit holds", () => {
 /** ISS-1561: what one commit must hold together is compared in that commit, also at a file that it does not change. */
 describe("files that are only right together", () => {
   /** A write of files that are only right together, with the commit option. */
-  async function writeTogether(root: string, files: Record<string, string>) {
+  async function writeTogether(root: string, files: Record<string, string | Buffer>) {
     const { context } = await runWithBoardWriteContext("checkpoint enable", true, async () => {
       for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text);
       recordCommittedTogether(Object.keys(files).map((rel) => join(root, rel)));
@@ -1476,6 +1476,36 @@ describe("files that are only right together", () => {
       expect(verbs()).toEqual([]);
       expect(report.gitCommit![0]).toMatchObject({ outcome: "skipped", paths: [REL] });
       expect(report.gitCommit![0]!.reason).toContain(`${OTHER} could not be compared with HEAD (fatal: no)`);
+    });
+
+    it.each([REL, OTHER])("another writer replaces %s between the two hashes of what the commit is to hold: it holds theirs, and is not called right", async (rel) => {
+      const { root } = await makeProjectRepo();
+      let hashes = 0;
+      stubs.meanwhile = [{ command: "hash-object", before: () => { if (++hashes === 2) writeFileSync(join(root, rel), THEIRS); } }];
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect(git(root, "show", `HEAD:${rel}`)).toBe(THEIRS);
+      const reason = `the commit holds other content than this call recorded at ${rel}`;
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason, paths: [REL, OTHER] }]);
+      expect(report.lines).toContain(`Git: commit verification failed (${reason})`);
+    });
+
+    it.each<readonly [string, Buffer]>([
+      ["is empty", Buffer.alloc(0)],
+      ["holds bytes that are no text", Buffer.from([0xe4, 0x00, 0xff, 0x0a])],
+    ])("one %s: committed as it is", async (_, bytes) => {
+      const { root } = await makeProjectRepo();
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: bytes });
+      expect(execFileSync("git", ["cat-file", "blob", `HEAD:${OTHER}`], { cwd: root }).equals(bytes)).toBe(true);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL, OTHER] }]);
+    });
+
+    it.skipIf(process.getuid?.() === 0)("one cannot be read right before what the commit is to hold is recorded: no commit starts", async () => {
+      const root = await board();
+      const before = headSha(root);
+      stubs.meanwhile = [{ command: "reflog show -n 1 ", before: () => chmodSync(join(root, OTHER), 0o000) }];
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: THEIRS });
+      expect([headSha(root), verbs(), staged(root)]).toEqual([before, [], []]);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: expect.stringMatching(/^what is to be committed could not be recorded \(.*ISS-002\.json/), paths: [REL, OTHER] }]);
     });
 
     it("a second record of the files, without git's filters, fails: no commit starts, and the marks are taken back", async () => {

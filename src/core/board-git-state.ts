@@ -6,6 +6,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { StringDecoder } from "node:string_decoder";
 import { isBoardPath, type BoardTargetKind, type BoardWriteContext } from "./board-write-recorder.js";
 import { OutputEnd } from "./output-end.js";
+import { readBoundedRegularFile as readWholeFile } from "./pin-utils.js";
 
 /**
  * ISS-1107: whether a board write is committed, and which board files are not.
@@ -256,7 +257,7 @@ export interface GitRawResult {
 export interface GitRawOptions {
   readonly timeoutMs?: number;
   readonly maxBytes?: number;
-  readonly input?: string;
+  readonly input?: string | Buffer;
   /** ISS-1544: also keep the end of stderr, for a command whose last lines matter. */
   readonly keepStderrEnd?: boolean;
   /**
@@ -1344,25 +1345,53 @@ async function changedMeanwhile(top: string, read: GitRead, changed: readonly Ta
   return null;
 }
 
-/** The blob ids of these files as they are on disk now, in their order; or why they cannot be said. */
-async function blobIds(read: GitRead, rels: readonly string[], ...how: string[]): Promise<string[] | string> {
-  const hashed = await read(["hash-object", ...how, "--", ...rels]);
+/** The blob ids in git's answer to `hash-object` for this many files; or why they cannot be said. */
+function blobIds(hashed: GitRawResult, count: number): string[] | string {
   const ids = hashed.stdout.split("\n");
-  const whole = hashed.ok && ids.pop() === "" && ids.length === rels.length && ids.every((id) => FULL_ID.test(id));
+  const whole = hashed.ok && ids.pop() === "" && ids.length === count && ids.every((id) => FULL_ID.test(id));
   return whole ? ids : BOARD_GIT_TEXT.notRecorded(hashed.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(hashed));
 }
 
-/** What the commit is to hold: the blob id of each written file, null for a deleted one; or why that cannot be said. */
-async function recordFiles(top: string, read: GitRead, changed: readonly Target[]): Promise<Map<string, string | null> | string> {
+/** The largest file of a set that is read here; git reads no larger attributes file. */
+const SET_FILE_MAX_BYTES = 100 * 1024 * 1024;
+
+/**
+ * What the commit is to hold: the blob id of each written file, null for a deleted one; or why that cannot be said.
+ *
+ * ISS-1561: a file of `set` has two ids that are right, in `together`: as git's filters and line endings make it, and
+ * as it is on disk, because git stores it so where HEAD's version holds carriage returns, although its settings convert
+ * line endings. Both are of the same bytes, which are read once: hashed from the disk one after the other, the second
+ * would be the id of what another writer put there in between, and a commit that holds that would pass for this call's.
+ */
+async function recordFiles(top: string, read: GitRead, changed: readonly Target[], set: ReadonlySet<string>): Promise<{ readonly files: ReadonlyMap<string, string | null>; readonly together: ReadonlyMap<string, readonly string[]> } | string> {
   const wrong = wrongKind(top, changed);
   if (wrong !== null) return wrong;
   const files = new Map<string, string | null>(changed.map((t) => [t.rel, null]));
+  const together = new Map<string, readonly string[]>();
   const written = changed.filter((t) => t.kind !== "delete").map((t) => t.rel);
-  if (written.length === 0) return files;
-  const ids = await blobIds(read, written);
-  if (typeof ids === "string") return ids;
-  written.forEach((rel, i) => files.set(rel, ids[i]!));
-  return files;
+  const bytes = new Map<string, Buffer>();
+  for (const rel of written.filter((path) => set.has(path))) {
+    const held = readWholeFile(join(top, rel), SET_FILE_MAX_BYTES);
+    if (held.status !== "ok" && held.status !== "empty") return BOARD_GIT_TEXT.notRecorded(`${rel}: ${held.reason}`);
+    bytes.set(rel, held.status === "ok" ? held.bytes : Buffer.alloc(0));
+  }
+  for (const [rel, input] of bytes) {
+    const both: string[] = [];
+    for (const how of [["--path", rel], ["--no-filters"]]) {
+      const ids = blobIds(await runGitRaw(top, ["hash-object", ...how, "--stdin"], { input }), 1);
+      if (typeof ids === "string") return ids;
+      both.push(...ids);
+    }
+    files.set(rel, both[0]!);
+    together.set(rel, both);
+  }
+  const others = written.filter((rel) => !bytes.has(rel));
+  if (others.length > 0) {
+    const ids = blobIds(await read(["hash-object", "--", ...others]), others.length);
+    if (typeof ids === "string") return ids;
+    others.forEach((rel, i) => files.set(rel, ids[i]!));
+  }
+  return { files, together };
 }
 
 /**
@@ -1472,15 +1501,10 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
   const branch = symbolic.stdout.trim();
   const newest = unborn ? [] : await branchRecord(read, branch, 1);
   // The last step before the commit, so that what it holds can be compared.
-  const files = await recordFiles(top, read, changed);
-  if (typeof files === "string") return refuse(files);
-  const set = held === null ? [] : changed.filter((t) => t.required).map((t) => t.rel);
-  if (set.length > 0) {
-    // Where HEAD's version of a file holds carriage returns, git stores the file as it is, although its settings convert line endings.
-    const asItIs = await blobIds(read, set, "--no-filters");
-    if (typeof asItIs === "string") return refuse(asItIs);
-    set.forEach((rel, i) => together.set(rel, [files.get(rel) ?? "", asItIs[i]!]));
-  }
+  const recorded = await recordFiles(top, read, changed, new Set(held === null ? [] : changed.filter((t) => t.required).map((t) => t.rel)));
+  if (typeof recorded === "string") return refuse(recorded);
+  const { files } = recorded;
+  for (const [rel, ids] of recorded.together) together.set(rel, ids);
 
   const label = `commit (storybloq ${randomBytes(8).toString("hex")})`;
   const commit = await writes.run(["commit", "--only", "-m", subject, "--", ...paths], BOARD_GIT_TEXT.commitNotEnded, {
@@ -1636,16 +1660,51 @@ export interface HeadNotChecked {
   readonly notChecked: string;
 }
 
+/** The environment variables that point git somewhere other than discovery from the cwd. */
+export const GIT_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] as const;
+
+/** The nearest `.git` entry in this folder or one above it, of any kind and not followed. */
+export function nearestDotGit(start: string): { kind: "found"; path: string } | { kind: "none" } | { kind: "error"; detail: string } {
+  let dir = resolve(start);
+  for (;;) {
+    const candidate = join(dir, ".git");
+    try {
+      lstatSync(candidate);
+      return { kind: "found", path: candidate };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return { kind: "error", detail: `could not inspect ${candidate}: ${code ?? String(err)}` };
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return { kind: "none" };
+    dir = parent;
+  }
+}
+
+/**
+ * ISS-1561: whether this folder is in no repository, after git found none
+ * there. Git ends with 128 for that, and for a repository that it cannot use,
+ * in its own words, which depend on its version and language. So the disk
+ * decides: there is none where nothing names one, no `.git` entry on the way up
+ * from where the folder really is, and no variable in git's environment. An
+ * entry that cannot be looked at counts as one.
+ */
+function inNoRepository(dir: string, found: GitRawResult): boolean {
+  const env = reportGitEnv.getStore() ?? process.env;
+  if (found.code !== 128 || GIT_LOCATION_ENV.some((name) => env[name] !== undefined)) return false;
+  return nearestDotGit(dirname(realPathOf(join(dir, ".git")))).kind === "none";
+}
+
 /**
  * ISS-1561: for a set of files in one folder. Null when HEAD holds all of
- * them, or when git says that there is no repository; a git that could not say
- * is not that. `written` are the files of the current call: its own report
- * tells about those, but a command for the whole set names them too.
+ * them, or when there is no repository; a git that could not say is not that.
+ * `written` are the files of the current call: its own report tells about
+ * those, but a command for the whole set names them too.
  */
 export async function filesNotInHead(dir: string, names: readonly string[], message: string, written: ReadonlySet<string>): Promise<FilesNotInHead | HeadNotChecked | null> {
   const found = await runGitRaw(dir, ["rev-parse", "--show-toplevel"]);
   if (!found.ok) {
-    if (isNotARepository(found)) return null;
+    if (inNoRepository(dir, found)) return null;
     return { notChecked: BOARD_GIT_TEXT.headNotChecked(names.map((name) => projectRelative(join(dir, name))).join(", "), failureDetail(found)) };
   }
   const repo = found.stdout.replace(/\n$/, "");
@@ -1666,15 +1725,16 @@ export async function filesNotInHead(dir: string, names: readonly string[], mess
 
 /**
  * ISS-1561: such a command takes every file as it is on disk. So there is none
- * while the index holds another change of one of them, which would be gone,
- * while one is no regular file or could not be compared, or while git was told
- * to pass over one and would not take it.
+ * while the index holds another change of one of them, which would be gone, or
+ * git's answer about that is not whole, while one is no regular file or could
+ * not be compared, or while git was told to pass over one and would not take it.
  */
 async function commitByHand(repo: string, set: readonly { readonly path: string; readonly why: NotInHead | null }[], message: string): Promise<CommitByHand> {
   const all = forShell(set.map((f) => f.path));
   const status = await runGitRaw(repo, ["status", "--porcelain=v1", "-z", "--no-renames", "-uall", "--ignored=matching", "--", ...set.map((f) => f.path)]);
-  const { entries } = parseStatusZ(status.stdout, status.truncated);
-  const blocked = status.ok ? [] : [BOARD_GIT_TEXT.statusUnread(failureDetail(status))];
+  const { entries, incomplete } = parseStatusZ(status.stdout, true);
+  const whole = status.ok && !incomplete;
+  const blocked = whole ? [] : [BOARD_GIT_TEXT.statusUnread(status.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(status))];
   let passedOver = 0;
   const untracked: string[] = [];
   const ignored: string[] = [];
@@ -1685,7 +1745,7 @@ async function commitByHand(repo: string, set: readonly { readonly path: string;
     else if (rows.some((xy) => !" ?!".includes(xy[0]!))) blocked.push(BOARD_GIT_TEXT.stagedThere(path));
     else if (rows.includes("!!")) ignored.push(path);
     else if (rows.includes("??")) untracked.push(path);
-    else if (why !== null && status.ok && rows.length === 0) {
+    else if (why !== null && whole && rows.length === 0) {
       blocked.push(`${path} ${BOARD_GIT_TEXT.unseenChange(why.reason)}`);
       passedOver += 1;
     }

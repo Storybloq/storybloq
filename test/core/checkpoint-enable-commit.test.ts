@@ -395,6 +395,46 @@ describe("the attributes file is published under its name, never written through
     expect(porcelain(root, ".story")).toEqual([]);
   });
 
+  const RULE = "notes/*.json text\n";
+
+  it("another hand adds a rule after the new text was made: the file has the rule, and the block after it", async () => {
+    const root = await teamBoard();
+    const before = read(root, ATTRIBUTES);
+    let looks = 0;
+    await enableWith(root, () => { if (++looks === 1) appendFileSync(join(root, ATTRIBUTES), RULE); });
+    expect(read(root, ATTRIBUTES).startsWith(before + RULE)).toBe(true);
+    expect(hasCheckpointGitattributes(join(root, ".story"))).toBe(true);
+    expect(looks).toBe(2);
+    expect(stored(root).checkpointEnable?.step).toBe("complete");
+    expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+    expect(porcelain(root, ".story")).toEqual([]);
+  });
+
+  it("another hand adds a rule each time: enable stops, both rules are there, and the next enable finishes it", async () => {
+    const root = await teamBoard();
+    const theirs = read(root, ATTRIBUTES) + RULE + RULE;
+    const before = { head: headSha(root), schemaVersion: stored(root).schemaVersion };
+    const reply = await enableWith(root, () => appendFileSync(join(root, ATTRIBUTES), RULE)).then(({ output }) => output, (err: Error) => err.message);
+    expect(reply).toBe("Stopped before the merge rules were written: another writer changed .story/.gitattributes twice while its new text was made. Wait until that writer is done, then run this command again: it finishes what this run has begun.");
+    expect(read(root, ATTRIBUTES)).toBe(theirs);
+    expect({ head: headSha(root), schemaVersion: stored(root).schemaVersion }).toEqual(before);
+    expect(stored(root).checkpointEnable?.step).toBe("attributes");
+    await enable(root);
+    expect(read(root, ATTRIBUTES).startsWith(theirs)).toBe(true);
+    expect(hasCheckpointGitattributes(join(root, ".story"))).toBe(true);
+    expect(stored(root).checkpointEnable?.step).toBe("complete");
+  });
+
+  it("another hand adds a line that is not UTF-8 text after the new text was made: enable stops, and the line is as they wrote it", async () => {
+    const root = await teamBoard();
+    const at = join(root, ATTRIBUTES);
+    const line = Buffer.from("notes/caf\u00e9.json text\n", "latin1");
+    const theirs = Buffer.concat([readFileSync(at), line]);
+    const reply = await enableWith(root, () => appendFileSync(at, line)).then(({ output }) => output, (err: Error) => err.message);
+    expect(reply).toBe("Stopped before the merge rules were written: .story/.gitattributes holds bytes that are not UTF-8 text, and writing it again would change them. Save it as UTF-8, then run this command again: it finishes what this run has begun.");
+    expect(readFileSync(at).equals(theirs)).toBe(true);
+  });
+
   it("another name for the same file keeps its content", async () => {
     const root = await teamBoard();
     const elsewhere = join(root, "attributes-of-another");
@@ -552,6 +592,17 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
       expect(headSha(root)).toBe(before);
     });
 
+    it("another hand staged a file just as it is on disk: no command either, and the entry stays", async () => {
+      const root = await teamBoard();
+      await enable(root, { commit: false });
+      git(root, "add", "--", ATTRIBUTES);
+      const theirs = entry(root);
+      const { output } = await enable(root);
+      expect(output).toBe(`Owner checkpoints are already enabled.\n\n${noCommand(root, differs(CONFIG, ATTRIBUTES), isStaged(ATTRIBUTES), look)}`);
+      expect(byHand(root, output)).toContain(`M  ${ATTRIBUTES}`);
+      expect(entry(root)).toBe(theirs);
+    });
+
     it("the staged file is one that HEAD holds as it is on disk, so the reply does not list it, but the command would name it", async () => {
       const root = await teamBoard();
       await enable(root);
@@ -619,11 +670,11 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
   });
 
   describe("whether HEAD holds the files could not be seen: one line says so and why, and no command", () => {
-    /** The second call on a board without a team, which asks git nothing before that. */
-    async function second(change: (root: string) => void): Promise<{ root: string; md: string; json: Record<string, unknown> }> {
-      const { root } = await makeProjectRepo();
+    /** The second call on a board without a team, which asks git nothing before that. `nested`: the project is in this folder of the repository. */
+    async function second(change: (top: string) => void, nested?: string): Promise<{ root: string; md: string; json: Record<string, unknown> }> {
+      const { top, root } = await makeProjectRepo(nested === undefined ? {} : { nested });
       await enable(root, { commit: false });
-      change(root);
+      change(top);
       const md = (await enable(root)).output;
       return { root, md, json: (JSON.parse((await enable(root, { format: "json" })).output) as { data: Record<string, unknown> }).data };
     }
@@ -638,6 +689,37 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
       expect(md.split("\n")).toHaveLength(3);
       expect(md).not.toMatch(/ run: |not committed/);
       expect(json).toEqual({ status: "already", team: false, commitNotChecked: expect.stringContaining(line) });
+    });
+
+    describe("git cannot use the repository, and ends as it does where there is none", () => {
+      const UNUSABLE: Record<string, (top: string) => void> = {
+        ".git is a file that points to a folder that is not there": (top) => writeFileSync(join(top, ".git"), "gitdir: gone\n"),
+        ".git is a link that points to nothing": (top) => symlinkSync("gone", join(top, ".git")),
+        ".git is an empty folder": (top) => mkdirSync(join(top, ".git")),
+        "there is no .git, and GIT_DIR names a folder that is not there": (top) => { vi.stubEnv("GIT_DIR", join(top, "gone")); },
+      };
+      const [FILE] = Object.keys(UNUSABLE) as [string];
+      const make = (top: string, how: string) => { rmSync(join(top, ".git"), { recursive: true }); UNUSABLE[how]!(top); };
+      const line = `could not check whether HEAD holds ${CONFIG}: fatal: not a git repository`;
+
+      it.each<readonly [string, string, string | undefined]>([
+        ...Object.keys(UNUSABLE).map((how) => [how, "the project's own folder", undefined] as const),
+        [FILE, "a folder above the project", "app"],
+      ])("%s (%s)", async (how, _, nested) => {
+        const { md, json } = await second((top) => make(top, how), nested);
+        expect(md.startsWith(`Owner checkpoints are already enabled.\n\nGit: ${line}`)).toBe(true);
+        expect(md).not.toMatch(/ run: |not committed/);
+        expect(json).toEqual({ status: "already", team: false, commitNotChecked: expect.stringContaining(line) });
+      });
+
+      it("the project is reached through a link: the folders above its real place count", async () => {
+        const { top, root } = await makeProjectRepo({ nested: "app" });
+        await enable(root, { commit: false });
+        make(top, FILE);
+        const link = join(tempDir("links"), "project");
+        symlinkSync(root, link);
+        expect((await enable(link)).output).toContain(`Git: ${line}`);
+      });
     });
 
     it("git cannot compare the one file there is", async () => {

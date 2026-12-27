@@ -1,10 +1,10 @@
-import { readFileSync, writeFileSync, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join, dirname, basename, relative, resolve, sep } from "node:path";
 import { MAX_SUPPORTED_SCHEMA_VERSION } from "./errors.js";
 import { ConfigSchema } from "../models/config.js";
 import { ensureGitignoreEntries, STORY_GITIGNORE_ENTRIES } from "./init.js";
 import { atomicWrite, withProjectLock, writeConfigUnlocked } from "./project-loader.js";
-import { notRegularFile } from "./board-git-state.js";
+import { GIT_LOCATION_ENV, nearestDotGit, notRegularFile } from "./board-git-state.js";
 import { CliValidationError } from "./cli-validation-error.js";
 import { readBoundedRegularFile } from "./pin-utils.js";
 import { execFile, execFileSync } from "node:child_process";
@@ -145,8 +145,8 @@ export const JOURNEY_BLOCK_BEGIN = "# storybloq-journey-begin";
 export const JOURNEY_BLOCK_END = "# storybloq-journey-end";
 export const JOURNEY_TRACKED_LINES: readonly string[] = ["journeys/*.json merge=binary"];
 
-/** The largest attributes file git reads; it leaves out one that is larger. */
-const ATTRIBUTES_MAX_BYTES = 100 * 1024 * 1024;
+/** The largest attributes file git reads: it leaves out one of 100 MiB (measured with git 2.45.1 and 2.54.0). */
+const ATTRIBUTES_MAX_BYTES = 100 * 1024 * 1024 - 1;
 
 /**
  * ISS-1561: why the merge rules cannot go into `.story/.gitattributes`, and
@@ -167,21 +167,43 @@ export function attributesFileProblem(storyDir: string): string | null {
  * published as the other board files are (`atomicWrite`: a new file beside it,
  * renamed over the name), so what a link points to is neither read nor
  * written. Returns whether the file changed. `beforeLastLook` is a test seam.
+ *
+ * The commands that write it hold the project's lock, so they do not undo each
+ * other. That lock does not bind an editor or git: right before the new text is
+ * published the file is read again, and where it is not what the text was made
+ * of, the text is made of what is there now, once. What is saved between that
+ * last look and the rename is lost: no rename depends on what is there.
+ *
+ * A file with bytes that are not UTF-8 is not written again, for they would
+ * come back changed, in lines that are not ours. With the rules in place there
+ * is nothing to write, and such a file is left as it is.
  */
 async function rewriteAttributes(storyDir: string, next: (existing: string) => string, beforeLastLook?: () => Promise<void>): Promise<boolean> {
   const filePath = join(storyDir, ".gitattributes");
   const stop = (problem: string) =>
     new CliValidationError("conflict", `Stopped before the merge rules were written: ${problem}, then run this command again: it finishes what this run has begun.`);
-  const held = readBoundedRegularFile(filePath, ATTRIBUTES_MAX_BYTES);
-  if (held.status === "unreadable") throw stop(attributesFileProblem(storyDir) ?? `.story/.gitattributes could not be read (${held.reason}). Make it readable`);
-  const existing = held.status === "ok" ? held.bytes.toString("utf-8") : "";
-  const text = next(existing);
-  if (text === existing) return false;
-  await beforeLastLook?.();
-  const problem = attributesFileProblem(storyDir);
-  if (problem !== null) throw stop(problem);
-  await atomicWrite(filePath, text);
-  return true;
+  const look = (): Buffer => {
+    const held = readBoundedRegularFile(filePath, ATTRIBUTES_MAX_BYTES);
+    if (held.status === "unreadable") throw stop(attributesFileProblem(storyDir) ?? `.story/.gitattributes could not be read (${held.reason}). Make it readable`);
+    return held.status === "ok" ? held.bytes : Buffer.alloc(0);
+  };
+  let held = look();
+  for (let tries = 0; tries < 2; tries++) {
+    const existing = held.toString("utf-8");
+    const text = next(existing);
+    if (text === existing) return false;
+    if (!Buffer.from(existing, "utf-8").equals(held)) throw stop(".story/.gitattributes holds bytes that are not UTF-8 text, and writing it again would change them. Save it as UTF-8");
+    const size = Buffer.byteLength(text, "utf-8");
+    if (size > ATTRIBUTES_MAX_BYTES) throw stop(`.story/.gitattributes would have ${size} bytes with them, and git reads no attributes file of more than ${ATTRIBUTES_MAX_BYTES} bytes. Make it smaller`);
+    await beforeLastLook?.();
+    const now = look();
+    if (now.equals(held)) {
+      await atomicWrite(filePath, text);
+      return true;
+    }
+    held = now;
+  }
+  throw stop("another writer changed .story/.gitattributes twice while its new text was made. Wait until that writer is done");
 }
 
 /**
@@ -509,12 +531,15 @@ export async function teamSetup(root: string): Promise<SetupResult> {
   const gitRoot = await findGitRoot(root);
 
   await installMergeDriver(gitRoot);
-  await writeGitattributes(storyDir);
-  // A rewritten managed block must not end up after the checkpoint block:
-  // a ledger that has one keeps it last.
-  // T-572: the journey safety block, unconditionally, BEFORE the checkpoint block, which must stay last.
-  await writeJourneyGitattributes(storyDir);
-  if (mentionsCheckpointBlock(storyDir)) await writeCheckpointGitattributes(storyDir);
+  // ISS-1561: under the lock that `checkpoint enable` holds when it writes this file.
+  await withProjectLock(root, { strict: false }, async () => {
+    await writeGitattributes(storyDir);
+    // A rewritten managed block must not end up after the checkpoint block:
+    // a ledger that has one keeps it last.
+    // T-572: the journey safety block, unconditionally, BEFORE the checkpoint block, which must stay last.
+    await writeJourneyGitattributes(storyDir);
+    if (mentionsCheckpointBlock(storyDir)) await writeCheckpointGitattributes(storyDir);
+  });
   await writeLocalCheckpointAttributes(gitRoot, storyDir);
   const overrides = registrationOverrides(gitRoot);
   if (overrides.length > 0) {
@@ -780,9 +805,6 @@ function gitErrorDetail(err: unknown): string {
   return stderr || e.message || String(err);
 }
 
-/** The environment variables that point git somewhere other than discovery from the cwd. */
-export const GIT_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] as const;
-
 /**
  * T-486 A9-1: whether `root` is in a git work tree. "none" only for a
  * verified ordinary directory: no `.git` entry of any type (directory,
@@ -817,23 +839,6 @@ export function gitWorkTreeState(
   if (dotGit.kind === "found") return { kind: "error", detail: `git rejects the repository at ${dotGit.path}: ${failure}` };
   if (status === 128 && /not a git repository/.test(failure)) return { kind: "none" };
   return { kind: "error", detail: `git could not tell whether ${root} is in a work tree: ${failure}` };
-}
-
-function nearestDotGit(start: string): { kind: "found"; path: string } | { kind: "none" } | { kind: "error"; detail: string } {
-  let dir = resolve(start);
-  for (;;) {
-    const candidate = join(dir, ".git");
-    try {
-      lstatSync(candidate);
-      return { kind: "found", path: candidate };
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return { kind: "error", detail: `could not inspect ${candidate}: ${code ?? String(err)}` };
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return { kind: "none" };
-    dir = parent;
-  }
 }
 
 export interface CheckResult {

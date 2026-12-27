@@ -14,9 +14,9 @@ vi.mock("node:child_process", async (actual) => (await import("../helpers/git-st
 import { expectStubsUsed, resetGitStubs, shortLimits, stubs, writingCommands, type GitStub } from "../helpers/git-stub.js";
 import { limitWhenHookHangs, marked } from "../helpers/board-commit.js";
 import { onEveryGit } from "../helpers/git-versions.js";
-import { boardUncommitted, renderBoardUncommitted, reportBoardWrite, runGitRaw } from "../../src/core/board-git-state.js";
+import { boardUncommitted, filesNotInHead, renderBoardUncommitted, reportBoardWrite, runGitRaw } from "../../src/core/board-git-state.js";
 import { recordBoardTarget, recordCommittedTogether, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
-import { cleanupTempDirs, git, headSha, installHook, isolateGit, makeProjectRepo, porcelain } from "../mcp/board-git-fixtures.js";
+import { cleanupTempDirs, git, headSha, installHook, isolateGit, makeProjectRepo, porcelain, tempDir } from "../mcp/board-git-fixtures.js";
 
 let restoreGit: () => void;
 beforeEach(() => {
@@ -405,12 +405,17 @@ describe("files that are only right together, when git fails or a file changes o
   const CONFIG = ".story/config.json";
   const ATTRIBUTES = ".story/.gitattributes";
 
-  /** A repository that holds both files, and a call that changes the first and leaves the second as HEAD has it. */
-  async function writeTogether(also: Record<string, string> = {}) {
+  /** A repository that holds both files. */
+  async function board(): Promise<string> {
     const { root } = await makeProjectRepo();
     writeFileSync(join(root, ATTRIBUTES), "rules\n");
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "attributes");
+    return root;
+  }
+  /** Such a repository, and a call that changes the first file and leaves the second as HEAD has it. */
+  async function writeTogether(also: Record<string, string> = {}) {
+    const root = await board();
     const files = { [CONFIG]: "{}\n", ...also };
     const { context } = await runWithBoardWriteContext("checkpoint enable", true, async () => {
       for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text);
@@ -440,5 +445,48 @@ describe("files that are only right together, when git fails or a file changes o
     expect(git(root, "ls-tree", "--name-only", "HEAD", "--", ATTRIBUTES)).toBe("");
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason: `${ATTRIBUTES} is deleted there`, paths: [CONFIG, ATTRIBUTES] }]);
     expect(report.lines.at(-1)).toBe(`Git: commit verification failed (${ATTRIBUTES} is deleted there)`);
+  });
+
+  describe("a later call that wrote neither asks whether HEAD holds them", () => {
+    const ask = (root: string) => filesNotInHead(join(root, ".story"), ["config.json", ".gitattributes"], "docs(story): config enabled", new Set());
+
+    it.each<readonly [string, string, (root: string) => void]>([
+      ["what another hand staged at a file that is on disk as HEAD has it, and a command would take the file on disk", ATTRIBUTES, (root) => {
+        const held = readFileSync(join(root, CONFIG), "utf-8");
+        writeFileSync(join(root, CONFIG), "{}\n");
+        git(root, "add", "--", CONFIG);
+        writeFileSync(join(root, CONFIG), held);
+        writeFileSync(join(root, ATTRIBUTES), "new rules\n");
+      }],
+      ["the change of the file itself, which git then seems to pass over", CONFIG, (root) => writeFileSync(join(root, CONFIG), "{}\n")],
+    ])("git status ends well, but its last record is cut, the one that shows %s: no command", async (_, differs, change) => {
+      const root = await board();
+      change(root);
+      const index = git(root, "ls-files", "-s");
+      stubs.list = [{ command: "status --porcelain=v1 -z --no-renames", stdout: (real) => real.slice(0, -1) }];
+      expect(await ask(root)).toEqual({
+        repo: root,
+        files: [{ path: differs, reason: "differs from HEAD" }],
+        blocked: "git status could not be read (its answer is not whole)",
+        inspect: `git status --short -- ${CONFIG} ${ATTRIBUTES}`,
+      });
+      expect(git(root, "ls-files", "-s")).toBe(index);
+    });
+
+    /** A board's folder in no repository, where git ends like this. */
+    async function askNowhere(code: number, stderr: string) {
+      const dir = tempDir("plain");
+      mkdirSync(join(dir, ".story"));
+      stubs.list = [{ command: "rev-parse --show-toplevel", code, stderr }];
+      return ask(dir);
+    }
+
+    it("no repository, and git says so in another language: there is nothing to say", async () => {
+      expect(await askNowhere(128, "fatal: Kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git\n")).toBeNull();
+    });
+
+    it("no repository, but git ended otherwise than for that: it could not be checked", async () => {
+      expect(await askNowhere(1, "fatal: no\n")).toEqual({ notChecked: `could not check whether HEAD holds ${CONFIG}, ${ATTRIBUTES}: fatal: no` });
+    });
   });
 });

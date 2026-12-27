@@ -1,8 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { appendFileSync, chmodSync, constants, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, readlinkSync, existsSync, lstatSync, renameSync, rmSync, symlinkSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
+import { gitAtLeast } from "../helpers/git-versions.js";
+import { withProjectLock } from "../../src/core/project-loader.js";
 import {
   MERGE_DRIVER_VERSION,
   MERGE_DRIVER_NAME,
@@ -19,6 +21,22 @@ import {
 import { STORY_GITIGNORE_ENTRIES } from "../../src/core/init.js";
 import { teamInit } from "../../src/core/team-init.js";
 import { RULING_LIFECYCLE_MIN_CLI_VERSION } from "../../src/core/team-capabilities.js";
+
+/** While `calls` is a list, each call of the file system's two modules is noted there: its name and its first two arguments. Every call is the real one. */
+const files = vi.hoisted(() => {
+  const state = { calls: null as (readonly [name: string, path: string, flags: unknown])[] | null };
+  const noting = (module: Record<string, unknown>) => {
+    const noted = Object.fromEntries(Object.entries(module).map(([name, value]) => [name, typeof value !== "function" || /^[A-Z]/.test(name) ? value
+      : Object.assign((...args: unknown[]) => {
+        state.calls?.push([name, String(args[0]), args[1]]);
+        return (value as (...args: unknown[]) => unknown)(...args);
+      }, value)]));
+    return { ...noted, default: noted };
+  };
+  return { state, noting };
+});
+vi.mock("node:fs", async (actual) => files.noting(await actual()));
+vi.mock("node:fs/promises", async (actual) => files.noting(await actual()));
 
 function createTempGitRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), "team-setup-"));
@@ -263,8 +281,15 @@ describe("ISS-1561: an attributes file that git would not read", () => {
     writeConfig(root, baseConfig());
     const elsewhere = join(root, "attributes-of-another");
     writeFileSync(elsewhere, "theirs\n");
-    PUT[kind]!(join(root, ".story", ".gitattributes"), elsewhere);
+    const at = join(root, ".story", ".gitattributes");
+    PUT[kind]!(at, elsewhere);
+    // The entry itself, for something else could be there under the same name.
+    const entry = () => {
+      const { mode, ino } = lstatSync(at);
+      return { mode, ino, to: kind === "a directory" ? null : readlinkSync(at) };
+    };
     const seen = () => ({
+      entry: entry(),
       config: readFileSync(join(root, ".story", "config.json"), "utf-8"),
       theirs: existsSync(elsewhere) ? readFileSync(elsewhere, "utf-8") : null,
       board: readdirSync(join(root, ".story")).sort(),
@@ -279,6 +304,8 @@ describe("ISS-1561: an attributes file that git would not read", () => {
     expect(seen()).toEqual(before);
   });
 
+  afterEach(() => { files.state.calls = null; vi.unstubAllEnvs(); });
+
   const WRITERS = { "the merge rules": writeGitattributes, "the journey block": writeJourneyGitattributes, "the checkpoint block": writeCheckpointGitattributes };
   it.each(Object.entries(WRITERS).flatMap(([what, write]) => [{ what, write, file: "a file without them" }, { what, write, file: "a file that has them" }]))(
     "the writer of $what neither reads nor writes through a link that is there by then, to $file",
@@ -292,7 +319,11 @@ describe("ISS-1561: an attributes file that git would not read", () => {
       } else writeFileSync(elsewhere, "theirs\n");
       const theirs = readFileSync(elsewhere, "utf-8");
       symlinkSync(elsewhere, at);
+      files.state.calls = [];
       await expect((async () => write(storyDir))()).rejects.toThrow("Stopped before the merge rules were written: .story/.gitattributes is a link");
+      const reached = files.state.calls.filter(([, path]) => path === at || path === elsewhere).map(([name, , flags]) =>
+        name === "openSync" && (Number(flags) & constants.O_NOFOLLOW) !== 0 ? "openSync, which follows no link" : name);
+      expect([...new Set(reached)].sort(), "how the link and its target were reached").toEqual(["lstatSync", "openSync, which follows no link"]);
       expect(readFileSync(elsewhere, "utf-8")).toBe(theirs);
       expect(lstatSync(at).isSymbolicLink()).toBe(true);
     },
@@ -306,6 +337,96 @@ describe("ISS-1561: an attributes file that git would not read", () => {
     await expect((async () => write(storyDir))()).rejects.toThrow(/^Stopped before the merge rules were written: \.story\/\.gitattributes could not be read \(.+\)\. Make it readable, then run this command again: it finishes what this run has begun\.$/);
     chmodSync(at, 0o644);
     expect(readFileSync(at, "utf-8")).toBe("theirs\n");
+  });
+
+  describe("the largest attributes file that git reads", () => {
+    const LARGEST = 104_857_599;
+    let storyDir = "";
+    let at = "";
+    beforeEach(() => {
+      storyDir = createStoryDir(createTempGitRepo());
+      at = join(storyDir, ".gitattributes");
+    });
+    afterEach(() => rmSync(at, { force: true }));
+
+    // Git has this limit since 2.40, and in later corrections of the versions before it.
+    it.runIf(gitAtLeast(2, 40)).each([[LARGEST, "mine"], [LARGEST + 1, "unspecified"]])("git and a file of %i bytes with a rule: %s", (size, merge) => {
+      writeFileSync(at, "tickets/x merge=mine\n");
+      truncateSync(at, size);
+      expect(execFileSync("git", ["check-attr", "merge", "--", ".story/tickets/x"], { cwd: join(storyDir, ".."), encoding: "utf-8", stdio: "pipe" })).toBe(`.story/tickets/x: merge: ${merge}\n`);
+    }, 60_000);
+
+    it("a file that passes it only with the block is refused, and stays as it is; one that just reaches it is not", async () => {
+      await writeCheckpointGitattributes(storyDir);
+      const block = lstatSync(at).size;
+      // It ends with a line, so that nothing but the block is added, and has one character of two bytes.
+      const sized = (size: number) => { writeFileSync(at, ""); truncateSync(at, size - 3); appendFileSync(at, "\u00e9\n"); };
+      let accepted = 0;
+      const stopped = () => { accepted += 1; return Promise.reject(new Error("the size was accepted")); };
+      sized(LARGEST - block + 1);
+      const { ino, mtimeMs } = lstatSync(at);
+      await expect(writeCheckpointGitattributes(storyDir, stopped)).rejects.toThrow(
+        `Stopped before the merge rules were written: .story/.gitattributes would have ${LARGEST + 1} bytes with them, and git reads no attributes file of more than ${LARGEST} bytes. Make it smaller, then run this command again: it finishes what this run has begun.`,
+      );
+      expect(accepted).toBe(0);
+      expect(lstatSync(at)).toMatchObject({ ino, mtimeMs, size: LARGEST - block + 1 });
+      expect(readdirSync(storyDir)).toEqual([".gitattributes"]);
+      sized(LARGEST - block);
+      await expect(writeCheckpointGitattributes(storyDir, stopped)).rejects.toThrow("the size was accepted");
+    }, 60_000);
+  });
+
+  it("team setup holds the project's lock around all it writes there, as checkpoint enable does", async () => {
+    const root = createTempGitRepo();
+    writeConfig(root, baseConfig());
+    const at = join(root, ".story", ".gitattributes");
+    // With a block that must stay last, the file is written three times.
+    await writeCheckpointGitattributes(join(root, ".story"));
+    const before = readFileSync(at, "utf-8");
+    let [taken, free] = [() => {}, () => {}];
+    const isTaken = new Promise<void>((done) => { taken = done; });
+    const isFree = new Promise<void>((done) => { free = done; });
+    const other = withProjectLock(root, { strict: false }, () => { taken(); return isFree; });
+    await isTaken;
+    const setup = teamSetup(root);
+    try {
+      // The last entry of the step before it.
+      await vi.waitFor(() => expect(execFileSync("git", ["config", "--local", "--get", "merge.storybloq-json-v6.name"], { cwd: root, encoding: "utf-8" })).not.toBe(""), { timeout: 20_000, interval: 50 });
+      await new Promise((done) => setTimeout(done, 300));
+      expect(readFileSync(at, "utf-8")).toBe(before);
+    } finally {
+      files.state.calls = [];
+      free();
+    }
+    await Promise.all([other, setup]);
+    const lock = join(root, ".story", ".lock");
+    const steps = files.state.calls.flatMap(([name, path, to]) => name === "rename" && to === at ? ["written"] : name === "unlinkSync" && path === lock ? ["lock given back"] : []);
+    expect(steps.slice(0, 5)).toEqual(["lock given back", "written", "written", "written", "lock given back"]);
+    expect(readFileSync(at, "utf-8").endsWith(before)).toBe(true);
+  }, 30_000);
+
+  it("a board that this version may not write: team setup leaves the file as it is", async () => {
+    vi.stubEnv("STORYBLOQ_VERSION", "1.16.0");
+    const root = createTempGitRepo();
+    writeConfig(root, baseConfig({ team: { enabled: true, minCliVersion: "99.0.0" } }));
+    await expect(teamSetup(root)).rejects.toThrow("99.0.0");
+    expect(existsSync(join(root, ".story", ".gitattributes"))).toBe(false);
+  });
+
+  it("a line that is not UTF-8 text: team setup stops, and the file is as it was; with the rules in place there is nothing to write, and it does not stop", async () => {
+    const root = createTempGitRepo();
+    writeConfig(root, baseConfig());
+    const at = join(root, ".story", ".gitattributes");
+    const line = Buffer.from("notes/caf\u00e9.json text\n", "latin1");
+    writeFileSync(at, line);
+    await expect(teamSetup(root)).rejects.toThrow("Stopped before the merge rules were written: .story/.gitattributes holds bytes that are not UTF-8 text, and writing it again would change them. Save it as UTF-8, then run this command again: it finishes what this run has begun.");
+    expect(readFileSync(at).equals(line)).toBe(true);
+    rmSync(at);
+    await teamSetup(root);
+    const whole = Buffer.concat([line, readFileSync(at)]);
+    writeFileSync(at, whole);
+    await teamSetup(root);
+    expect(readFileSync(at).equals(whole)).toBe(true);
   });
 });
 

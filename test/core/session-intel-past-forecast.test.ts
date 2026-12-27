@@ -26,7 +26,7 @@ import { resolveSessionIntelConfig } from "../../src/core/session-intel/config.j
 import { countEvidence, disproofStanding } from "../../src/core/session-intel/disproof.js";
 import { resetLedgerRoutingCache } from "../../src/core/session-intel/ledger-root.js";
 import { decideFromRecord, finalAllowed, noticeHead, renderNotice, resolveFinal, type FinalAction, type NoticeKind } from "../../src/core/session-intel/policy.js";
-import { applyAssumedReset, applyBoundaryReset, fellPastForecast, healIntel, markCompactPending, persistSample, readPresenceRecord, stampHandover, type HandoverStampObservation, type SampleResolution } from "../../src/core/session-intel/presence-bridge.js";
+import { applyAssumedReset, applyBoundaryReset, fellPastForecast, healIntel, markCompactPending, peekPending, persistSample, readPresenceRecord, reconcileIntel, stampHandover, type HandoverStampObservation, type SampleResolution } from "../../src/core/session-intel/presence-bridge.js";
 import { processEra } from "../../src/core/session-intel/process-era.js";
 import { bannerJson, deliverBanner, guideDirectiveFor, statusPushesFor, tokenPressureBannerFor } from "../../src/core/session-intel/push.js";
 import { sampleSession } from "../../src/core/session-intel/query.js";
@@ -981,17 +981,22 @@ describe("ISS-1541 B7: records written by an older build", () => {
     expect(coverage()).toBe("- Coverage: handover 2026-12-20-01-mine.md at 347,079 tokens, covers this compaction");
   });
 
-  it("an older sample without a count, or one that a compaction has already replaced: the replies say that the size is not known", async () => {
-    for (const why of ["no count", "replaced"] as const) {
-      processEra.reset();
-      const s = await start();
-      sampledOnly(s, 347_079);
-      patch(s, (i) => { const o = olderSample(i); return why === "no count" ? { ...o, lastSample: { ...o.lastSample!, contextTokens: null } } : o; });
-      if (why === "replaced") markCompactPending(s.root, SID, { eventId: "p", era: s.era, at: iso(s.t) });
-      const out = handover(s);
-      expect(out, why).toMatchObject({ state: null, tokens: null, covers: false, point: null });
-      expect(coverReply("ops/log.md", out), why).toBe("Recorded ops/log.md, but the context size is not known yet, so the notice may still ask near the compaction point.");
+  it.each([
+    ["it has no count", null, null],
+    ["a compaction is pending", 0, { status: "incomplete", intel: { lastSample: { contextTokens: 347_079 } } }],
+    ["a compaction whose boundary never appeared has replaced it", cfg.compactPendingTtlMs + 1, { status: "complete", intel: { lastSample: null } }],
+  ] as const)("an older sample, and %s: the replies say that the size is not known", async (_name, sinceMark, reconciled) => {
+    const s = await start();
+    sampledOnly(s, 347_079);
+    patch(s, (i) => { const o = olderSample(i); return sinceMark === null ? { ...o, lastSample: { ...o.lastSample!, contextTokens: null } } : o; });
+    if (sinceMark !== null) {
+      markCompactPending(s.root, SID, { eventId: "p", era: s.era, at: iso(s.t) });
+      s.t += sinceMark;
+      expect(reconcileIntel(intelOf(s), null, peekPending(s.root, SID, s.t), cfg, s.t)).toMatchObject(reconciled);
     }
+    const out = handover(s);
+    expect(out).toMatchObject({ state: null, tokens: null, covers: false, point: null });
+    expect(coverReply("ops/log.md", out)).toBe("Recorded ops/log.md, but the context size is not known yet, so the notice may still ask near the compaction point.");
   });
 
   it("a count that no forecast was made for, judged by this build or by an older one: the reply names the count and does not say that a forecast was passed", async () => {

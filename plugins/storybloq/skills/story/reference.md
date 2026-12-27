@@ -297,7 +297,7 @@ Argument names: `storybloq reference --format json` (? means optional). Types an
 - **storybloq_session_guard** - Session ownership verdict: is anything running, and may I write? Reads only .story/sessions/, no ledger load
 - **storybloq_session_milestone** - Self-reported implementing/gate-hold/blocked-external/reviewing milestone on this session's presence, never a computed verdict. gate-hold needs gateName. Lock or write failures are retryable.
 - **storybloq_session_report** - Structured analysis of an autonomous session (works even if project state is corrupted)
-- **storybloq_session_intel** - Context usage, expected auto-compaction point with provenance, pressure state (ok/advisory/imperative/compact-needed) and session facts. Works without .story/; sessionId or transcript inspects another session read-only
+- **storybloq_session_intel** - Context usage, expected auto-compaction point with provenance, pressure state (ok/advisory/imperative/compact-needed) and session facts. Works without .story/; sessionId or transcript inspects another session read-only; a bound query without sessionId or transcript also records missed compactions
 - **storybloq_register_subprocess** - Register a running subprocess so monitors can tell slow builds from hung agents
 - **storybloq_unregister_subprocess** - Unregister a subprocess after it completes (idempotent)
 - **storybloq_bus_send** - Send a task-bound advisory peer message; routes to the sole peer (toRole is deprecated and ignored)

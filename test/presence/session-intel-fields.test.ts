@@ -8,6 +8,7 @@
 import { describe, it, expect } from "vitest";
 
 import {
+  MAX_BOUNDARY_ATTEMPTS,
   MAX_COVERED_BY_BYTES,
   MAX_ERA_BYTES,
   MAX_HANDOVER_FILE_BYTES,
@@ -22,6 +23,7 @@ import {
   fitSessionIntel,
   parseSessionIntel,
   sessionIntelBytes,
+  type SessionIntelBoundaryCursor,
   type SessionIntelPresence,
   type SessionIntelSample,
 } from "../../src/presence/session-intel-fields.js";
@@ -113,8 +115,19 @@ function full(): SessionIntelPresence {
     override: { imperativePct: 0.85, imperativeHeadroomTokens: 40_000 },
     disproof: { below: 304_193, model: "claude-opus-5" },
     policyGen: 7,
+    boundaryCursor: { offset: 4_999_000, sha256: SHA, incarnation: "16777220:9001", insideLine: false, model: "claude-opus-5", tries: 2 },
   };
 }
+
+/** ISS-1565: the largest cursor that can be written. */
+const LARGEST_CURSOR: SessionIntelBoundaryCursor = {
+  offset: Number.MAX_SAFE_INTEGER,
+  sha256: SHA,
+  incarnation: `-${"9".repeat(31)}:${"9".repeat(MAX_INCARNATION_BYTES - 33)}`,
+  insideLine: false, // a byte longer than true
+  model: "m".repeat(MAX_MODEL_BYTES),
+  tries: MAX_BOUNDARY_ATTEMPTS - 1,
+};
 
 function ctx(over: Partial<PresenceEventContext> & Pick<PresenceEventContext, "event">): PresenceEventContext {
   return { sessionId: SESSION, nowIso: "2026-09-09T10:00:00.000Z", source: null, toolId: null, toolName: null, target: null, agentId: null, suppressed: false, ...over };
@@ -124,6 +137,20 @@ describe("session intel fields (T-499)", () => {
   it("round-trips a full subtree through JSON and the parser", () => {
     const parsed = parseSessionIntel(JSON.parse(JSON.stringify(full())));
     expect(parsed).toEqual(full());
+  });
+
+  it("ISS-1565: the largest cursor makes its round trip; one illegal field and there is no cursor at all", () => {
+    const read = (c: unknown) => parseSessionIntel(JSON.parse(JSON.stringify({ ...full(), boundaryCursor: c })))!.boundaryCursor;
+    expect(Buffer.byteLength(JSON.stringify(LARGEST_CURSOR))).toBe(339 - ',"boundaryCursor":'.length);
+    expect(read(LARGEST_CURSOR)).toEqual(LARGEST_CURSOR);
+    const good = full().boundaryCursor!;
+    expect(read({ ...good, model: null })).toEqual({ ...good, model: null });
+    const illegal: Array<Record<string, unknown>> = [
+      { offset: -1 }, { offset: 1.5 }, { offset: "1" }, { sha256: "ab" }, { sha256: null }, { incarnation: "x" }, { incarnation: "1".repeat(MAX_INCARNATION_BYTES) + ":1" }, { incarnation: null },
+      { insideLine: 1 }, { insideLine: undefined }, { model: 5 }, { model: "m".repeat(MAX_MODEL_BYTES + 1) }, { model: undefined }, { tries: -1 }, { tries: MAX_BOUNDARY_ATTEMPTS }, { tries: 0.5 }, { tries: null },
+    ];
+    for (const field of illegal) expect(read({ ...good, ...field }), JSON.stringify(field)).toBeNull();
+    for (const junk of [null, 3, "x", [], {}]) expect(read(junk)).toBeNull();
   });
 
   it("refuses anything that is not an object, and defaults every field it cannot read", () => {
@@ -276,13 +303,14 @@ describe("session intel fields (T-499)", () => {
       override: { imperativePct: 0.1234567890123456, imperativeHeadroomTokens: MAX },
       disproof: { below: MAX, model: "m".repeat(MAX_MODEL_BYTES) }, // a legal name escapes to nothing longer
       policyGen: MAX,
+      boundaryCursor: LARGEST_CURSOR,
     };
     expect(sessionIntelBytes(worst)).toBeGreaterThan(MAX_SESSION_INTEL_BYTES);
     const read = parseSessionIntel(JSON.parse(JSON.stringify(worst)))!;
     const expected = { ...shedDisplayText(worst), transcriptPath: null };
     expect(read).toEqual(expected);
     expect(read.lastSample).toEqual(worst.lastSample);
-    expect(sessionIntelBytes(read)).toBe(2_676); // 2,381 before the threshold override (ISS-1428 commit 2), 2,473 before the disproof (ISS-1541)
+    expect(sessionIntelBytes(read)).toBe(3_015); // 2,381 before the threshold override (ISS-1428 commit 2), 2,473 before the disproof (ISS-1541), 2,676 before the boundary cursor (ISS-1565)
   });
 
   it("ISS-1428: with the path shed and the sample kept, the transcript is still located through the cwd fallback", () => {
@@ -303,7 +331,7 @@ describe("session intel fields (T-499)", () => {
   it("a full subtree with a plain path at its cap sheds nothing", () => {
     const plain: SessionIntelPresence = { ...full(), transcriptPath: "p".repeat(MAX_TRANSCRIPT_PATH_BYTES) };
     expect(parseSessionIntel(JSON.parse(JSON.stringify(plain)))).toEqual(plain);
-    expect(sessionIntelBytes(full())).toBeLessThan(MAX_SESSION_INTEL_BYTES * 0.5);
+    expect(sessionIntelBytes(full())).toBeLessThan(MAX_SESSION_INTEL_BYTES * 0.55); // 0.5 before the boundary cursor (ISS-1565), 202 bytes as a rule
   });
 });
 
@@ -411,6 +439,7 @@ describe("presence record carries session intel (T-499)", () => {
       handoverFile: `a${"-".repeat(MAX_HANDOVER_FILE_BYTES - 4)}.md`,
       rule: { handovers: "elsewhere", where: "\\".repeat(MAX_RULE_WHERE_BYTES), setAt: "2026-09-09T07:30:00.000Z" },
       coveredBy: "",
+      boundaryCursor: LARGEST_CURSOR,
     };
     const room = MAX_SESSION_INTEL_BYTES - sessionIntelBytes(base);
     expect(Math.floor(room / 2)).toBeLessThanOrEqual(MAX_COVERED_BY_BYTES);
@@ -441,11 +470,11 @@ describe("presence record carries session intel (T-499)", () => {
     // disproof (52 bytes here), the sample's two new fields (28) and the
     // running span's debt (17) are never shed, so the next step runs too: the
     // 24 oldest of the 32 closed ids go.
-    expect(MAX_RECORD_BYTES - Buffer.byteLength(JSON.stringify({ ...rec, sessionIntel: shedDisplayText(intel) }) + "\n", "utf-8")).toBe(37 - 97);
+    expect(MAX_RECORD_BYTES - Buffer.byteLength(JSON.stringify({ ...rec, sessionIntel: shedDisplayText(intel) }) + "\n", "utf-8")).toBe(37 - 97 - 339); // ISS-1565: the cursor is never shed either
     expect(back.closedToolIds).toEqual(rec.closedToolIds.slice(-8));
     expect(back.agentIds).toEqual(rec.agentIds);
     expect(back.openTools).toEqual(rec.openTools);
-    expect(MAX_RECORD_BYTES - Buffer.byteLength(text, "utf-8")).toBe(3_084);
+    expect(MAX_RECORD_BYTES - Buffer.byteLength(text, "utf-8")).toBe(2_745);
   });
 });
 

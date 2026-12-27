@@ -12,6 +12,8 @@ import { discoverProjectRoot } from "../../core/project-root-discovery.js";
 import { LIFECYCLE_LOCK_BUDGET_MS } from "../../core/presence-enrichment.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
 import { ensureCapture, type CaptureOutcome, type CaptureSource } from "../../core/session-intel/capture.js";
+import { LEDGER_LOCK_BUDGET_MS } from "../../core/session-intel/boundary-ledger.js";
+import { BoundaryWork, describeBoundaryReport, type BoundaryReport } from "../../core/session-intel/boundary-step.js";
 import { readSessionIntelConfig } from "../../core/session-intel/config.js";
 import { claimNotice, findPresenceRecordAcrossWorktrees, noticeSeenOf, readPresenceRecord, reconcileUnderLock, type ReconcileOutcome } from "../../core/session-intel/presence-bridge.js";
 import { decideFromRecord, needsArrangementRule, noticeDetailFor, noticeFactsOf, renderNotice, resolveFinal } from "../../core/session-intel/policy.js";
@@ -157,8 +159,8 @@ export function formatSessionIntelMd(r: SessionIntelResult, root: string | null 
   lines.push(`Presence: ${r.presence}${r.presenceReason ? ` (${r.presenceReason})` : ""}`);
   // ISS-1211: a boundary that was scanned but not recorded is otherwise
   // invisible here, because the presence record can persist while the ledger
-  // write is lock-busy or fails. Reported only when something went wrong.
-  if (r.ledgerIngest === "lock-busy" || r.ledgerIngest === "failed") lines.push(`Boundary ledger: ${r.ledgerIngest}`);
+  // write is lock-busy or fails.
+  if (r.boundaries) lines.push(`Boundary ledger: ${describeBoundaryReport(r.boundaries)}`);
   // ISS-1185: the record can live under a different root than the one
   // sampled (a git worktree). Diagnostic only -- reported when it differs.
   if (recordRoot !== null && recordRoot !== root) lines.push(`Record found under a different root: ${recordRoot} (sampled root: ${root ?? "none"})`);
@@ -220,6 +222,7 @@ export interface SessionIntelStartOptions {
   readonly projectsDir?: string;
   readonly userSettingsPath?: string;
   readonly classify?: ClassifyOptions;
+  readonly clock?: () => number;
 }
 
 export interface SessionIntelStartOutcome {
@@ -227,6 +230,8 @@ export interface SessionIntelStartOutcome {
   readonly reason: string | null;
   readonly capture: CaptureOutcome | null;
   readonly reconcile: ReconcileOutcome | null;
+  /** ISS-1565: what the ledger step did; null when nothing was reconciled. */
+  readonly boundaries: BoundaryReport | null;
 }
 
 const CAPTURE_SOURCES: ReadonlySet<string> = new Set(["startup", "resume", "clear", "compact"]);
@@ -236,12 +241,23 @@ const CAPTURE_SOURCES: ReadonlySet<string> = new Set(["startup", "resume", "clea
  * process: capture the setting as `startup`. `clear` is the same process
  * with a new session id: transfer the era's entry with its ORIGINAL kind.
  * `compact` is the same process: preserve the capture, never re-read
- * settings, and reconcile with the backward boundary scan enabled. Silent
- * on every failure; the hook always exits 0.
+ * settings, and reconcile. Silent on every failure; the hook always exits 0.
+ *
+ * ISS-1565: the present client writes the boundary AFTER this hook has ended,
+ * so as a rule the hook moves the boundary cursor up to it and the session's
+ * next prompt or Stop records it.
  */
 export function handleSessionIntelStart(options: SessionIntelStartOptions = {}): SessionIntelStartOutcome {
-  const skipped = (reason: string): SessionIntelStartOutcome => ({ status: "skipped", reason, capture: null, reconcile: null });
+  const work = new BoundaryWork();
+  const outcome = startSession(options, work);
+  return { ...outcome, boundaries: work.run() };
+}
+
+function startSession(options: SessionIntelStartOptions, work: BoundaryWork): Omit<SessionIntelStartOutcome, "boundaries"> {
+  const skipped = (reason: string) => ({ status: "skipped" as const, reason, capture: null, reconcile: null });
   try {
+    const clock = options.clock ?? Date.now;
+    const startedAt = clock();
     if ((options.client ?? "claude") !== "claude") return skipped("client is not Claude");
     if (options.subagent && (options.subagent.agentId || options.subagent.viaTranscriptPath)) return skipped("subagent hook");
     const source = options.source ?? "startup";
@@ -274,14 +290,14 @@ export function handleSessionIntelStart(options: SessionIntelStartOptions = {}):
     const capture = ensureCapture({ root, sessionId, source: source as CaptureSource, now, userSettingsPath: options.userSettingsPath });
     if (source !== "compact") return { status: "done", reason: null, capture, reconcile: null };
 
-    // The compaction just happened: the boundary may sit beyond the tail,
-    // so reconciliation runs with the backward scan and the lifecycle budget.
     const record = readPresenceRecord(root, sessionId);
     const transcriptPath = authorizeTranscriptPath(options.transcriptPath, sessionId, options.projectsDir)
       ?? locateTranscript({ sessionId, cwd: options.cwd ?? process.cwd(), hint: record?.sessionIntel?.transcriptPath ?? null, allowGlob: false, projectsDir: options.projectsDir })?.path
       ?? null;
     const tail = transcriptPath ? scanTail({ path: transcriptPath, sessionId, era: null, revisionSeen: null, epochSince: null }) : null;
-    const reconcile = reconcileUnderLock({ root, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], transcriptPath, source: "compact", now }, LIFECYCLE_LOCK_BUDGET_MS);
+    const caller = { era: "era" in capture ? capture.era : null, tailIncarnation: tail?.observation.incarnation ?? null, authoritative: true };
+    const reconcile = reconcileUnderLock({ root, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], transcriptPath, now, caller }, LIFECYCLE_LOCK_BUDGET_MS);
+    work.add(reconcile, { startedAt, softMs: LIFECYCLE_LOCK_BUDGET_MS, clock, ledgerWaitMs: LEDGER_LOCK_BUDGET_MS });
     return { status: "done", reason: null, capture, reconcile };
   } catch (err) {
     return skipped(err instanceof Error ? err.message : String(err));
@@ -304,6 +320,7 @@ export interface StopSampleOptions {
   /** Test seams. */
   readonly projectsDir?: string;
   readonly userSettingsPath?: string;
+  readonly clock?: () => number;
 }
 
 export interface StopSampleOutcome {
@@ -311,37 +328,47 @@ export interface StopSampleOutcome {
   readonly reason: string | null;
   readonly capture: CaptureOutcome | null;
   readonly result: SessionIntelResult | null;
+  /** ISS-1565: what the ledger step did; null when nothing was reconciled. */
+  readonly boundaries: BoundaryReport | null;
 }
 
 /**
  * The Stop hook's bounded sample: a late capture when the record has none
  * for the live era, then one lifecycle-bound tail sample persisted under the
- * ordering rule, with boundaries ingested into the ledger. Best-effort and
+ * ordering rule, then the ledger step for its boundaries. Best-effort and
  * budgeted; the caller writes status.json regardless of what happens here.
  */
 export function handleStopHookSample(options: StopSampleOptions): StopSampleOutcome {
-  const skipped = (reason: string, capture: CaptureOutcome | null = null): StopSampleOutcome => ({ status: "skipped", reason, capture, result: null });
+  const work = new BoundaryWork();
+  const outcome = sampleAtStop(options, work);
+  return { ...outcome, boundaries: work.run() };
+}
+
+function sampleAtStop(options: StopSampleOptions, work: BoundaryWork): Omit<StopSampleOutcome, "boundaries"> {
+  const skipped = (reason: string, capture: CaptureOutcome | null = null) => ({ status: "skipped" as const, reason, capture, result: null });
   try {
     if (!options.sessionId) return skipped("no session id");
     const { root, sessionId } = options;
     if (!isPresenceEnabled(root)) return skipped("presence disabled");
     if (!readSessionIntelConfig(root).enabled) return skipped("sessionIntel disabled");
-    const startedAt = Date.now();
+    const clock = options.clock ?? Date.now;
+    const startedAt = clock();
     const now = options.now ?? startedAt;
     const softMs = options.softBudgetMs ?? STOP_SAMPLE_SOFT_BUDGET_MS;
     const capture = ensureCapture({ root, sessionId, source: "stop", now, userSettingsPath: options.userSettingsPath });
-    if (Date.now() - startedAt > softMs) return skipped("soft budget exceeded after capture", capture);
+    if (clock() - startedAt > softMs) return skipped("soft budget exceeded after capture", capture);
     const result = sampleSession({
       root,
       cwd: options.cwd,
       sampledBy: "stop-hook",
+      boundaryWork: work,
       explicitTaskId: sessionId,
       transcriptHint: options.transcriptPath ?? null,
       allowGlob: true,
       now,
       projectsDir: options.projectsDir,
       userSettingsPath: options.userSettingsPath,
-      budget: { startedAt, softMs },
+      budget: { startedAt, softMs, clock },
     });
     return { status: "sampled", reason: null, capture, result };
   } catch (err) {
@@ -366,6 +393,7 @@ export interface SessionIntelPromptOptions {
   /** Test seams. */
   readonly projectsDir?: string;
   readonly userSettingsPath?: string;
+  readonly clock?: () => number;
 }
 
 export interface SessionIntelPromptOutcome {
@@ -375,6 +403,8 @@ export interface SessionIntelPromptOutcome {
   readonly result: SessionIntelResult | null;
   /** The hook's stdout, or null when nothing is emitted. */
   readonly output: string | null;
+  /** ISS-1565: what the ledger step did; null when nothing was reconciled. */
+  readonly boundaries: BoundaryReport | null;
 }
 
 /**
@@ -383,10 +413,16 @@ export interface SessionIntelPromptOutcome {
  * under the ordering rule. Emits `additionalContext` ONLY when the sample is
  * usable and a notice is due and claimed (ISS-1428: once per band per
  * compaction); every other outcome, including every failure, is silent. The
- * prompt text is never read.
+ * prompt text is never read. The ledger step runs behind all of it.
  */
 export function handleSessionIntelPrompt(options: SessionIntelPromptOptions = {}): SessionIntelPromptOutcome {
-  const skipped = (reason: string, capture: CaptureOutcome | null = null): SessionIntelPromptOutcome => ({ status: "skipped", reason, capture, result: null, output: null });
+  const work = new BoundaryWork();
+  const outcome = sampleAtPrompt(options, work);
+  return { ...outcome, boundaries: work.run() };
+}
+
+function sampleAtPrompt(options: SessionIntelPromptOptions, work: BoundaryWork): Omit<SessionIntelPromptOutcome, "boundaries"> {
+  const skipped = (reason: string, capture: CaptureOutcome | null = null) => ({ status: "skipped" as const, reason, capture, result: null, output: null });
   try {
     if ((options.client ?? "claude") !== "claude") return skipped("client is not Claude");
     const sessionId = options.sessionId ?? null;
@@ -398,22 +434,24 @@ export function handleSessionIntelPrompt(options: SessionIntelPromptOptions = {}
     const cfg = readSessionIntelConfig(root);
     if (!cfg.enabled) return skipped("sessionIntel disabled");
     if (!cfg.promptHook) return skipped("promptHook disabled");
-    const startedAt = Date.now();
+    const clock = options.clock ?? Date.now;
+    const startedAt = clock();
     const now = options.now ?? startedAt;
     const softMs = options.softBudgetMs ?? PROMPT_SAMPLE_SOFT_BUDGET_MS;
     const capture = ensureCapture({ root, sessionId, source: "stop", now, userSettingsPath: options.userSettingsPath });
-    if (Date.now() - startedAt > softMs) return skipped("soft budget exceeded after capture", capture);
+    if (clock() - startedAt > softMs) return skipped("soft budget exceeded after capture", capture);
     const result = sampleSession({
       root,
       cwd,
       sampledBy: "prompt-hook",
+      boundaryWork: work,
       explicitTaskId: sessionId,
       transcriptHint: options.transcriptPath ?? null,
       allowGlob: false,
       now,
       projectsDir: options.projectsDir,
       userSettingsPath: options.userSettingsPath,
-      budget: { startedAt, softMs },
+      budget: { startedAt, softMs, clock },
     });
     const pressure = result.pressure;
     // A push surface: only a BOUND caller (record exists, not ended, live era

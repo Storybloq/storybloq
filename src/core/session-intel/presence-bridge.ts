@@ -24,12 +24,12 @@ import { assertNoSymlinkOnPath } from "../skill-sync-check.js";
 import { presenceDirIfPresent, readBoundedNoFollow, directoryIdentity, ensureTelemetrySubdir, removeRegularFile, telemetrySubdirIfPresent } from "../../presence/io.js";
 import { parsePresenceRecord } from "../../presence/record.js";
 import { MAX_RECORD_BYTES, presenceFileBase, type SessionPresence } from "../../presence/types.js";
-import { SAMPLE_POLICY, emptySessionIntel, type Epoch, type SessionIntelDisproof, type SessionIntelOwed, type SessionIntelPresence, type SessionIntelSample, type TokenPressureState } from "../../presence/session-intel-fields.js";
+import { MAX_BOUNDARY_ATTEMPTS, SAMPLE_POLICY, emptySessionIntel, type Epoch, type SessionIntelBoundaryCursor, type SessionIntelDisproof, type SessionIntelOwed, type SessionIntelPresence, type SessionIntelSample, type TokenPressureState } from "../../presence/session-intel-fields.js";
 import type { SessionIntelConfig } from "./config.js";
 import { currentSample, decideFromRecord, eraCovered, finalAllowed, isPastForecast, stampedThisEra, thresholdsForRecord, type FinalAction, type NoticeCandidate } from "./policy.js";
 import { readEra, type EraEntry } from "./era-store.js";
 import { processEra, type ProcessCheck, type ProcessEraResolver } from "./process-era.js";
-import { anchorsStillMatch, scanBackwardForBoundary } from "./transcript-scan.js";
+import { anchorsStillMatch, forwardStillHolds, scanBackwardForBoundary, scanForward, type ForwardScan } from "./transcript-scan.js";
 import type { TargetProvenance, TokenPressureSample, TranscriptBoundary } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -505,10 +505,23 @@ export interface ReconcileInput {
   readonly cfg: SessionIntelConfig;
   /** Boundaries the entry point's own tail scan saw (ascending). */
   readonly tailBoundaries: readonly TranscriptBoundary[];
-  /** Authorized transcript path for the backward scan, if any. */
+  /** Authorized transcript path for the read from the boundary cursor, if any. */
   readonly transcriptPath: string | null;
-  readonly source: "compact" | "other";
   readonly now: number;
+  /** ISS-1565: what the caller proved. Left out by a caller that has nothing for the boundary ledger. */
+  readonly caller?: BoundaryCaller;
+}
+
+/** ISS-1565: what decides, with the locked record, whether a caller may move the cursor and offer boundaries. */
+export interface BoundaryCaller {
+  /** The proven era of the caller's own live process, or null. */
+  readonly era: string | null;
+  /** The file the tail's boundaries were read from; null without a tail. */
+  readonly tailIncarnation: string | null;
+  /** False for a scan with a gap in front (`--full` over its budget). */
+  readonly authoritative: boolean;
+  /** Set for a record found by the worktree walk: checked again before each write. */
+  readonly rootIdentity?: CandidateIdentity | null;
 }
 
 const tsOf = (iso: string) => Date.parse(iso);
@@ -628,10 +641,66 @@ export function reconcileIntel(
   return { intel: next, unlink, remaining, status };
 }
 
+/** ISS-1565: why a caller has nothing to do for the boundary ledger. */
+export type BoundaryRefusal =
+  | "transcript not read"
+  | "not reconciled"
+  | "partial scan"
+  | "process not proven"
+  | "session ended"
+  | "another process's record"
+  | "marks not listed"
+  | "moved by another caller"
+  | "transcript changed during the call";
+
+/**
+ * ISS-1565: what the first write leaves for the ledger step
+ * (`boundary-step.ts`), which runs behind the caller's own work and without
+ * the record's lock.
+ */
+export interface OpenBoundaryWork {
+  readonly root: string;
+  readonly rootIdentity: CandidateIdentity | null;
+  readonly sessionId: string;
+  readonly era: string;
+  readonly transcriptPath: string;
+  readonly look: ForwardScan;
+  /** Of the stretch, then what the tail shows. */
+  readonly boundaries: readonly TranscriptBoundary[];
+  /** The cursor as the first write left it: the second one only replaces this value. */
+  readonly left: SessionIntelBoundaryCursor;
+  /** The cursor once the ledger has the stretch. Null when the stretch had no boundary: `left` is at its end. */
+  readonly settled: SessionIntelBoundaryCursor | null;
+  /** Which attempt this is, 1 to `MAX_BOUNDARY_ATTEMPTS`; 0 without a boundary in the stretch. */
+  readonly attempt: number;
+  /** The boundary this last attempt gives up if the step fails. */
+  readonly lastChanceFor: string | null;
+  readonly perSession: number;
+  readonly now: number;
+}
+
 export interface ReconcileOutcome {
   readonly status: Reconciliation;
   readonly enrichment: EnrichmentOutcome | null;
   readonly reason: string | null;
+  /** ISS-1565: the read from the cursor, null when the transcript was not read. */
+  readonly look: ForwardScan | null;
+  readonly open: OpenBoundaryWork | null;
+  /** Why `open` is null; null when it is not, or when there was nothing to offer. */
+  readonly refusal: BoundaryRefusal | null;
+}
+
+/** ISS-1565: all six fields; null equals null. */
+export function sameBoundaryCursor(a: SessionIntelBoundaryCursor | null, b: SessionIntelBoundaryCursor | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.offset === b.offset && a.sha256 === b.sha256 && a.incarnation === b.incarnation
+    && a.insideLine === b.insideLine && a.model === b.model && a.tries === b.tries;
+}
+
+function newestOf(boundaries: ReadonlyArray<TranscriptBoundary | null | undefined>): TranscriptBoundary | null {
+  let newest: TranscriptBoundary | null = null;
+  for (const b of boundaries) if (b && (newest === null || tsOf(b.timestamp) > tsOf(newest.timestamp))) newest = b;
+  return newest;
 }
 
 /**
@@ -639,36 +708,99 @@ export interface ReconcileOutcome {
  * samplers and bounded-blocking for lifecycle hooks. Busy lock = incomplete.
  * The pending directory is RESOLVED AND LISTED INSIDE the lock (a PreCompact
  * that created the directory and published while the lock was awaited is
- * seen); the unlocked peek only decides the backward scan, which reads the
- * transcript alone. The record is written FIRST; resolved and expired files
- * are unlinked only after the write.
+ * seen). The record is written FIRST; resolved and expired files are unlinked
+ * only after the write.
+ *
+ * ISS-1565: the transcript is read forward from the record's boundary cursor
+ * before the lock, and the locked write takes what that found only when the
+ * file and the cursor are still the ones that were read. The write follows the
+ * newest boundary known, and for a caller that may use the boundary ledger it
+ * moves the cursor: past a stretch without a boundary, otherwise up to the
+ * first boundary's record, one attempt counted. What is left then is handed out
+ * as `open`; the cursor passes a boundary only in the ledger step's own write.
+ *
+ * Any change of the cursor makes it another value, so of several callers that
+ * read from the same one exactly one goes on. A caller that reads after that
+ * one's first write and before its second takes the boundary over, and counts
+ * an attempt although nothing failed. That is harmless: the step of the last
+ * attempt runs like any other, and a boundary is given up only when that step
+ * fails.
  */
 export function reconcileUnderLock(input: ReconcileInput, budgetMs: number): ReconcileOutcome {
-  const peek = peekPending(input.root, input.sessionId, input.now);
+  const { root, sessionId, transcriptPath, caller } = input;
+  const seen = transcriptPath ? readPresenceRecord(root, sessionId)?.sessionIntel?.boundaryCursor ?? null : null;
+  const look = transcriptPath ? scanForward({ path: transcriptPath, sessionId, cursor: seen }) : null;
+  const tailNewest = newestOf(input.tailBoundaries);
+  const back = look !== null && !look.reachedEnd
+    ? scanBackwardForBoundary({ path: transcriptPath!, sessionId, era: null, revisionSeen: null, epochSince: null })
+    : null;
 
-  let newest: TranscriptBoundary | null = input.tailBoundaries.length ? input.tailBoundaries[input.tailBoundaries.length - 1]! : null;
-  if (newest === null && input.transcriptPath && (peek.files.length > 0 || input.source === "compact")) {
-    const back = scanBackwardForBoundary({ path: input.transcriptPath, sessionId: input.sessionId, era: null, revisionSeen: null, epochSince: null });
-    if (back?.boundary) newest = back.boundary;
+  if (caller?.rootIdentity && !revalidateCandidateIdentity(root, caller.rootIdentity)) {
+    return { status: "incomplete", enrichment: null, reason: "candidate root changed since discovery", look, open: null, refusal: "not reconciled" };
   }
 
+  let refusal: BoundaryRefusal | null = null;
+  let open: OpenBoundaryWork | null = null;
   let unlink: string[] = [];
   let status: Reconciliation = "incomplete";
   let locked: ResolvedPending = { dir: null, identity: null, listing: EMPTY_LISTING };
-  const enrichment = applyPresenceEnrichment(input.root, input.sessionId, budgetMs, "session-intel", (base) => {
+  const enrichment = applyPresenceEnrichment(root, sessionId, budgetMs, "session-intel", (base) => {
     const current = base.sessionIntel ?? emptySessionIntel();
-    locked = resolvePending(input.root, input.sessionId, input.now, true);
+    locked = resolvePending(root, sessionId, input.now, true);
+    // In here, because the lock can take as long as a lifecycle hook waits.
+    const stale: BoundaryRefusal | null = look === null ? "transcript not read"
+      : !forwardStillHolds(transcriptPath!, look) ? "transcript changed during the call"
+        : !sameBoundaryCursor(current.boundaryCursor, seen) ? "moved by another caller" : null;
+    const newest = stale === null ? newestOf([...look!.boundaries, tailNewest, back?.boundary]) : tailNewest;
     const r = reconcileIntel(current, newest, locked.listing, input.cfg, input.now);
     unlink = r.unlink;
     status = r.status;
-    return r.intel !== current ? { ...base, sessionIntel: r.intel } : base;
+    refusal = !caller || caller.era === null ? "process not proven"
+      : base.endedAt !== null ? "session ended"
+        : current.era !== caller.era ? "another process's record"
+          : !caller.authoritative ? "partial scan"
+            : !locked.listing.complete ? "marks not listed" : stale;
+    if (refusal !== null) return r.intel !== current ? { ...base, sessionIntel: r.intel } : base;
+
+    const { boundaries, first, end } = look!;
+    // A count belongs to the record the cursor stands in front of, so a new start has none.
+    const attempt = first === null ? 0 : (look!.restarted === null ? seen!.tries : 0) + 1;
+    const last = attempt === MAX_BOUNDARY_ATTEMPTS;
+    const settled: SessionIntelBoundaryCursor = { ...end, tries: 0 };
+    // The last attempt leaves the cursor behind its boundary, so that even a
+    // caller killed in its step ends that boundary's attempts.
+    const left = first === null ? settled : last ? { ...first.behind, tries: 0 } : { ...first.at, tries: attempt };
+    const offered = [...boundaries, ...(caller!.tailIncarnation === end.incarnation ? input.tailBoundaries : [])];
+    if (offered.length > 0) {
+      open = {
+        root, rootIdentity: caller!.rootIdentity ?? null, sessionId, era: caller!.era!, transcriptPath: transcriptPath!,
+        look: look!, boundaries: offered, left, settled: first === null ? null : settled, attempt,
+        lastChanceFor: last ? boundaries[0]!.timestamp : null, perSession: input.cfg.boundarySampleCount, now: input.now,
+      };
+    }
+    return { ...base, sessionIntel: { ...r.intel, boundaryCursor: left } };
   }, () => new Date(input.now));
 
   if (enrichment.status !== "written") {
-    return { status: "incomplete", enrichment, reason: `presence write ${enrichment.status}` };
+    return { status: "incomplete", enrichment, reason: `presence write ${enrichment.status}`, look, open: null, refusal: "not reconciled" };
   }
   if (locked.dir && locked.identity) for (const path of unlink) removeRegularFile(locked.dir, path, locked.identity);
-  return { status, enrichment, reason: status === "incomplete" ? "pending compaction events remain" : null };
+  return { status, enrichment, reason: status === "incomplete" ? "pending compaction events remain" : null, look, open, refusal };
+}
+
+/**
+ * ISS-1565: the second write, one try for the lock. It moves the cursor only
+ * when it still is the one this caller's first write left: any other value is
+ * another caller's, with a count that is not this one's to touch.
+ */
+export function settleBoundaryCursor(work: OpenBoundaryWork, settled: SessionIntelBoundaryCursor): "settled" | "moved" | "not written" {
+  let moved = false;
+  const outcome = applyPresenceEnrichment(work.root, work.sessionId, TRY_LOCK_BUDGET_MS, "session-intel", (base) => {
+    const intel = base.sessionIntel;
+    if (!intel || !sameBoundaryCursor(intel.boundaryCursor, work.left)) { moved = true; return ABORT_ENRICHMENT; }
+    return { ...base, sessionIntel: { ...intel, boundaryCursor: settled } };
+  }, () => new Date(work.now));
+  return outcome.status === "written" ? "settled" : moved ? "moved" : "not written";
 }
 
 // ---------------------------------------------------------------------------

@@ -242,6 +242,11 @@ export function applyPresenceEvent(
         suppressed: ctx.suppressed,
         endedAt: ctx.nowIso,
         milestone: null,
+        // ISS-1565: this clears the boundary cursor too, so a compaction that
+        // no caller followed (mostly a `/compact` typed right before the end)
+        // stays unrecorded. Only an automatic boundary counts for a forecast,
+        // and after one of those the session goes on. If the session is
+        // resumed, the first look finds the boundary in the last 4 MiB.
         sessionIntel: null,
       };
   }

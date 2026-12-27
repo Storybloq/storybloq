@@ -39,7 +39,7 @@ export { LEDGER_SUBDIR };
 export const LEDGER_FILE = "boundaries.json";
 export const LEDGER_MAX_INPUT_BYTES = 256 * 1024;
 export const LEDGER_GLOBAL_CAP = 200;
-const LOCK_BUDGET_MS = 300;
+export const LEDGER_LOCK_BUDGET_MS = 300;
 
 export interface LedgerEntry {
   readonly sessionId: string;
@@ -138,6 +138,7 @@ export function readLedger(root: string, opts: WorktreeWalkOptions = {}): Ledger
 }
 
 const ts = (e: LedgerEntry) => Date.parse(e.timestamp);
+const keyOf = (e: LedgerEntry) => `${e.sessionId}\0${e.timestamp}`;
 
 export interface TrimResult {
   readonly entries: LedgerEntry[];
@@ -155,9 +156,9 @@ export interface TrimResult {
  */
 export function trimLedger(existing: readonly LedgerEntry[], incoming: readonly LedgerEntry[], perSession: number, globalCap = LEDGER_GLOBAL_CAP): TrimResult {
   const byKey = new Map<string, LedgerEntry>();
-  for (const e of existing) byKey.set(`${e.sessionId}\0${e.timestamp}`, e);
+  for (const e of existing) byKey.set(keyOf(e), e);
   for (const e of incoming) {
-    const key = `${e.sessionId}\0${e.timestamp}`;
+    const key = keyOf(e);
     const cur = byKey.get(key);
     if (!cur) { byKey.set(key, e); continue; }
     const base = cur.era === null && e.era !== null ? e : cur;
@@ -211,8 +212,12 @@ const serializeLedger = (entries: readonly LedgerEntry[]): string => JSON.string
  * not enough the oldest entries go. `entries` is ascending by time.
  */
 export function fitLedger(entries: readonly LedgerEntry[], maxBytes = LEDGER_MAX_INPUT_BYTES): string {
-  const text = serializeLedger(entries);
-  if (Buffer.byteLength(text) <= maxBytes) return text;
+  return serializeLedger(fitEntries(entries, maxBytes));
+}
+
+/** The entries `fitLedger` writes. */
+function fitEntries(entries: readonly LedgerEntry[], maxBytes: number): readonly LedgerEntry[] {
+  if (Buffer.byteLength(serializeLedger(entries)) <= maxBytes) return entries;
   const size = (e: LedgerEntry) => Buffer.byteLength(JSON.stringify(e)) + 1; // and its comma
   const kept = [...entries];
   let total = Buffer.byteLength(serializeLedger([])) + kept.reduce((n, e) => n + size(e), 0) - 1;
@@ -222,10 +227,24 @@ export function fitLedger(entries: readonly LedgerEntry[], maxBytes = LEDGER_MAX
     kept[i] = bare;
   }
   while (kept.length > 0 && total > maxBytes) total -= size(kept.shift()!);
-  return serializeLedger(kept);
+  return kept;
 }
 
 export type IngestOutcome = "written" | "unchanged" | "lock-busy" | "failed";
+
+export interface IngestOptions extends WorktreeWalkOptions {
+  /** ISS-1565: how long to wait for the ledger's lock; 0 is one try. */
+  readonly lockBudgetMs?: number;
+}
+
+/** ISS-1565: what became of the boundaries offered, by timestamp, once all three limits have had their say. */
+export interface IngestReport {
+  readonly outcome: IngestOutcome;
+  /** In the file now, and not before. */
+  readonly added: ReadonlySet<string>;
+  /** Not in the file: the count per session, the global cap or the size left it out. Final, no failure. */
+  readonly notKept: ReadonlySet<string>;
+}
 
 /**
  * Locked read-merge-trim-write. Only lifecycle-bound scans may call this.
@@ -239,23 +258,38 @@ export type IngestOutcome = "written" | "unchanged" | "lock-busy" | "failed";
  * matches the one discovery validated, and a routed root whose telemetry
  * directory cannot be created, both write to the caller's own checkout.
  */
-export function ingestBoundaries(root: string, incoming: readonly LedgerEntry[], perSession: number, globalCap = LEDGER_GLOBAL_CAP, opts: WorktreeWalkOptions = {}): IngestOutcome {
-  if (incoming.length === 0) return "unchanged";
+export function ingestBoundaries(root: string, incoming: readonly LedgerEntry[], perSession: number, globalCap = LEDGER_GLOBAL_CAP, opts: IngestOptions = {}): IngestOutcome {
+  return ingestWithReport(root, incoming, perSession, globalCap, opts).outcome;
+}
+
+/** `ingestBoundaries`, telling which of the boundaries offered the ledger holds afterwards. */
+export function ingestWithReport(root: string, incoming: readonly LedgerEntry[], perSession: number, globalCap = LEDGER_GLOBAL_CAP, opts: IngestOptions = {}): IngestReport {
+  const nothing = (outcome: IngestOutcome): IngestReport => ({ outcome, added: new Set(), notKept: new Set() });
+  if (incoming.length === 0) return nothing("unchanged");
   const target = boundaryLedgerWriteTarget(root, opts);
   const routed = ledgerWriteTargetStillValid(root, target) ? target.root : root;
   let dir = ensureTelemetrySubdir(routed, LEDGER_SUBDIR);
   if (dir === null && routed !== root) dir = ensureTelemetrySubdir(root, LEDGER_SUBDIR);
-  if (!dir) return "failed";
+  if (!dir) return nothing("failed");
   const path = join(dir, LEDGER_FILE);
   const lockPath = join(dir, "boundaries.lock");
-  if (!acquireLock(lockPath, LOCK_BUDGET_MS)) return "lock-busy";
+  if (!acquireLock(lockPath, opts.lockBudgetMs ?? LEDGER_LOCK_BUDGET_MS)) return nothing("lock-busy");
   try {
     const text = readBoundedNoFollow(path, LEDGER_MAX_INPUT_BYTES);
     const existing = text === null ? [] : parseLedger(text);
     const trimmed = trimLedger(existing, incoming, perSession, globalCap);
-    const serialized = fitLedger(trimmed.entries);
-    if (text !== null && serialized === text) return "unchanged";
-    return atomicWriteInDir(dir, path, serialized) ? "written" : "failed";
+    const kept = fitEntries(trimmed.entries, LEDGER_MAX_INPUT_BYTES);
+    const serialized = serializeLedger(kept);
+    const same = text !== null && serialized === text;
+    if (!same && !atomicWriteInDir(dir, path, serialized)) return nothing("failed");
+    const before = new Set(existing.map(keyOf));
+    const after = new Set(kept.map(keyOf));
+    const timesOf = (pick: (e: LedgerEntry) => boolean) => new Set(incoming.filter(pick).map((e) => e.timestamp));
+    return {
+      outcome: same ? "unchanged" : "written",
+      added: timesOf((e) => after.has(keyOf(e)) && !before.has(keyOf(e))),
+      notKept: timesOf((e) => !after.has(keyOf(e))),
+    };
   } finally {
     releaseLock(lockPath);
   }

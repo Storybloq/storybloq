@@ -142,6 +142,30 @@ export interface SessionIntelDisproof {
   readonly model: string | null;
 }
 
+/**
+ * ISS-1565: how far this session's transcript was read for compaction
+ * boundaries. Everything before `offset` was read, and each boundary there is
+ * in the boundary ledger or was given up. Moving it changes neither `revision`
+ * nor `policyGen`: no sample or notice in flight depends on it. Never shed.
+ */
+export interface SessionIntelBoundaryCursor {
+  /** A line end, or a place inside a line longer than one read (`insideLine`). */
+  readonly offset: number;
+  /** Hash of the (up to) 64 bytes before `offset`. */
+  readonly sha256: string;
+  /** The file it was read from, `<dev>:<ino>`. */
+  readonly incarnation: string;
+  readonly insideLine: boolean;
+  /** Of the last assistant record since the boundary before; null when it is not known. */
+  readonly model: string | null;
+  /** The attempts made for the boundary it stands in front of. */
+  readonly tries: number;
+}
+
+/** ISS-1565: the attempts one boundary gets before it is given up. The cursor counts to one less. */
+export const MAX_BOUNDARY_ATTEMPTS = 20;
+const CURSOR_INCARNATION = /^-?[0-9]+:-?[0-9]+$/;
+
 export interface SessionIntelPresence {
   /** Process era (`<pid>:<epochSeconds>`) this capture belongs to; null when unproven. */
   readonly era: string | null;
@@ -235,6 +259,8 @@ export interface SessionIntelPresence {
    * generation it decided on.
    */
   readonly policyGen: number;
+  /** ISS-1565. An older build does not know the field: its next write drops it, and the next caller starts anew. */
+  readonly boundaryCursor: SessionIntelBoundaryCursor | null;
 }
 
 export interface SessionIntelOwed {
@@ -300,6 +326,7 @@ export function emptySessionIntel(): SessionIntelPresence {
     override: null,
     disproof: null,
     policyGen: 0,
+    boundaryCursor: null,
   };
 }
 
@@ -347,6 +374,7 @@ export function parseSessionIntel(value: unknown): SessionIntelPresence | null {
     override: parseOverride(v.override),
     disproof: parseDisproof(v.disproof),
     policyGen: safeInt(v.policyGen, 0),
+    boundaryCursor: parseBoundaryCursor(v.boundaryCursor),
   };
   return fitSessionIntel(parsed);
 }
@@ -363,8 +391,8 @@ export function sessionIntelBytes(intel: SessionIntelPresence): number {
  * the transcript path, a locate HINT with two fallbacks; then, last, the
  * sample, which the notice is decided on (no legal input reaches this step:
  * pinned in test). Capture, epoch, revision, boundary,
- * baseline, handover, notice and rule fields are never shed -- losing any of
- * them changes a verdict, not a display.
+ * baseline, handover, notice, rule and cursor fields are never shed -- losing
+ * any of them changes a verdict, not a display.
  */
 export function shedDisplayText(i: SessionIntelPresence): SessionIntelPresence {
   return { ...i, handoverFile: null, coveredBy: null, rule: i.rule === null ? null : { ...i.rule, where: null } };
@@ -535,6 +563,21 @@ function parseDisproof(value: unknown): SessionIntelDisproof | null {
   // number would speak for a model it was never proven under.
   if (below === null || (model === null && v.model !== null)) return null;
   return { below, model };
+}
+
+/** One illegal part makes the whole cursor null: a place that is only partly known is not a place. */
+function parseBoundaryCursor(value: unknown): SessionIntelBoundaryCursor | null {
+  const anchor = parseAnchor(value);
+  if (anchor === null) return null;
+  const v = value as Record<string, unknown>;
+  const incarnation = identityOrNull(v.incarnation, MAX_INCARNATION_BYTES);
+  if (incarnation === null || !CURSOR_INCARNATION.test(incarnation)) return null;
+  if (typeof v.insideLine !== "boolean") return null;
+  const model = modelOrNull(v.model);
+  if (model === null && v.model !== null) return null;
+  const tries = nonNegativeIntOrNull(v.tries);
+  if (tries === null || tries >= MAX_BOUNDARY_ATTEMPTS) return null;
+  return { ...anchor, incarnation, insideLine: v.insideLine, model, tries };
 }
 
 function parseOverride(value: unknown): SessionIntelOverride | null {

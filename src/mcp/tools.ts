@@ -241,6 +241,7 @@ import { handleExport } from "../cli/commands/export.js";
 import { handleSelftest } from "../cli/commands/selftest.js";
 import { handleHandoverCreate } from "../cli/commands/handover.js";
 import { handleAutonomousGuide } from "../autonomous/guide.js";
+import { BoundaryWork } from "../core/session-intel/boundary-step.js";
 import { applyBannerToMcpText, applyStatusPushesToMcpText, statusPushesFor, tokenPressureBannerFor } from "../core/session-intel/push.js";
 import { handleSessionReport } from "../cli/commands/session-report.js";
 import {
@@ -368,10 +369,13 @@ export async function runMcpReadTool(
     // T-501: on the priming call both pushes come from ONE acquisition under
     // one deadline (`statusPushesFor`); every other read tool keeps the
     // pressure banner alone and never touches the advisory.
+    const boundaryWork = new BoundaryWork();
     const statusPushes = pushes.usageAdvisory
-      ? statusPushesFor(pinnedRoot, { cwd: pinnedRoot }, "mcp")
-      : { banner: tokenPressureBannerFor(pinnedRoot, { cwd: pinnedRoot }, "mcp"), usage: null };
+      ? statusPushesFor(pinnedRoot, { cwd: pinnedRoot, boundaryWork }, "mcp")
+      : { banner: tokenPressureBannerFor(pinnedRoot, { cwd: pinnedRoot, boundaryWork }, "mcp"), usage: null };
     text = applyStatusPushesToMcpText(text, format, statusPushes.banner, statusPushes.usage);
+    // ISS-1565: behind the text, so a notice is never late or lost because of it.
+    boundaryWork.run();
     return { content: [{ type: "text", text }] };
   } catch (err: unknown) {
     if (err instanceof ProjectLoaderError) {
@@ -445,7 +449,9 @@ export async function runMcpWriteTool(
       text = `Warning: ${handlerWarnings.join("; ")}\n\n${text}`;
     }
     // T-499: same banner as the read pipeline (write tools are always md).
-    text = applyBannerToMcpText(text, "md", tokenPressureBannerFor(pinnedRoot, { cwd: pinnedRoot }, "mcp"));
+    const boundaryWork = new BoundaryWork();
+    text = applyBannerToMcpText(text, "md", tokenPressureBannerFor(pinnedRoot, { cwd: pinnedRoot, boundaryWork }, "mcp"));
+    boundaryWork.run(); // ISS-1565: behind the text, as in the read pipeline
     // ISS-1214: a server binary older than the on-disk build keeps serving
     // writes after a build that changed the presence schema -- the field
     // report's handover_create stamps never landed for exactly that reason,

@@ -7,8 +7,9 @@
  *   3 reconcile (bound only) under the record lock
  *   4 scan (tail, or full on request), resolve the ceiling for the TARGET's
  *     provenance, compute the sample against the record as it is
- *   5 persist (bound, authoritative, reconciliation complete) and ingest
- *     boundaries into the ledger with era stamping
+ *   5 persist (bound, authoritative, reconciliation complete)
+ *   6 the ledger step for the boundaries that 3 left open (ISS-1565), here or
+ *     behind the caller's own deliverable (`boundaryWork`)
  *
  * Read-only targets (explicit --session-id / --transcript, no project,
  * presence disabled, unbound caller) never write anything anywhere.
@@ -18,13 +19,13 @@ import { currentStorybloqClient } from "../../autonomous/client-profile.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
 import { readAutoCompactWindow } from "../claude-settings.js";
 import { readSessionIntelConfig, resolveSessionIntelConfig, type SessionIntelConfig } from "./config.js";
-import { LEDGER_GLOBAL_CAP, ingestBoundaries, readLedger, withNames, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
+import { readLedger, type IngestOutcome } from "./boundary-ledger.js";
+import { BoundaryWork, ingestOutcomeOf, type BoundaryReport } from "./boundary-step.js";
 import { resolveCeiling } from "./ceiling-resolver.js";
 import { countEvidence, disproofStanding } from "./disproof.js";
-import { readEra } from "./era-store.js";
 import { isPastForecast } from "./policy.js";
 import { computeSample, jumpAllowanceFor } from "./sampler.js";
-import { boundaryInsideEra, peekPending, persistSample, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, resolveTargetProvenance, type CallerBinding, type SampleResolution, type WorktreeWalkOptions } from "./presence-bridge.js";
+import { peekPending, persistSample, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, resolveTargetProvenance, type CallerBinding, type CandidateIdentity, type SampleResolution, type WorktreeWalkOptions } from "./presence-bridge.js";
 import { processEra } from "./process-era.js";
 import { authorizeTranscriptPath, explainTranscriptRefusal, locateTranscript, REFUSAL_NO_SESSION_ID } from "./transcript-locate.js";
 import { scanFull, scanTail, type ScanRequest } from "./transcript-scan.js";
@@ -65,6 +66,13 @@ export interface SampleSessionOptions {
    * synchronous I/O cannot be cancelled by a timer.
    */
   readonly budget?: { readonly startedAt: number; readonly softMs: number; /** Test seam: the clock the checkpoints read. */ readonly clock?: () => number };
+  /**
+   * ISS-1565: takes the open boundaries, and the caller runs them once its own
+   * deliverable is out. Without it they are run here, before the return.
+   */
+  readonly boundaryWork?: BoundaryWork;
+  /** ISS-1565: set when `root` came from the worktree walk; checked again before each write for the ledger step. */
+  readonly rootIdentity?: CandidateIdentity | null;
 }
 
 export interface SessionIntelResult {
@@ -95,6 +103,8 @@ export interface SessionIntelResult {
    * dropped boundary used to be entirely silent.
    */
   readonly ledgerIngest: IngestOutcome | null;
+  /** ISS-1565: the whole of it. Null when nothing was reconciled, or when the caller runs the step itself. */
+  readonly boundaries: BoundaryReport | null;
   /** ISS-1541: compactions this scan saw that the ledger did not hold yet when the forecast was made from it. */
   readonly unrecordedBoundaries: number;
   readonly provenance: TargetProvenance;
@@ -124,29 +134,12 @@ function unknownResult(base: Partial<SessionIntelResult>, reason: string): Sessi
     presence: "skipped",
     presenceReason: reason,
     ledgerIngest: null,
+    boundaries: null,
     unrecordedBoundaries: 0,
     provenance: { era: null, capture: null },
     config: { notes: [] },
     ...base,
   };
-}
-
-/** Stamp boundaries seen by a BOUND scan with the caller's live era where they fall inside its proven interval. */
-export function stampBoundaries(root: string, sessionId: string, era: string, scan: ScanResult, now: number): LedgerEntry[] {
-  const entry = readEra(root, era);
-  return scan.boundaries.map((b) => {
-    const inside = boundaryInsideEra(entry, b.timestamp, now);
-    return withNames({
-      sessionId,
-      era: inside ? era : null,
-      captureKind: inside && entry ? entry.captureKind : null,
-      timestamp: b.timestamp,
-      trigger: b.trigger,
-      preTokens: b.preTokens,
-      postTokens: b.postTokens,
-      autoCompactWindowAtStart: inside && entry ? entry.autoCompactWindowAtStart : null,
-    }, b.model, b.clientVersion);
-  });
 }
 
 export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
@@ -224,8 +217,13 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   let usable = true;
   let unusableReason: string | null = null;
   let recordNow = intelBefore;
+  const work = opts.boundaryWork ?? new BoundaryWork();
+  const seen = new Set(scan.boundaries.map((b) => Date.parse(b.timestamp)));
   if (bound && opts.root) {
-    const rec = reconcileUnderLock({ root: opts.root, sessionId, cfg, tailBoundaries: scan.boundaries, transcriptPath, source: "other", now }, TRY_LOCK_BUDGET_MS);
+    const caller = { era: binding!.era, tailIncarnation: scan.observation.incarnation, authoritative: scan.observation.authoritative, rootIdentity: opts.rootIdentity ?? null };
+    const rec = reconcileUnderLock({ root: opts.root, sessionId, cfg, tailBoundaries: scan.boundaries, transcriptPath, now, caller }, TRY_LOCK_BUDGET_MS);
+    work.add(rec, opts.budget);
+    for (const b of rec.open?.boundaries ?? []) seen.add(Date.parse(b.timestamp));
     if (rec.status === "incomplete") {
       usable = false;
       unusableReason = rec.reason ?? "reconciliation incomplete";
@@ -278,7 +276,7 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   // there is nothing to judge, and the forecast shown is the latest model's.
   const counted = scan.contextTokens !== null;
   const recordedAt = new Set(ledger.filter((e) => e.sessionId === sessionId).map((e) => Date.parse(e.timestamp)));
-  const unrecordedBoundaries = scan.boundaries.filter((b) => !recordedAt.has(Date.parse(b.timestamp))).length;
+  const unrecordedBoundaries = [...seen].filter((at) => !recordedAt.has(at)).length;
   const jump = jumpAllowanceFor(scan.deltas, cfg);
   const sampledAt = new Date(now).toISOString();
   const resolve = (rec: typeof recordNow): SampleResolution => {
@@ -302,12 +300,11 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   };
   let pressure = resolve(recordNow).sample(recordNow);
 
-  // 5. Persist + ingest.
+  // 5. Persist.
   let presence: PresenceOutcome = opts.root ? (presenceOn ? "skipped" : "presence-disabled") : "no-project";
   let presenceReason: string | null = bound ? null : bindingReason;
-  let ledgerIngest: IngestOutcome | null = null;
   if (bound && opts.root && usable && scan.observation.authoritative && overBudget()) {
-    // Computed past the budget: reported, never persisted or ingested.
+    // Computed past the budget: reported, never persisted.
     usable = false;
     unusableReason = "soft budget exceeded before persist";
     presenceReason = unusableReason;
@@ -319,7 +316,7 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     } else if (outcome.status === "rejected") {
       // Validation rejected the observation (era, revision, replacement,
       // anchor, pending compaction): the evidence does not describe the
-      // file the record describes. Neither reported as usable nor ingested.
+      // file the record describes. Not reported as usable.
       presence = "rejected";
       presenceReason = outcome.reason;
       usable = false;
@@ -331,14 +328,11 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     } else {
       // The lock was never acquired (a lifecycle write holds it): none of the
       // locked checks ran, so the sample is unproven. Not usable for
-      // automatic consumption, not ingested.
+      // automatic consumption.
       presence = "skipped";
       presenceReason = outcome.reason;
       usable = false;
       unusableReason = `sample unvalidated: ${outcome.reason}`;
-    }
-    if (usable && scan.boundaries.length > 0 && binding!.era) {
-      ledgerIngest = ingestBoundaries(opts.root, stampBoundaries(opts.root, sessionId, binding!.era, scan, now), cfg.boundarySampleCount, LEDGER_GLOBAL_CAP, walk);
     }
   } else if (bound && !usable) {
     presenceReason = unusableReason;
@@ -349,6 +343,11 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   const callerModelMismatch = opts.callerModel && opts.callerModel !== scan.lastAssistantModel
     ? { caller: opts.callerModel, transcript: scan.lastAssistantModel }
     : null;
+
+  // 6. The least urgent work last. It does not ask whether the sample was kept:
+  // the reconciliation has written the reset already, so a boundary left out
+  // with a refused sample would be missing for good.
+  const boundaries = opts.boundaryWork ? null : work.run();
 
   return {
     client: "claude",
@@ -367,7 +366,8 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     callerModelMismatch,
     presence,
     presenceReason,
-    ledgerIngest,
+    ledgerIngest: ingestOutcomeOf(boundaries),
+    boundaries,
     unrecordedBoundaries,
     provenance,
     config: { notes: cfg.notes },

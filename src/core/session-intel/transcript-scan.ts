@@ -2,10 +2,12 @@
  * T-499: the transcript ACCESS CONTRACT, steps 2-4 -- bounded reads, session-
  * attributed evidence, and an observation describing exactly what was read.
  *
- * Three scan modes over one open prelude (`openTranscriptReadOnly`):
+ * Four scan modes over one open prelude (`openTranscriptReadOnly`):
  *   tail      -- last 512 KiB, the pressure read every entry point does;
- *   backward  -- last 4 MiB, boundary-only, for reconciliation after a
- *                compaction whose boundary is beyond the tail;
+ *   backward  -- last 4 MiB, boundary-only, for the newest boundary when a
+ *                forward read did not reach the end of the file;
+ *   forward   -- from the record's boundary cursor on, at most 4 MiB, boundary-
+ *                only: what a reconciling caller reads (ISS-1565);
  *   full      -- streamed, 64 MiB budget; over budget it degrades to the last
  *                64 MiB and reports `coverage: "partial"`, non-authoritative.
  *
@@ -22,7 +24,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, lstatSync, readSync } from "node:fs";
 import { openTranscriptReadOnly } from "../transcript-open.js";
-import type { Epoch, SessionIntelObservation } from "../../presence/session-intel-fields.js";
+import { modelOrNull, type Epoch, type SessionIntelBoundaryCursor, type SessionIntelObservation } from "../../presence/session-intel-fields.js";
 import type {
   ModelEvidence,
   ObservedModel,
@@ -313,6 +315,20 @@ function readTailWindow(path: string, maxBytes: number): Window | null {
 // Accumulation
 // ---------------------------------------------------------------------------
 
+/** The model of the last assistant record since the previous boundary, for the next boundary only. Never carried over one. */
+class SpanModel {
+  constructor(public model: string | null = null) {}
+
+  /** Follows one record. A boundary comes back with the model it ended. */
+  follow(p: Parsed): TranscriptBoundary | null {
+    if (p.kind === "assistant") this.model = p.model;
+    if (p.kind !== "boundary") return null;
+    const boundary = this.model === null ? p.boundary : { ...p.boundary, model: this.model };
+    this.model = null;
+    return boundary;
+  }
+}
+
 class Accumulator {
   contextTokens: number | null = null;
   lastAssistantAt: string | null = null;
@@ -327,8 +343,7 @@ class Accumulator {
   /** ISS-1541: the model and the 1M flag of the record that gave `contextTokens`; replaced by every new count, also with null. */
   usageModel: string | null = null;
   usageFlag: boolean | null = null;
-  /** The model of the last assistant record since the previous boundary, for the next boundary only. Never carried over one. */
-  private spanModel: string | null = null;
+  private readonly span = new SpanModel();
   boundaries: TranscriptBoundary[] = [];
   deltas: number[] = [];
   highWaterMark: number | null = null;
@@ -363,6 +378,8 @@ class Accumulator {
 
   feed(line: string, sessionId: string): void {
     const p = parseTranscriptRecord(line, sessionId);
+    const boundary = this.span.follow(p);
+    if (boundary !== null) this.boundaries.push(boundary);
     switch (p.kind) {
       case "skip":
         return;
@@ -374,8 +391,6 @@ class Accumulator {
         return;
       case "boundary":
         this.mergeFacts(p.facts);
-        this.boundaries.push(this.spanModel === null ? p.boundary : { ...p.boundary, model: this.spanModel });
-        this.spanModel = null;
         // A compaction ends the pressure history: what was in context before
         // it is not what is in context now. Current usage is unknown until a
         // post-boundary assistant record says otherwise; counts are kept.
@@ -394,7 +409,6 @@ class Accumulator {
       case "assistant": {
         this.mergeFacts(p.facts);
         this.assistantTurns++;
-        this.spanModel = p.model;
         if (p.model) {
           if (this.setModel) {
             if (this.setModel.appliedTo === null) this.setModel.appliedTo = p.model;
@@ -524,6 +538,124 @@ export function scanBackwardForBoundary(req: ScanRequest): { boundary: Transcrip
     if (p.kind === "boundary") return { boundary: p.boundary, scannedBytes: w.end - w.start };
   }
   return { boundary: null, scannedBytes: w.end - w.start };
+}
+
+// ---------------------------------------------------------------------------
+// Forward from the boundary cursor (ISS-1565)
+// ---------------------------------------------------------------------------
+
+/** A place to go on reading from: a cursor without its count. */
+export type ForwardPosition = Omit<SessionIntelBoundaryCursor, "tries">;
+
+export interface ForwardScan {
+  /** Why the cursor could not be used, so that the read began 4 MiB before the end; null when it was used. */
+  readonly restarted: string | null;
+  /** In file order, each with its model when that is known. */
+  readonly boundaries: readonly TranscriptBoundary[];
+  /** The first byte of the first boundary's record, and the first byte after it. Null without a boundary. */
+  readonly first: { readonly at: ForwardPosition; readonly behind: ForwardPosition } | null;
+  readonly end: ForwardPosition;
+  readonly readBytes: number;
+  /** From `end` to the end of the file as it was opened: what the next caller goes on with, or an unfinished line. */
+  readonly leftBytes: number;
+  /** False when the piece ended at its limit, with more of the file behind it. */
+  readonly reachedEnd: boolean;
+  /** Bytes of a line longer than one read that were passed over unparsed. */
+  readonly passedOverBytes: number;
+  /** From the first byte of the newest boundary's record to `end`. Null without a boundary. */
+  readonly newestDistance: number | null;
+}
+
+/**
+ * Whether the file still is the one the cursor describes. A limit: `<dev>` is
+ * given to a volume when it is mounted, so after a restart of the machine the
+ * same file can carry another number. The cursor is not usable then, and the
+ * read begins 4 MiB before the end like any other new start.
+ */
+function whyCursorUnusable(fd: number, file: { size: number; incarnation: string }, cursor: SessionIntelBoundaryCursor | null): string | null {
+  if (cursor === null) return "there is none yet";
+  if (cursor.incarnation !== file.incarnation) return "it was read from another file";
+  if (file.size < cursor.offset) return "the file is shorter now";
+  return anchorFor(fd, cursor.offset) === cursor.sha256 ? null : "the bytes before it are others now";
+}
+
+/**
+ * Every boundary from the cursor on, in one piece of at most `maxBytes`. The
+ * piece ends at a line end, so an unfinished line stays for the next caller. A
+ * line that fills a whole piece is passed over unparsed, piece by piece
+ * (`insideLine`): there is always progress. Without a usable cursor the piece
+ * is the last `maxBytes`, and begins inside a line. Null when the transcript
+ * cannot be opened or read.
+ */
+export function scanForward(req: { readonly path: string; readonly sessionId: string; readonly cursor: SessionIntelBoundaryCursor | null }, maxBytes = BACKWARD_READ_BYTES): ForwardScan | null {
+  const opened = openTranscriptReadOnly(req.path);
+  if (!opened) return null;
+  const { fd, size, incarnation } = opened;
+  try {
+    const restarted = whyCursorUnusable(fd, opened, req.cursor);
+    const from = restarted === null ? req.cursor! : { offset: Math.max(0, size - maxBytes), insideLine: size > maxBytes, model: null };
+    const wanted = Math.min(maxBytes, size - from.offset);
+    const buf = readRange(fd, from.offset, wanted);
+    if (buf.length < wanted) return null; // cut while it was read
+    const reachedEnd = from.offset + buf.length >= size;
+    const position = (at: number, insideLine: boolean, model: string | null): ForwardPosition =>
+      ({ offset: from.offset + at, sha256: anchorFor(fd, from.offset + at), incarnation, insideLine, model: modelOrNull(model) });
+
+    // The rest of a line whose beginning was not read says nothing, not even
+    // when it would parse by itself.
+    let at = 0;
+    let inside = from.insideLine;
+    let passedOver = 0;
+    if (inside) {
+      const nl = buf.indexOf(0x0a);
+      if (nl >= 0) {
+        at = nl + 1;
+        inside = false;
+        if (restarted === null) passedOver = at;
+      }
+    }
+    const span = new SpanModel(from.model);
+    const boundaries: TranscriptBoundary[] = [];
+    let first: ForwardScan["first"] = null;
+    let newestAt: number | null = null;
+    for (let nl = inside ? -1 : buf.indexOf(0x0a, at); nl >= 0; nl = buf.indexOf(0x0a, at)) {
+      const before = span.model;
+      const boundary = span.follow(parseTranscriptRecord(buf.subarray(at, nl).toString("utf-8"), req.sessionId));
+      if (boundary !== null) {
+        boundaries.push(boundary);
+        newestAt = at;
+        first ??= { at: position(at, false, before), behind: position(nl + 1, false, null) };
+      }
+      at = nl + 1;
+    }
+    if (inside || (at === 0 && !reachedEnd)) {
+      passedOver = buf.length;
+      at = buf.length;
+      inside = true;
+      span.model = null;
+    }
+    return {
+      restarted,
+      boundaries,
+      first,
+      end: position(at, inside, span.model),
+      readBytes: buf.length,
+      leftBytes: size - from.offset - at,
+      reachedEnd,
+      passedOverBytes: passedOver,
+      newestDistance: newestAt === null ? null : at - newestAt,
+    };
+  } catch {
+    return null;
+  } finally {
+    try { closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
+/** Whether the path still names the file a forward read went through, with the bytes it read last where they were. */
+export function forwardStillHolds(path: string, scan: ForwardScan): boolean {
+  const check = anchorsStillMatch(path, [scan.end]);
+  return check.pathStillIdentifies && check.incarnation === scan.end.incarnation && check.ok[0]!;
 }
 
 /**

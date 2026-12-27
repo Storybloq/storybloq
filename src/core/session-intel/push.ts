@@ -21,6 +21,8 @@ import { readLineMemoTip } from "../handover-line-memo.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
 import type { SessionIntelPresence, SessionIntelSample, TokenPressureState } from "../../presence/session-intel-fields.js";
 import { LIFECYCLE_LOCK_BUDGET_MS } from "../presence-enrichment.js";
+import { LEDGER_LOCK_BUDGET_MS } from "./boundary-ledger.js";
+import { BoundaryWork } from "./boundary-step.js";
 import { readSessionIntelConfig, type SessionIntelConfig } from "./config.js";
 import { claimNotice, consumeUsageAdvisory, findPresenceRecordAcrossWorktrees, noticeSeenOf, peekPending, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, revalidateCandidateIdentity, stampHandover, type CallerBinding, type CandidateIdentity, type HandoverStampObservation, type HandoverStampOutcome } from "./presence-bridge.js";
 import { arrangementRuleInForce } from "./arrangement-rule.js";
@@ -66,6 +68,8 @@ export interface BannerOptions {
   readonly now?: number;
   readonly sampledBy?: "mcp-refresh" | "query";
   readonly softBudgetMs?: number;
+  /** ISS-1565: takes the open boundaries; the surface runs it once its text is out, with or without a banner. */
+  readonly boundaryWork?: BoundaryWork;
   /** Test seams. */
   readonly clock?: () => number;
   readonly projectsDir?: string;
@@ -137,6 +141,8 @@ export function acquireCallerSample(
       projectsDir: opts.projectsDir,
       userSettingsPath: opts.userSettingsPath,
       budget: { startedAt, softMs, clock },
+      boundaryWork: opts.boundaryWork,
+      rootIdentity: binding.recordRootIdentity,
     });
     if (!r.deliverable || r.presence !== "persisted") return null;
     intel = readPresenceRecord(resolvedRoot, binding.sessionId)?.sessionIntel ?? null;
@@ -655,9 +661,31 @@ export function stampModeFor(binding: CallerBinding): "bound" | "unbound-era" | 
  * can read a large file, widening the window), and again immediately before
  * `stampHandover`. A root swapped since discovery refuses the stamp rather
  * than reconciling or writing through it.
+ *
+ * ISS-1565: the ledger step for the boundaries it found runs behind the stamp,
+ * whatever became of that, and also only through the root as discovered.
  */
-export function stampHandoverForCaller(root: string, opts: { explicitTaskId?: string | null; cwd?: string; now?: number; projectsDir?: string; handoverFile?: string | null } = {}): HandoverStampResult {
+export function stampHandoverForCaller(root: string, opts: HandoverStampOptions = {}): HandoverStampResult {
+  const work = new BoundaryWork();
+  const result = stampForCaller(root, opts, work);
+  work.run();
+  return result;
+}
+
+export interface HandoverStampOptions {
+  readonly explicitTaskId?: string | null;
+  readonly cwd?: string;
+  readonly now?: number;
+  readonly projectsDir?: string;
+  readonly handoverFile?: string | null;
+  /** Test seam: the clock of the ledger step's deadline. */
+  readonly clock?: () => number;
+}
+
+function stampForCaller(root: string, opts: HandoverStampOptions, work: BoundaryWork): HandoverStampResult {
   try {
+    const clock = opts.clock ?? Date.now;
+    const startedAt = clock();
     const cfg = readSessionIntelConfig(root);
     if (!cfg.enabled) return { status: "skipped", reason: "sessionIntel disabled", kind: "config" };
     if (!isPresenceEnabled(root)) return { status: "skipped", reason: "presence disabled", kind: "config" };
@@ -680,7 +708,11 @@ export function stampHandoverForCaller(root: string, opts: { explicitTaskId?: st
     if (binding.recordRootIdentity && !revalidateCandidateIdentity(resolvedRoot, binding.recordRootIdentity)) {
       return { status: "skipped", reason: "candidate root changed since discovery", kind: "outcome" };
     }
-    reconcileUnderLock({ root: resolvedRoot, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], transcriptPath: located?.path ?? null, source: "other", now }, LIFECYCLE_LOCK_BUDGET_MS);
+    const caller = { era: mode === "bound" ? binding.era : null, tailIncarnation: tail?.observation.incarnation ?? null, authoritative: true, rootIdentity: binding.recordRootIdentity };
+    work.add(
+      reconcileUnderLock({ root: resolvedRoot, sessionId, cfg, tailBoundaries: tail?.boundaries ?? [], transcriptPath: located?.path ?? null, now, caller }, LIFECYCLE_LOCK_BUDGET_MS),
+      { startedAt, softMs: LIFECYCLE_LOCK_BUDGET_MS, clock, ledgerWaitMs: LEDGER_LOCK_BUDGET_MS },
+    );
     if (binding.recordRootIdentity && !revalidateCandidateIdentity(resolvedRoot, binding.recordRootIdentity)) {
       return { status: "skipped", reason: "candidate root changed since discovery", kind: "outcome" };
     }

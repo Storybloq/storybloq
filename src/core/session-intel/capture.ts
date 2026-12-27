@@ -135,6 +135,9 @@ export function ensureCapture(input: CaptureInput): CaptureOutcome {
       autoCompactWindowSource: capture.autoCompactWindowSource,
       capturedAt: capture.capturedAt,
       transcriptPath: intel?.transcriptPath ?? null,
+      // ISS-1565: so does the boundary cursor. It describes the file, not the
+      // process: a boundary the old process left open is found by the new one.
+      boundaryCursor: intel?.boundaryCursor ?? null,
     };
     return { ...base, sessionIntel: next };
   }, () => new Date(input.now));

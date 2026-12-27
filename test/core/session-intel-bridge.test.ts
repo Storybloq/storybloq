@@ -210,12 +210,12 @@ describe("pending files and reconcileUnderLock", () => {
       writeFileSync(stale, "{");
       utimesSync(stale, (T0 - 1e6) / 1000, (T0 - 1e6) / 1000);
       const now = T0 + 60 * 60_000; // every pending is past the 5 min TTL
-      const r1 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r1 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r1.status).toBe("incomplete");
       expect(existsSync(stale)).toBe(false);
       expect(readdirSync(dir)).toHaveLength(1);
       expect(intelOf(root).epoch).toEqual({ kind: "assumed", at: at(PENDING_MAX_LISTED - 1) });
-      const r2 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r2 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r2.status).toBe("complete");
       expect(readdirSync(dir)).toHaveLength(0);
       expect(intelOf(root).epoch).toEqual({ kind: "assumed", at: at(PENDING_MAX_LISTED) });
@@ -230,13 +230,13 @@ describe("pending files and reconcileUnderLock", () => {
       const before = readPresenceRecord(root, SID);
       const now = T0 + 60 * 60_000; // all expired: the mutation computes three resets and three unlinks
       inject.failWrite = true;
-      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r.enrichment?.status).toBe("skipped-write-failed");
       expect(r.status).toBe("incomplete");
       expect(readdirSync(dir).sort()).toHaveLength(3); // deletion was permitted; it was never attempted
       expect(readPresenceRecord(root, SID)).toEqual(before);
       // The next pass, with the write working, does the whole job.
-      const r2 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r2 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r2.status).toBe("complete");
       expect(readdirSync(dir)).toHaveLength(0);
       expect(intelOf(root).revision).toBe(3);
@@ -249,7 +249,7 @@ describe("pending files and reconcileUnderLock", () => {
       const dir = join(root, ".story", "telemetry", PENDING_SUBDIR, presenceFileBase(SID));
       expect(existsSync(dir)).toBe(false);
       inject.beforeMutate = () => { expect(markCompactPending(root, SID, { eventId: "race", era: "1:2", at: at(1) })).toBe(true); };
-      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now: T0 + 2 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now: T0 + 2 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r.status).toBe("incomplete");
       expect(r.reason).toMatch(/pending/);
       rmSync(dir, { recursive: true });
@@ -272,7 +272,7 @@ describe("pending files and reconcileUnderLock", () => {
       const lock = join(root, ".story", "telemetry", "presence", `${presenceFileBase(SID)}.lock`);
       mkdirSync(lock);
       try {
-        const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now }, 0);
+        const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now }, 0);
         expect(r.enrichment?.status).toBe("skipped-lock-busy");
       } finally {
         rmSync(lock, { recursive: true });
@@ -283,7 +283,7 @@ describe("pending files and reconcileUnderLock", () => {
       chmodSync(dir, 0o500);
       let r2;
       try {
-        r2 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now }, LIFECYCLE_LOCK_BUDGET_MS);
+        r2 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now }, LIFECYCLE_LOCK_BUDGET_MS);
       } finally {
         chmodSync(dir, 0o700);
       }
@@ -292,7 +292,7 @@ describe("pending files and reconcileUnderLock", () => {
       expect(intelOf(root)).toMatchObject({ revision: 3, epoch: { kind: "assumed", at: at(2) } });
       expect(readdirSync(dir)).toHaveLength(3); // the write landed, the unlinks did not
       // 3. Retry: resolved by `at <= lastBoundaryAt`, unlinked, no further bump.
-      const r3 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r3 = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r3.status).toBe("complete");
       expect(readdirSync(dir)).toHaveLength(0);
       expect(intelOf(root).revision).toBe(3);
@@ -304,22 +304,22 @@ describe("pending files and reconcileUnderLock", () => {
       seed(root, { era: "1:2" });
       markCompactPending(root, SID, { eventId: "e", era: "1:2", at: at(1) });
       const b = { timestamp: at(2), trigger: "auto" as const, preTokens: 1, postTokens: 1 };
-      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [b], transcriptPath: null, source: "other", now: T0 + 3 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [b], transcriptPath: null, now: T0 + 3 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r.status).toBe("complete");
       const rev = intelOf(root).revision;
       expect(intelOf(root).lastBoundaryAt).toBe(at(2));
-      reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [b], transcriptPath: null, source: "compact", now: T0 + 4 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
+      reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [b], transcriptPath: null, now: T0 + 4 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(intelOf(root).revision).toBe(rev);
     });
   });
 
-  it("a boundary beyond the tail is found by the backward scan when a pending exists or the source is compact", () => {
+  it("a boundary beyond the tail is found by the scan from the cursor", () => {
     withRoot((root) => {
       seed(root, { era: "1:2" });
       const lines = [boundaryRecord({ ts: at(1), pre: 400_000 }), ...growingSession(3000, 1_000, 100)];
       const path = writeTranscript(join(root, "projects"), "p", SID, lines);
       expect(scanTail({ path, sessionId: SID, era: null, revisionSeen: null, epochSince: null })!.boundaries).toHaveLength(0);
-      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: path, source: "compact", now: T0 }, LIFECYCLE_LOCK_BUDGET_MS);
+      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: path, now: T0 }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r.status).toBe("complete");
       expect(intelOf(root).lastBoundaryAt).toBe(at(1));
     });
@@ -332,7 +332,7 @@ describe("pending files and reconcileUnderLock", () => {
       const lock = join(root, ".story", "telemetry", "presence", `${presenceFileBase(SID)}.lock`);
       mkdirSync(lock);
       try {
-        const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, source: "other", now: T0 }, 0);
+        const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [], transcriptPath: null, now: T0 }, 0);
         expect(r.status).toBe("incomplete");
         expect(r.enrichment?.status).toBe("skipped-lock-busy");
       } finally {

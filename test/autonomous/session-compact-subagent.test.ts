@@ -742,7 +742,7 @@ function intelStart(
 }
 
 function expectIntelUntouched(f: Fixture, r: ReturnType<typeof handleSessionIntelStart>): void {
-  expect(r).toEqual({ status: "skipped", reason: "subagent compaction (fill)", capture: null, reconcile: null });
+  expect(r).toEqual({ status: "skipped", reason: "subagent compaction (fill)", capture: null, reconcile: null, boundaries: null });
   expect(readPresenceRecord(f.root, SID)?.sessionIntel ?? null).toBeNull();
 }
 

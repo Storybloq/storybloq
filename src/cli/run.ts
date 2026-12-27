@@ -2,6 +2,7 @@ import { decorateProseHygiene, type ProseHygieneReport } from "../core/command-h
 import type { LandOptions } from "../core/land.js";
 import type { LandCliOutput } from "./commands/land.js";
 import { join } from "node:path";
+import { BoundaryWork } from "../core/session-intel/boundary-step.js";
 import { cliBannerFor, cliStatusPushesFor } from "../core/session-intel/push.js";
 import { discoverProjectRoot, loadProject } from "../core/index.js";
 import { ProjectLoaderError, INTEGRITY_WARNING_TYPES, type LoadWarning } from "../core/errors.js";
@@ -86,14 +87,16 @@ function emitCliBanner(root: string, format: OutputFormat, pushes: ReadCommandPu
     // one acquisition under one deadline; every other read command keeps the
     // pressure banner alone. Two separate acquisitions would double the
     // permitted push overhead and could describe two different samples.
+    const boundaryWork = new BoundaryWork();
     const out = pushes.usageAdvisory
-      ? cliStatusPushesFor(root, cliFormat, { cwd: process.cwd() })
+      ? cliStatusPushesFor(root, cliFormat, { cwd: process.cwd(), boundaryWork })
       : (() => {
-          const banner = cliBannerFor(root, cliFormat, { cwd: process.cwd() });
+          const banner = cliBannerFor(root, cliFormat, { cwd: process.cwd(), boundaryWork });
           return { stdout: banner.stdout ? [banner.stdout] : [], stderr: banner.stderr ? [banner.stderr] : [] };
         })();
     for (const line of out.stdout) writeOutput(`\n${line}`, cliFormat);
     for (const line of out.stderr) process.stderr.write(`${line}\n`);
+    boundaryWork.run(); // ISS-1565: behind the lines
   } catch {
     // never
   }

@@ -274,7 +274,7 @@ describe("sampleSession", () => {
     });
   });
 
-  it("a lock-busy persist skip is unvalidated: not usable, nothing ingested; the next call persists and ingests", () => {
+  it("a lock-busy persist skip is unvalidated: not usable, the boundary recorded all the same; the next call persists", () => {
     withFixture((f) => {
       bindCaller(f.root);
       writeTranscript(f.projects, encoded(f.root), SID, [boundaryRecord({ ts: at(1), pre: 417_000 }), assistantRecord({ ts: at(2), read: 10 })]);
@@ -286,7 +286,8 @@ describe("sampleSession", () => {
       expect(r.presenceReason).toMatch(/lock-busy/);
       expect(r.usable).toBe(false);
       expect(r.unusableReason).toMatch(/unvalidated/);
-      expect(readLedger(f.root)).toEqual([]);
+      // ISS-1565: the reconciliation proved the boundary and reset the record, so it is recorded all the same.
+      expect(readLedger(f.root)).toHaveLength(1);
       expect(readPresenceRecord(f.root, SID)!.sessionIntel!.lastSample).toBeNull();
       inject.busyOnCall = null;
       const ok = sampleSession({ root: f.root, cwd: f.root, sampledBy: "query", projectsDir: f.projects, now: T0 + 6 * 60_000 });
@@ -295,7 +296,7 @@ describe("sampleSession", () => {
     });
   });
 
-  it("a sample the persistence rule rejects is neither reported usable nor ingested into the ledger", () => {
+  it("a sample the persistence rule rejects is not reported usable; its boundary is recorded all the same", () => {
     withFixture((f) => {
       bindCaller(f.root);
       const path = writeTranscript(f.projects, encoded(f.root), SID, [boundaryRecord({ ts: at(1), pre: 417_000 }), assistantRecord({ ts: at(2), read: 10 })]);
@@ -306,8 +307,9 @@ describe("sampleSession", () => {
       expect(r.presence).toBe("rejected");
       expect(r.usable).toBe(false);
       expect(r.unusableReason).toMatch(/baseline/);
-      expect(readLedger(f.root)).toEqual([]);
-      // The detecting call bumped the revision; the next call is accepted and ingests.
+      // ISS-1565: the boundary itself is proven, and is recorded.
+      expect(readLedger(f.root)).toHaveLength(1);
+      // The detecting call bumped the revision; the next call is accepted.
       const next = sampleSession({ root: f.root, cwd: f.root, sampledBy: "query", projectsDir: f.projects, now: T0 + 6 * 60_000 });
       expect(next.presence).toBe("persisted");
       expect(next.usable).toBe(true);

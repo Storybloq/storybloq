@@ -25,6 +25,7 @@ import {
   type SessionIntelPresence,
   type SessionIntelSample,
 } from "../../src/presence/session-intel-fields.js";
+import { withNames, type LedgerEntry } from "../../src/core/session-intel/boundary-ledger.js";
 import { applyPresenceEvent, parsePresenceRecord, serializePresence, type PresenceEventContext } from "../../src/presence/record.js";
 import {
   MAX_AGENT_IDS,
@@ -107,6 +108,7 @@ function full(): SessionIntelPresence {
     handoverFile: "2026-09-09-095500-cpm-w15-delta.md",
     coveredBy: "ops/watch.md#2026-09-09",
     owed: { boundaryAt: "2026-09-09T08:00:00.000Z", eraStartAt: "2026-09-09T07:00:00.000Z" },
+    spanOwes: true,
     rule: { handovers: "elsewhere", where: "watch log", setAt: "2026-09-09T07:30:00.000Z" },
     override: { imperativePct: 0.85, imperativeHeadroomTokens: 40_000 },
     disproof: { below: 304_193, model: "claude-opus-5" },
@@ -269,9 +271,10 @@ describe("session intel fields (T-499)", () => {
       handoverFile: `a${"-".repeat(MAX_HANDOVER_FILE_BYTES - 4)}.md`,
       coveredBy: "\\".repeat(MAX_COVERED_BY_BYTES),
       owed: { boundaryAt: ts, eraStartAt: ts },
+      spanOwes: false, // a byte longer than true
       rule: { handovers: "elsewhere", where: "\\".repeat(MAX_RULE_WHERE_BYTES), setAt: ts },
       override: { imperativePct: 0.1234567890123456, imperativeHeadroomTokens: MAX },
-      disproof: { below: MAX, model: "\\".repeat(MAX_MODEL_BYTES) },
+      disproof: { below: MAX, model: "m".repeat(MAX_MODEL_BYTES) }, // a legal name escapes to nothing longer
       policyGen: MAX,
     };
     expect(sessionIntelBytes(worst)).toBeGreaterThan(MAX_SESSION_INTEL_BYTES);
@@ -279,7 +282,7 @@ describe("session intel fields (T-499)", () => {
     const expected = { ...shedDisplayText(worst), transcriptPath: null };
     expect(read).toEqual(expected);
     expect(read.lastSample).toEqual(worst.lastSample);
-    expect(sessionIntelBytes(read)).toBe(2_755); // 2,381 before the threshold override (ISS-1428 commit 2), 2,473 before the disproof (ISS-1541)
+    expect(sessionIntelBytes(read)).toBe(2_676); // 2,381 before the threshold override (ISS-1428 commit 2), 2,473 before the disproof (ISS-1541)
   });
 
   it("ISS-1428: with the path shed and the sample kept, the transcript is still located through the cwd fallback", () => {
@@ -306,10 +309,10 @@ describe("session intel fields (T-499)", () => {
 
 describe("ISS-1428 T18: the notice fields decode", () => {
   it("an older record without them decodes every one as null or 0", () => {
-    const { compactNeededEmittedAt, noticeTokens, handoverFile, coveredBy, owed, rule, override, disproof, policyGen, ...older } = full();
-    void [compactNeededEmittedAt, noticeTokens, handoverFile, coveredBy, owed, rule, override, disproof, policyGen];
+    const { compactNeededEmittedAt, noticeTokens, handoverFile, coveredBy, owed, spanOwes, rule, override, disproof, policyGen, ...older } = full();
+    void [compactNeededEmittedAt, noticeTokens, handoverFile, coveredBy, owed, spanOwes, rule, override, disproof, policyGen];
     expect(parseSessionIntel(JSON.parse(JSON.stringify(older)))).toMatchObject({
-      compactNeededEmittedAt: null, noticeTokens: null, handoverFile: null, coveredBy: null, owed: null, rule: null, override: null, disproof: null, policyGen: 0,
+      compactNeededEmittedAt: null, noticeTokens: null, handoverFile: null, coveredBy: null, owed: null, spanOwes: false, rule: null, override: null, disproof: null, policyGen: 0,
     });
   });
 
@@ -404,6 +407,7 @@ describe("presence record carries session intel (T-499)", () => {
       era: "\\".repeat(MAX_ERA_BYTES),
       incarnation: "\\".repeat(MAX_INCARNATION_BYTES),
       transcriptPath: "p".repeat(MAX_TRANSCRIPT_PATH_BYTES),
+      spanOwes: false, // a byte longer than true
       handoverFile: `a${"-".repeat(MAX_HANDOVER_FILE_BYTES - 4)}.md`,
       rule: { handovers: "elsewhere", where: "\\".repeat(MAX_RULE_WHERE_BYTES), setAt: "2026-09-09T07:30:00.000Z" },
       coveredBy: "",
@@ -434,13 +438,14 @@ describe("presence record carries session intel (T-499)", () => {
     expect(back.sessionIntel).toEqual(shedDisplayText(intel));
     expect(back.sessionIntel!.lastSample).toEqual(intel.lastSample);
     // Until ISS-1541 that one step was enough, with 37 bytes to spare. The
-    // disproof (52 bytes here) and the sample's two new fields (28) are never
-    // shed, so the next step runs too: the 24 oldest of the 32 closed ids go.
-    expect(MAX_RECORD_BYTES - Buffer.byteLength(JSON.stringify({ ...rec, sessionIntel: shedDisplayText(intel) }) + "\n", "utf-8")).toBe(37 - 80);
+    // disproof (52 bytes here), the sample's two new fields (28) and the
+    // running span's debt (17) are never shed, so the next step runs too: the
+    // 24 oldest of the 32 closed ids go.
+    expect(MAX_RECORD_BYTES - Buffer.byteLength(JSON.stringify({ ...rec, sessionIntel: shedDisplayText(intel) }) + "\n", "utf-8")).toBe(37 - 97);
     expect(back.closedToolIds).toEqual(rec.closedToolIds.slice(-8));
     expect(back.agentIds).toEqual(rec.agentIds);
     expect(back.openTools).toEqual(rec.openTools);
-    expect(MAX_RECORD_BYTES - Buffer.byteLength(text, "utf-8")).toBe(3_101);
+    expect(MAX_RECORD_BYTES - Buffer.byteLength(text, "utf-8")).toBe(3_084);
   });
 });
 
@@ -522,6 +527,7 @@ describe("ISS-1541: the disproof, the span's own debt and the sample's rules dec
     for (const bad of [
       undefined, null, [], "x", {}, { below: 304_193 }, { below: 0, model: null }, { below: -1, model: null }, { below: 1.5, model: null }, { below: "304193", model: null },
       { below: 304_193, model: 7 }, { below: 304_193, model: "" }, { below: 304_193, model: "m".repeat(MAX_MODEL_BYTES + 1) },
+      { below: 304_193, model: "my model" }, { below: 304_193, model: "mod\u00e8le" },
     ]) {
       const r = read({ disproof: bad });
       expect(r.disproof, JSON.stringify(bad)).toBeNull();
@@ -529,11 +535,24 @@ describe("ISS-1541: the disproof, the span's own debt and the sample's rules dec
     }
   });
 
-  it("a debt of the running span is an explicit null boundary; a missing or malformed one is no debt (N5)", () => {
-    const eraStartAt = "2026-09-09T07:00:00.000Z";
-    for (const boundaryAt of [null, "2026-09-09T08:00:00.000Z"]) expect(read({ owed: { boundaryAt, eraStartAt } }).owed).toEqual({ boundaryAt, eraStartAt });
-    expect(read({ owed: { boundaryAt: null, eraStartAt: null } }).owed).toEqual({ boundaryAt: null, eraStartAt: null });
-    for (const boundaryAt of [undefined, "", "nope", 0, false, {}, []]) expect(read({ owed: { boundaryAt, eraStartAt } }).owed, JSON.stringify(boundaryAt)).toBeNull();
+  it("the record and the boundary ledger take the same model names", () => {
+    const boundary: LedgerEntry = { sessionId: SESSION, era: null, captureKind: null, timestamp: "2026-09-09T08:00:00.000Z", trigger: "auto", preTokens: 1, postTokens: null, autoCompactWindowAtStart: null };
+    const names: Array<[string, boolean]> = [
+      ["claude-opus-5", true], ["claude-opus-5[1m]", true], ["us.anthropic.claude-opus-5-v1:0", true], ["org/model@2026_09", true], ["m".repeat(MAX_MODEL_BYTES), true],
+      ["m".repeat(MAX_MODEL_BYTES + 1), false], ["my model", false], [" claude", false], ["claude\n", false], ["claude\u00a0opus", false], ["mod\u00e8le", false], ["-claude", false], ["", false],
+    ];
+    for (const [model, legal] of names) {
+      expect(read({ disproof: { below: 304_193, model } }).disproof, JSON.stringify(model)).toEqual(legal ? { below: 304_193, model } : null);
+      expect(withNames(boundary, model, null).model, JSON.stringify(model)).toBe(legal ? model : undefined);
+    }
+  });
+
+  it("a debt names its compaction: without a readable boundary there is none (N5); the running span's own is a literal true", () => {
+    const eraStartAt = "2026-09-09T07:00:00.000Z", boundaryAt = "2026-09-09T08:00:00.000Z";
+    for (const start of [eraStartAt, null]) expect(read({ owed: { boundaryAt, eraStartAt: start } }).owed).toEqual({ boundaryAt, eraStartAt: start });
+    for (const bad of [null, undefined, "", "nope", 0, false, {}, []]) expect(read({ owed: { boundaryAt: bad, eraStartAt } }).owed, JSON.stringify(bad)).toBeNull();
+    for (const spanOwes of [true, false]) expect(read({ spanOwes }).spanOwes).toBe(spanOwes);
+    for (const bad of [undefined, null, 1, "true", {}]) expect(read({ spanOwes: bad }).spanOwes, JSON.stringify(bad)).toBe(false);
   });
 
   it("a sample without the current rules says so, and an unreadable `disproven` is null", () => {

@@ -126,9 +126,21 @@ export function pointOfSample(sample: SessionIntelSample | null): number | null 
   return sample === null ? null : sample.ceiling ?? sample.disproven;
 }
 
+/**
+ * ISS-1541: the record's own last sample when today's rules have judged it. A
+ * sample of an older build may name a forecast this session has disproven, so
+ * nothing is said or decided on one: its count is a fact, its point is not.
+ * An older build can put one in place at any moment, so whoever reads a record
+ * again asks again.
+ */
+export function currentSample(intel: SessionIntelPresence | null): SessionIntelSample | null {
+  const s = intel?.lastSample ?? null;
+  return s !== null && s.policy === SAMPLE_POLICY ? s : null;
+}
+
 /** The thresholds for the record's own last sample, as coverage reads them. */
 export function thresholdsForRecord(intel: SessionIntelPresence, cfg: SessionIntelConfig): EffectiveThresholds {
-  return effectiveThresholds(cfg, intel, pointOfSample(intel.lastSample));
+  return effectiveThresholds(cfg, intel, pointOfSample(currentSample(intel)));
 }
 
 /** ISS-1541: the context is past every forecast, by the current count and not by an earlier, higher one. */
@@ -152,13 +164,11 @@ export type FinalAction = NoticeKind | "settle" | null;
  * again under the lock, on the locked record, and refuses when it differs.
  */
 export function decideFromRecord(intel: SessionIntelPresence, cfg: SessionIntelConfig): NoticeCandidate {
-  const s = intel.lastSample;
-  // ISS-1541: a sample judged by older rules may name a forecast this session
-  // has disproven. Nothing is said on it; the next sample decides.
-  if (!s || s.policy !== SAMPLE_POLICY) return "none";
+  const s = currentSample(intel);
+  if (!s) return "none";
   const raw = s.rawState;
-  // A catch-up is for a compaction that happened, so not for the running span.
-  if (raw === "ok" || raw === "advisory") return intel.owed !== null && intel.owed.boundaryAt !== null ? "catch-up" : "none";
+  // A catch-up is for a compaction that happened, so not for `spanOwes`.
+  if (raw === "ok" || raw === "advisory") return intel.owed !== null ? "catch-up" : "none";
   if (isPastForecast(s)) {
     if (intel.lastImperativeEmittedAt !== null || intel.compactNeededEmittedAt !== null) return "none";
     return intel.rule !== null || eraCovered(intel, thresholdsForRecord(intel, cfg)) ? "none" : "ask-past-forecast";
@@ -299,7 +309,7 @@ export function renderNotice(kind: NoticeKind, facts: NoticeFacts, surface: Noti
       break;
     case "catch-up":
       text = detail.earlier
-        ? `No handover is recorded for an auto-compaction that happened earlier in this session. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`
+        ? `No handover is recorded for an earlier compaction in this session. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`
         : `No handover is recorded for this session for the auto-compaction that just happened. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`;
       break;
   }

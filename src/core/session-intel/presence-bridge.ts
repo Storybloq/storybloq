@@ -26,7 +26,7 @@ import { parsePresenceRecord } from "../../presence/record.js";
 import { MAX_RECORD_BYTES, presenceFileBase, type SessionPresence } from "../../presence/types.js";
 import { SAMPLE_POLICY, emptySessionIntel, type Epoch, type SessionIntelDisproof, type SessionIntelOwed, type SessionIntelPresence, type SessionIntelSample, type TokenPressureState } from "../../presence/session-intel-fields.js";
 import type { SessionIntelConfig } from "./config.js";
-import { decideFromRecord, eraCovered, finalAllowed, isPastForecast, stampedThisEra, thresholdsForRecord, type FinalAction, type NoticeCandidate } from "./policy.js";
+import { currentSample, decideFromRecord, eraCovered, finalAllowed, isPastForecast, stampedThisEra, thresholdsForRecord, type FinalAction, type NoticeCandidate } from "./policy.js";
 import { readEra, type EraEntry } from "./era-store.js";
 import { processEra, type ProcessCheck, type ProcessEraResolver } from "./process-era.js";
 import { anchorsStillMatch, scanBackwardForBoundary } from "./transcript-scan.js";
@@ -518,20 +518,15 @@ const tsOf = (iso: string) => Date.parse(iso);
  * notice is owed when the record has no handover rule, the ending era had no
  * stamp for it (judged before the reset) and it reached the imperative line
  * (a band mark, or a last sample at imperative or compact-needed) or passed
- * every forecast (ISS-1541: a record with no boundary yet). An era that owes
- * nothing itself carries an older, unanswered record over unchanged.
+ * every forecast (ISS-1541, `spanOwes`). That is the one catch-up from here
+ * on, for the compaction that just happened: an older, unanswered one goes
+ * into it. An era that owes nothing itself carries the older one over.
  */
 export function owedAfterEra(intel: SessionIntelPresence, boundaryAt: string): SessionIntelOwed | null {
   if (intel.rule !== null || stampedThisEra(intel)) return null;
   const raw = intel.lastSample?.rawState ?? null;
-  const reached = intel.lastImperativeEmittedAt !== null || intel.compactNeededEmittedAt !== null || raw === "imperative" || raw === "compact-needed"
-    || (intel.owed !== null && intel.owed.boundaryAt === null);
-  return reached ? { ...owedBySpan(intel), boundaryAt } : intel.owed;
-}
-
-/** ISS-1541: what the running span owes from the moment it is past every forecast; a compaction makes it due. */
-export function owedBySpan(intel: SessionIntelPresence): SessionIntelOwed {
-  return { boundaryAt: null, eraStartAt: intel.lastBoundaryAt ?? intel.capturedAt };
+  const reached = intel.spanOwes || intel.lastImperativeEmittedAt !== null || intel.compactNeededEmittedAt !== null || raw === "imperative" || raw === "compact-needed";
+  return reached ? { boundaryAt, eraStartAt: intel.lastBoundaryAt ?? intel.capturedAt } : intel.owed;
 }
 
 /** Applies a boundary newer than `lastBoundaryAt`. Idempotent. Pure. */
@@ -556,6 +551,7 @@ export function applyBoundaryReset(intel: SessionIntelPresence, ts: string): Ses
     noticeTokens: null,
     disproof: null,
     owed: handoverAfter ? null : owedAfterEra(intel, ts),
+    spanOwes: false,
     policyGen: intel.policyGen + 1,
   };
 }
@@ -580,6 +576,7 @@ export function applyAssumedReset(intel: SessionIntelPresence, at: string): Sess
     noticeTokens: null,
     disproof: null,
     owed: owedAfterEra(intel, at),
+    spanOwes: false,
     policyGen: intel.policyGen + 1,
   };
 }
@@ -700,10 +697,20 @@ export interface PersistInput {
   readonly transcriptPath: string;
   readonly cfg: SessionIntelConfig;
   readonly now: number;
-  /** Recomputes the sample, forecast and suppression, against the record as it is under the lock. */
-  readonly recompute: (record: SessionIntelPresence) => TokenPressureSample;
-  /** ISS-1541: what the record's disproof becomes with this sample; the record's own when left out. */
-  readonly disproof?: (record: SessionIntelPresence) => SessionIntelDisproof | null;
+  /** Resolves the sample again, against the record as it is under the lock. */
+  readonly resolve: (record: SessionIntelPresence) => SampleResolution;
+}
+
+/**
+ * ISS-1541: one count, judged against one record, once: what that record has
+ * disproven with it, and the forecast that is left. `sample` puts the bands
+ * and the suppression of a record on it. The heal and the settled disproof
+ * leave the forecast as it is, so the record they give needs no second one.
+ */
+export interface SampleResolution {
+  /** What the record's disproof becomes. */
+  readonly disproof: SessionIntelDisproof | null;
+  readonly sample: (record: SessionIntelPresence | null) => TokenPressureSample;
 }
 
 /** The compact form kept on the record. */
@@ -844,11 +851,11 @@ export function persistSample(input: PersistInput): PersistOutcome {
     // honoured). The epoch is owned by reconciliation, never by a sample.
     // ISS-1541: what is proven is settled on the locked record before that,
     // so a sample computed earlier heals by what a later one has proven.
-    const proven: SessionIntelPresence = { ...intel, disproof: input.disproof ? input.disproof(intel) : intel.disproof };
-    const healed = healIntel(proven, input.recompute(proven), input.cfg);
-    const recomputed = input.recompute(healed);
+    const resolved = input.resolve(intel);
+    const proven: SessionIntelPresence = { ...intel, disproof: resolved.disproof };
+    const healed = healIntel(proven, resolved.sample(proven), input.cfg);
+    const recomputed = resolved.sample(healed);
     const stored = compactSample(recomputed);
-    const owesNow = isPastForecast(stored) && healed.owed === null && healed.rule === null && !stampedThisEra(healed);
     const next: SessionIntelPresence = {
       ...healed,
       transcriptPath: input.transcriptPath,
@@ -856,7 +863,8 @@ export function persistSample(input: PersistInput): PersistOutcome {
       incarnation: obs.incarnation,
       baselineAnchor: obs.anchor,
       lastSample: stored,
-      owed: owesNow ? owedBySpan(healed) : healed.owed,
+      // An older catch-up that is still open does not stand for this span.
+      spanOwes: healed.spanOwes || (isPastForecast(stored) && healed.rule === null && !stampedThisEra(healed)),
     };
     box.outcome = { status: "accepted", intel: next, sample: recomputed };
     return { ...base, sessionIntel: next };
@@ -961,11 +969,13 @@ export function stampIntoRecord(root: string, sessionId: string, base: SessionPr
   // status: an expired pending event of this era takes the ASSUMED reset,
   // which reports "complete" while nulling the sample, and reporting the
   // pre-reset reading would describe a compaction that has already happened.
+  // ISS-1541: a sample that older rules judged is not described either.
+  const judged = currentSample(intel);
   let sampleHolds = false;
-  if (observe && last) {
+  if (observe && judged) {
     const rec = reconcileIntel(intel, null, peekPending(root, sessionId, now), observe.cfg, now);
-    sampleHolds = rec.status === "complete" && rec.intel.lastSample === last;
-    if (sampleHolds) observe.out.state = last.state;
+    sampleHolds = rec.status === "complete" && rec.intel.lastSample === judged;
+    if (sampleHolds) observe.out.state = judged.state;
   }
   const stamped: SessionIntelPresence = {
     ...intel,
@@ -975,13 +985,15 @@ export function stampIntoRecord(root: string, sessionId: string, base: SessionPr
     handoverFile: what.handoverFile ?? null,
     coveredBy: what.coveredBy ?? null,
     handoverStampBinding: mode,
-    // ISS-1428: a landed stamp settles the catch-up the previous era owed.
+    // ISS-1428: a landed stamp settles the catch-up the previous era owed,
+    // and the one the running span would owe (ISS-1541).
     owed: null,
+    spanOwes: false,
     policyGen: intel.policyGen + 1,
   };
   // The stored sample is rewritten to its projected form in the same write,
   // so every reader drops to advisory at once when the stamp covers.
-  const measured = last !== null && last.ceiling !== null;
+  const measured = judged !== null && judged.ceiling !== null;
   const covers = observe ? eraCovered(stamped, thresholdsForRecord(stamped, observe.cfg)) : false;
   const lastSample = last && last.rawState === "imperative" && last.state === "imperative" && covers && stamped.rule === null
     ? { ...last, state: "advisory" as const, suppressedBy: "handover" as const }
@@ -996,7 +1008,7 @@ export function stampIntoRecord(root: string, sessionId: string, base: SessionPr
     observe.out.tokens = tokens;
     // ISS-1541: a disproven forecast covers, but it is no expected point.
     observe.out.point = measured ? th.point : null;
-    observe.out.pastForecast = last !== null && last.ceiling === null && last.disproven !== null;
+    observe.out.pastForecast = judged !== null && judged.ceiling === null && judged.disproven !== null;
     observe.out.pastCompact = measured && tokens !== null && th.compactLine !== null && tokens >= th.compactLine;
   }
   return { next: { ...base, sessionIntel: { ...stamped, lastSample } }, refused: null };
@@ -1036,12 +1048,13 @@ export function noticeSeenOf(intel: SessionIntelPresence): NoticeSeen {
  * `decideFromRecord` run on the LOCKED record, with its own `lastSample`, must
  * give the same candidate; and the final action must be one the candidate
  * allows. Any failure refuses, with nothing written. A granted claim advances
- * `policyGen` and applies the action: `ask`, `covered` and `rule` set the
- * imperative mark; `uncovered` sets both marks; `catch-up` and `settle` clear
- * `owed`. ISS-1541: `ask-past-forecast` sets the imperative mark and makes
- * `owed` the running span's; `ask` and `uncovered` clear an older one, because
- * one handover answers both and the mark speaks for the span. An emit records
- * the locked sample's tokens in `noticeTokens`.
+ * `policyGen` and applies the action: `ask`, `ask-past-forecast`, `covered`
+ * and `rule` set the imperative mark; `uncovered` sets both marks; `catch-up`
+ * and `settle` clear `owed`. ISS-1541: so do the three that ask for a
+ * handover, because one answers both and the mark speaks for the span that is
+ * running. No claim touches `spanOwes`: a catch-up told for an older
+ * compaction says nothing about the next one. An emit records the locked
+ * sample's tokens in `noticeTokens`.
  */
 export function claimNotice(root: string, sessionId: string, seen: NoticeSeen, candidate: NoticeCandidate, final: FinalAction, now: number, cfg: SessionIntelConfig): boolean {
   let granted = false;
@@ -1057,8 +1070,7 @@ export function claimNotice(root: string, sessionId: string, seen: NoticeSeen, c
     let next: SessionIntelPresence = { ...intel, policyGen: intel.policyGen + 1 };
     if (final === "ask" || final === "ask-past-forecast" || final === "covered" || final === "rule") next = { ...next, lastImperativeEmittedAt: nowIso };
     if (final === "uncovered") next = { ...next, lastImperativeEmittedAt: intel.lastImperativeEmittedAt ?? nowIso, compactNeededEmittedAt: nowIso };
-    if (final === "ask-past-forecast") next = { ...next, owed: owedBySpan(intel) };
-    if (final === "ask" || final === "uncovered" || final === "catch-up" || final === "settle") next = { ...next, owed: null };
+    if (final !== "covered" && final !== "rule") next = { ...next, owed: null };
     if (final !== "settle") next = { ...next, noticeTokens: intel.lastSample?.contextTokens ?? null };
     granted = true;
     return { ...base, sessionIntel: next };

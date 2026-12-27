@@ -525,6 +525,18 @@ describe("T7 heal (mutants: heal removed; heal by band instead of by fall)", () 
     at(s, 91, "91-healed");
     expect(kinds(s)).toEqual(["ask@91", "ask@91-healed"]);
   });
+
+  it("a handover at 97, then a fall that heals its stamp and stays in the band: the sample is not held back by that stamp (mutant: the band taken before the heal)", async () => {
+    const s = start(await fixture());
+    at(s, 97);
+    handover(s);
+    at(s, 97, "97-covered");
+    expect(intelOf(s.f.root)).toMatchObject({ handoverWrittenAt: expect.any(String), lastSample: { rawState: "imperative", state: "advisory", suppressedBy: "handover" } });
+    // 13,680 tokens less, past the heal step of 11,400, and still over the imperative line of 90 percent.
+    at(s, 91);
+    expect(intelOf(s.f.root)).toMatchObject({ handoverWrittenAt: null, lastSample: { rawState: "imperative", state: "imperative", suppressedBy: null } });
+    expect(kinds(s)).toEqual(["ask@97", "ask@91"]);
+  });
 });
 
 describe("T8 after a compaction", () => {
@@ -892,6 +904,9 @@ describe("pure tables", () => {
       ["ok", { owed }, "catch-up"],
       ["advisory", { owed }, "catch-up"],
       ["unknown", { owed }, "none"],
+      ["ok", { spanOwes: true }, "none"], // ISS-1541: no compaction happened
+      ["advisory", { spanOwes: true }, "none"],
+      ["advisory", { owed, spanOwes: true }, "catch-up"],
       ["imperative", {}, "ask"],
       ["imperative", cover, "covered"],
       ["imperative", { rule: RULE }, "rule"],

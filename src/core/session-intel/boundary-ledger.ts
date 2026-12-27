@@ -30,7 +30,7 @@ import {
   releaseLock,
   telemetrySubdirIfPresent,
 } from "../../presence/io.js";
-import { MAX_MODEL_BYTES, type CaptureKind } from "../../presence/session-intel-fields.js";
+import { modelOrNull, nameTokenOrNull, type CaptureKind } from "../../presence/session-intel-fields.js";
 import { LEDGER_SUBDIR, boundaryLedgerReadRoots, boundaryLedgerWriteTarget, ledgerWriteTargetStillValid } from "./ledger-root.js";
 import type { WorktreeWalkOptions } from "./presence-bridge.js";
 import type { CompactionTrigger } from "./types.js";
@@ -55,16 +55,11 @@ export interface LedgerEntry {
   readonly clientVersion?: string;
 }
 
-const NAME_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*$/;
-const nameToken = (v: unknown, max: number): string | null => (typeof v === "string" && v.length <= max && NAME_TOKEN.test(v) ? v : null);
-/** A model name the ledger accepts and compares; anything else is "not known". */
-export const ledgerModel = (v: unknown): string | null => nameToken(v, MAX_MODEL_BYTES);
-
 /** The one place that adds the optional fields: always last, always in this order, never null. */
 export function withNames(e: LedgerEntry, model: unknown, clientVersion: unknown): LedgerEntry {
   const { model: _m, clientVersion: _v, ...rest } = e;
-  const m = ledgerModel(model);
-  const v = nameToken(clientVersion, 32);
+  const m = modelOrNull(model);
+  const v = nameTokenOrNull(clientVersion, 32);
   return { ...rest, ...(m !== null ? { model: m } : {}), ...(v !== null ? { clientVersion: v } : {}) };
 }
 

@@ -16,7 +16,6 @@
 
 import { currentStorybloqClient } from "../../autonomous/client-profile.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
-import type { SessionIntelPresence } from "../../presence/session-intel-fields.js";
 import { readAutoCompactWindow } from "../claude-settings.js";
 import { readSessionIntelConfig, resolveSessionIntelConfig, type SessionIntelConfig } from "./config.js";
 import { LEDGER_GLOBAL_CAP, ingestBoundaries, readLedger, withNames, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
@@ -25,7 +24,7 @@ import { countEvidence, disproofStanding } from "./disproof.js";
 import { readEra } from "./era-store.js";
 import { isPastForecast } from "./policy.js";
 import { computeSample, jumpAllowanceFor } from "./sampler.js";
-import { boundaryInsideEra, peekPending, persistSample, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, resolveTargetProvenance, type CallerBinding, type WorktreeWalkOptions } from "./presence-bridge.js";
+import { boundaryInsideEra, peekPending, persistSample, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, resolveTargetProvenance, type CallerBinding, type SampleResolution, type WorktreeWalkOptions } from "./presence-bridge.js";
 import { processEra } from "./process-era.js";
 import { authorizeTranscriptPath, explainTranscriptRefusal, locateTranscript, REFUSAL_NO_SESSION_ID } from "./transcript-locate.js";
 import { scanFull, scanTail, type ScanRequest } from "./transcript-scan.js";
@@ -281,23 +280,27 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   const recordedAt = new Set(ledger.filter((e) => e.sessionId === sessionId).map((e) => Date.parse(e.timestamp)));
   const unrecordedBoundaries = scan.boundaries.filter((b) => !recordedAt.has(Date.parse(b.timestamp))).length;
   const jump = jumpAllowanceFor(scan.deltas, cfg);
-  const standingFor = (rec: typeof recordNow) => disproofStanding(rec?.disproof ?? null, countEvidence(scan, jump.value, rec?.epoch ?? null), scan.usageModel);
-  const ceilingFor = (rec: typeof recordNow) => resolveCeiling({
-    sessionId,
-    target: provenance,
-    ledger,
-    liveSetting,
-    targetModel: counted ? scan.usageModel : scan.lastAssistantModel,
-    oneMillionFlag: counted ? scan.usageOneMillionFlag : scan.oneMillionFlag,
-    modelEvidence: counted ? scan.usageModelEvidence : scan.modelEvidence,
-    highWaterMark: scan.highWaterMark,
-    disprovenBelow: counted ? standingFor(rec).threshold : null,
-    cfg,
-  });
   const sampledAt = new Date(now).toISOString();
-  const compute = (rec: typeof recordNow) => computeSample({ scan, ceiling: ceilingFor(rec), cfg, sampledBy: opts.sampledBy, sampledAt, record: rec, usage, jump });
-  const disproof = (rec: SessionIntelPresence) => standingFor(rec).keep((ceilingFor(rec).evidence?.disproven.length ?? 0) > 0);
-  let pressure = compute(recordNow);
+  const resolve = (rec: typeof recordNow): SampleResolution => {
+    const standing = disproofStanding(rec?.disproof ?? null, countEvidence(scan, jump.value, rec?.epoch ?? null), scan.usageModel);
+    const ceiling = resolveCeiling({
+      sessionId,
+      target: provenance,
+      ledger,
+      liveSetting,
+      targetModel: counted ? scan.usageModel : scan.lastAssistantModel,
+      oneMillionFlag: counted ? scan.usageOneMillionFlag : scan.oneMillionFlag,
+      modelEvidence: counted ? scan.usageModelEvidence : scan.modelEvidence,
+      highWaterMark: scan.highWaterMark,
+      disprovenBelow: counted ? standing.threshold : null,
+      cfg,
+    });
+    return {
+      disproof: standing.keep((ceiling.evidence?.disproven.length ?? 0) > 0),
+      sample: (record) => computeSample({ scan, ceiling, cfg, sampledBy: opts.sampledBy, sampledAt, record, usage, jump }),
+    };
+  };
+  let pressure = resolve(recordNow).sample(recordNow);
 
   // 5. Persist + ingest.
   let presence: PresenceOutcome = opts.root ? (presenceOn ? "skipped" : "presence-disabled") : "no-project";
@@ -309,7 +312,7 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     unusableReason = "soft budget exceeded before persist";
     presenceReason = unusableReason;
   } else if (bound && opts.root && usable && scan.observation.authoritative) {
-    const outcome = persistSample({ root: opts.root, sessionId, sample: pressure, transcriptPath, cfg, now, recompute: compute, disproof });
+    const outcome = persistSample({ root: opts.root, sessionId, sample: pressure, transcriptPath, cfg, now, resolve });
     if (outcome.status === "accepted") {
       presence = "persisted";
       pressure = outcome.sample;

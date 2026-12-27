@@ -9,7 +9,7 @@
  * The setting forecast is 0.925 x 300,000 = 277,500 and the allowance is the
  * floor, 25,000, so the count that disproves it is 302,501.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,16 +25,32 @@ import { resolveSessionIntelConfig } from "../../src/core/session-intel/config.j
 import { countEvidence, disproofStanding } from "../../src/core/session-intel/disproof.js";
 import { resetLedgerRoutingCache } from "../../src/core/session-intel/ledger-root.js";
 import { decideFromRecord, finalAllowed, noticeHead, renderNotice, resolveFinal, type FinalAction, type NoticeKind } from "../../src/core/session-intel/policy.js";
-import { applyAssumedReset, applyBoundaryReset, fellPastForecast, healIntel, persistSample, readPresenceRecord, stampHandover, type HandoverStampObservation } from "../../src/core/session-intel/presence-bridge.js";
+import { applyAssumedReset, applyBoundaryReset, fellPastForecast, healIntel, persistSample, readPresenceRecord, stampHandover, type HandoverStampObservation, type SampleResolution } from "../../src/core/session-intel/presence-bridge.js";
 import { processEra } from "../../src/core/session-intel/process-era.js";
 import { bannerJson, deliverBanner, guideDirectiveFor, statusPushesFor, tokenPressureBannerFor } from "../../src/core/session-intel/push.js";
 import { sampleSession } from "../../src/core/session-intel/query.js";
 import { computeSample, jumpAllowanceFor } from "../../src/core/session-intel/sampler.js";
 import { readCoarseTokenPressureForSession } from "../../src/core/session-intel/status-projection.js";
-import { scanTail } from "../../src/core/session-intel/transcript-scan.js";
+import { DEFAULT_TAIL_LINES, scanTail } from "../../src/core/session-intel/transcript-scan.js";
 import type { TokenPressureSample } from "../../src/core/session-intel/types.js";
 import { emptySessionIntel, type SessionIntelPresence } from "../../src/presence/session-intel-fields.js";
 import { SID, assistantRecord, boundaryRecord, inLanguage, localCommandRecord, provenProcess, writeTranscript } from "./session-intel-fixtures.js";
+
+/** What another process does between the next sample and the moment its caller reads the record again; runs once. */
+const afterSampling = vi.hoisted(() => ({ once: null as (() => void) | null }));
+vi.mock("../../src/core/session-intel/query.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/core/session-intel/query.js")>();
+  return {
+    ...real,
+    sampleSession: (opts: Parameters<typeof real.sampleSession>[0]) => {
+      const r = real.sampleSession(opts);
+      const other = afterSampling.once;
+      afterSampling.once = null;
+      other?.();
+      return r;
+    },
+  };
+});
 
 const A = "claude-model-a";
 const B = "claude-model-b";
@@ -47,7 +63,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const HEAD = (used: string, highest = "277,500") =>
   `Context: ${used} tokens in use. This session has passed every auto-compaction forecast (highest ${highest}), so where compaction fires is not known.`;
 const IMMEDIATE = "No handover is recorded for this session for the auto-compaction that just happened.";
-const EARLIER = "No handover is recorded for an auto-compaction that happened earlier in this session.";
+const EARLIER = "No handover is recorded for an earlier compaction in this session.";
 
 // ---------------------------------------------------------------------------
 // One session, driven sample by sample
@@ -80,6 +96,7 @@ afterEach(() => {
     if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
   processEra.reset();
+  afterSampling.once = null;
   for (const b of bases.splice(0)) rmSync(b, { recursive: true, force: true });
 });
 
@@ -149,6 +166,19 @@ const turn = (s: Sess, tokens: number, o: TurnOpts = {}) => { write(s, tokens, o
 const bannerOpts = (s: Sess) => ({ now: s.t, cwd: s.root, projectsDir: s.projects, userSettingsPath: s.userSettings, softBudgetMs: SOFT });
 /** A turn sampled by a banner that is never delivered: the claim is not made. */
 const sampledOnly = (s: Sess, tokens: number, o: TurnOpts = {}) => { write(s, tokens, o); s.t += 31_000; return tokenPressureBannerFor(s.root, bannerOpts(s)); };
+/**
+ * A sample that has no count: one turn without usage leaves the count before
+ * it in place, so as many follow as the scan's tail has lines.
+ */
+function countless(s: Sess): void {
+  s.t += 60_000;
+  const line = assistantRecord({ ts: iso(s.t - 1_000), model: B, noUsage: true });
+  for (let i = 0; i < DEFAULT_TAIL_LINES; i++) s.lines.push(line);
+  save(s);
+  s.t += 31_000;
+  expect(tokenPressureBannerFor(s.root, bannerOpts(s))).toBeNull();
+  expect(intelOf(s).lastSample).toMatchObject({ contextTokens: null, rawState: "unknown", sampledAt: iso(s.t) });
+}
 
 type Reset = "observed" | "assumed";
 /** `observed`: a boundary record the next sample reconciles. `assumed`: the expiry of a pending event whose boundary never appeared. */
@@ -387,6 +417,14 @@ describe("ISS-1541 B5: evidence is the current count of this span", () => {
     expect(intelOf(high).disproof).toEqual({ below: 285_000, model: B });
   });
 
+  it.each(["my model", " claude-model-b", "claude\u00a0model", "mod\u00e8le-b"])("B5b: a disproof stored under %j, a name the ledger would not take, speaks for nobody: under no model the setting stands", async (model) => {
+    const s = await start();
+    turn(s, 100_000);
+    patch(s, (i) => ({ ...i, disproof: { below: 300_000, model } }));
+    expect(pressureOf(turn(s, 280_000, { model: null })).ceiling).toMatchObject({ source: "setting", ceiling: SETTING, disproven: null });
+    expect(intelOf(s).disproof).toBeNull();
+  });
+
   it("B5c: two samples of one revision; the second, computed before the first was written, is healed by what the first proved", async () => {
     const s = await start();
     turn(s, 280_000); // compact-needed: a mark at 280,000
@@ -398,14 +436,19 @@ describe("ISS-1541 B5: evidence is the current count of this span", () => {
     // The two samples as `sampleSession` makes them, both computed on the record as it is now.
     const persist = (scan: typeof first) => {
       const jump = jumpAllowanceFor(scan.deltas, cfg);
-      const standing = (rec: SessionIntelPresence) => disproofStanding(rec.disproof, countEvidence(scan, jump.value, rec.epoch), scan.usageModel);
-      const ceiling = (rec: SessionIntelPresence) => resolveCeiling({
-        sessionId: SID, target: { era: s.era, capture: { captureKind: "startup", autoCompactWindowAtStart: WINDOW, autoCompactWindowSource: "user", capturedAt: iso(s.t) } },
-        ledger: [], liveSetting: null, targetModel: scan.usageModel, oneMillionFlag: null, modelEvidence: "none", highWaterMark: scan.highWaterMark, disprovenBelow: standing(rec).threshold, cfg,
-      });
-      const recompute = (rec: SessionIntelPresence) => computeSample({ scan, ceiling: ceiling(rec), cfg, sampledBy: "query", sampledAt: iso(s.t), record: rec, usage: { window: WINDOW, source: "user", provenance: "capture" }, jump });
-      const sample = recompute(intelOf(s));
-      return () => persistSample({ root: s.root, sessionId: SID, sample, transcriptPath: s.path, cfg, now: s.t, recompute, disproof: (rec) => standing(rec).keep((ceiling(rec).evidence?.disproven.length ?? 0) > 0) });
+      const resolve = (rec: SessionIntelPresence): SampleResolution => {
+        const standing = disproofStanding(rec.disproof, countEvidence(scan, jump.value, rec.epoch), scan.usageModel);
+        const ceiling = resolveCeiling({
+          sessionId: SID, target: { era: s.era, capture: { captureKind: "startup", autoCompactWindowAtStart: WINDOW, autoCompactWindowSource: "user", capturedAt: iso(s.t) } },
+          ledger: [], liveSetting: null, targetModel: scan.usageModel, oneMillionFlag: null, modelEvidence: "none", highWaterMark: scan.highWaterMark, disprovenBelow: standing.threshold, cfg,
+        });
+        return {
+          disproof: standing.keep((ceiling.evidence?.disproven.length ?? 0) > 0),
+          sample: (record) => computeSample({ scan, ceiling, cfg, sampledBy: "query", sampledAt: iso(s.t), record, usage: { window: WINDOW, source: "user", provenance: "capture" }, jump }),
+        };
+      };
+      const sample = resolve(intelOf(s)).sample(intelOf(s));
+      return () => persistSample({ root: s.root, sessionId: SID, sample, transcriptPath: s.path, cfg, now: s.t, resolve });
     };
     const writeFirst = persist(first), writeSecond = persist(second);
     expect(writeFirst().status).toBe("accepted");
@@ -425,7 +468,7 @@ describe("ISS-1541 B6: the state table", () => {
     const s = await start();
     for (const t of [303_000, 310_000, 347_079]) turn(s, t);
     expect(s.kinds).toEqual(["ask-past-forecast@303000"]);
-    expect(intelOf(s)).toMatchObject({ lastImperativeEmittedAt: expect.any(String), compactNeededEmittedAt: null, noticeTokens: 303_000, owed: { boundaryAt: null } });
+    expect(intelOf(s)).toMatchObject({ lastImperativeEmittedAt: expect.any(String), compactNeededEmittedAt: null, noticeTokens: 303_000, owed: null, spanOwes: true });
   });
 
   it.each(["both marks", "the compact-needed mark alone, the other one unreadable"])("2: an earlier uncovered speaks for the span: %s", async (marks) => {
@@ -443,7 +486,7 @@ describe("ISS-1541 B6: the state table", () => {
     turn(s, 303_000);
     expect(s.kinds).toEqual([]);
     expect(handover(s)).toMatchObject({ covers: true, point: null, pastCompact: false, tokens: 303_000 });
-    expect(intelOf(s).owed).toBeNull();
+    expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: false });
   });
 
   it("4: an early stamp does not cover: one ask", async () => {
@@ -466,36 +509,59 @@ describe("ISS-1541 B6: the state table", () => {
     compact(s, "observed");
     turn(s, 40_000);
     expect(s.kinds).toEqual([]);
-    expect(intelOf(s).owed).toBeNull();
+    expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: false });
   });
 
-  it("6: an arrangement rule: silent with no claim, and it settles the catch-up without a text", async () => {
-    const s = await start();
+  /** The session is a party of an arrangement whose handovers are written elsewhere; `lifecycle` is what its record says of the arrangement. */
+  async function arrangementRule(s: Sess, lifecycle: "active" | "suspended"): Promise<void> {
     await writeArrangementUnlocked({
       id: "a-0123456789abcdef", lifecycle: "active", bounds: ["ISS-1541"], gates: [], unreachability: { onIrreversibleWork: "hold" },
       parties: [{ role: "pen", client: "claude", identityAnchor: "pen-task" }, { role: "worker", client: "claude", identityAnchor: SID, handoverRule: { handovers: "elsewhere" } }],
       createdDate: "2026-12-20", updatedAt: "2026-12-20T00:00:00.000Z",
     } as never, s.root);
     expect(applyPresenceEnrichment(s.root, SID, LIFECYCLE_LOCK_BUDGET_MS, "t", (b) => ({
-      ...b, arrangementPresence: [{ arrangementId: "a-0123456789abcdef", role: "worker", lifecycle: "active", supervising: null }], ownerIdentity: { client: "claude", clientTaskId: SID },
+      ...b, arrangementPresence: [{ arrangementId: "a-0123456789abcdef", role: "worker", lifecycle, supervising: null }], ownerIdentity: { client: "claude", clientTaskId: SID },
     })).status).toBe("written");
+  }
+
+  it("6: an arrangement rule: silent with no claim, and it settles the catch-up without a text", async () => {
+    const s = await start();
+    await arrangementRule(s, "active");
     turn(s, 303_000);
-    expect(intelOf(s)).toMatchObject({ lastImperativeEmittedAt: null, owed: { boundaryAt: null } });
+    expect(intelOf(s)).toMatchObject({ lastImperativeEmittedAt: null, owed: null, spanOwes: true });
     compact(s, "observed");
     turn(s, 40_000);
     expect(s.kinds).toEqual([]);
     expect(intelOf(s).owed).toBeNull();
   });
 
+  it("6, 14: the catch-up that an arrangement rule settles is the older compaction's; the span that is running still owes its own, told after its compaction when the rule is no longer in force", async () => {
+    const s = await start();
+    turn(s, 303_000);
+    compact(s, "assumed");
+    const first = { boundaryAt: iso(s.t), eraStartAt: expect.any(String) };
+    sampledOnly(s, 310_000);
+    expect(intelOf(s)).toMatchObject({ owed: first, spanOwes: true, lastImperativeEmittedAt: null });
+    await arrangementRule(s, "active");
+    turn(s, 100_000, { model: A });
+    expect(s.kinds).toEqual(["ask-past-forecast@303000"]);
+    expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: true });
+    await arrangementRule(s, "suspended");
+    compact(s, "observed");
+    turn(s, 40_000);
+    expect(s.kinds).toEqual(["ask-past-forecast@303000", "catch-up@40000"]);
+    expect(s.texts[1]).toContain(IMMEDIATE);
+  });
+
   for (const kind of ["observed", "assumed"] as const) {
     describe(`with an ${kind} reset`, () => {
-      it("7, 8: past with no claim made, then a fall or a turn without usage: one catch-up after the compaction", async () => {
-        for (const last of ["fall", "no usage"] as const) {
+      it("7, 8: past with no claim made, then a fall or a sample without a count: one catch-up after the compaction", async () => {
+        for (const last of ["fall", "no count"] as const) {
           processEra.reset();
           const s = await start();
           expect(sampledOnly(s, 329_193)).toMatchObject({ notice: "ask-past-forecast" });
-          sampledOnly(s, 277_383, { noUsage: last === "no usage" });
-          expect(intelOf(s), last).toMatchObject({ lastImperativeEmittedAt: null, owed: { boundaryAt: null } });
+          if (last === "fall") expect(sampledOnly(s, 277_383)).toBeNull(); else countless(s);
+          expect(intelOf(s), last).toMatchObject({ lastImperativeEmittedAt: null, owed: null, spanOwes: true, lastSample: { contextTokens: last === "fall" ? 277_383 : null } });
           compact(s, kind);
           const boundaryAt = iso(s.t);
           write(s, 40_000);
@@ -527,19 +593,51 @@ describe("ISS-1541 B6: the state table", () => {
         expect(intelOf(s).owed).toBeNull();
       });
 
-      it("14: owed from before, past at once with no claim, an unknown sample, a second compaction: still one catch-up, and it names the later one", async () => {
+      it("10: a stamp made while past settles the span for good: healed by a deep fall, it leaves nothing owed", async () => {
+        const s = await start();
+        sampledOnly(s, 329_193);
+        handover(s);
+        turn(s, 60_000);
+        expect(intelOf(s)).toMatchObject({ handoverWrittenAt: null, owed: null, spanOwes: false });
+        compact(s, kind);
+        turn(s, 40_000);
+        expect(s.kinds).toEqual([]);
+      });
+
+      it("14: owed from before, past again with no claim, a sample without a count, a second compaction: one catch-up, for the compaction that just happened", async () => {
         const s = await start();
         turn(s, 303_000);
         compact(s, "assumed");
-        const first = intelOf(s).owed;
-        expect(first).not.toBeNull();
+        const first = { boundaryAt: iso(s.t), eraStartAt: expect.any(String) };
         sampledOnly(s, 310_000);
-        expect(intelOf(s).owed).toEqual(first);
-        sampledOnly(s, 310_000, { noUsage: true });
+        expect(intelOf(s)).toMatchObject({ owed: first, spanOwes: true });
+        countless(s);
+        expect(intelOf(s)).toMatchObject({ owed: first, spanOwes: true });
         compact(s, kind, { trigger: "manual" });
         turn(s, 40_000);
+        turn(s, 45_000);
         expect(s.kinds).toEqual(["ask-past-forecast@303000", "catch-up@40000"]);
-        expect(s.texts[1]).toContain(EARLIER);
+        expect(s.texts[1]).toContain(IMMEDIATE);
+        expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: false });
+      });
+
+      it("14: owed from before, past again with no claim, then another model's forecast: the older catch-up is told, the span still owes its own, and that follows its compaction", async () => {
+        const s = await start();
+        turn(s, 303_000);
+        compact(s, "assumed");
+        const first = { boundaryAt: iso(s.t), eraStartAt: expect.any(String) };
+        sampledOnly(s, 310_000);
+        expect(intelOf(s)).toMatchObject({ owed: first, spanOwes: true, lastImperativeEmittedAt: null });
+        turn(s, 100_000, { model: A });
+        expect(intelOf(s).lastSample).toMatchObject({ rawState: "advisory", ceiling: SETTING });
+        expect(s.kinds).toEqual(["ask-past-forecast@303000", "catch-up@100000"]);
+        expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: true });
+        compact(s, kind);
+        turn(s, 40_000);
+        turn(s, 45_000);
+        expect(s.kinds).toEqual(["ask-past-forecast@303000", "catch-up@100000", "catch-up@40000"]);
+        expect(s.texts[2]).toContain(IMMEDIATE);
+        expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: false });
       });
 
       it("18: owed from before, then a short span that never reached the line: carried over, one catch-up, said to be the earlier compaction's (N1)", async () => {
@@ -558,6 +656,19 @@ describe("ISS-1541 B6: the state table", () => {
     });
   }
 
+  it.each(["automatic", "manual", "assumed"] as const)("18: a debt from a compaction (%s), told after a later one: the text does not say what kind it was", async (origin) => {
+    const s = await start();
+    turn(s, 303_000);
+    compact(s, origin === "assumed" ? "assumed" : "observed", { trigger: origin === "manual" ? "manual" : "auto" });
+    const boundaryAt = iso(s.t);
+    sampledOnly(s, 30_000);
+    expect(intelOf(s).owed).toMatchObject({ boundaryAt });
+    compact(s, "observed");
+    turn(s, 40_000);
+    expect(s.kinds).toEqual(["ask-past-forecast@303000", "catch-up@40000"]);
+    expect(s.texts[1]).toBe(`[storybloq] ${EARLIER} If you wrote one, nothing more is needed. Otherwise write one now with storybloq_handover_create, from the summary above, before new work; then keep working.`);
+  });
+
   it("11, 12: a catch-up sets no mark, so the span that passes every forecast later is asked for by itself", async () => {
     const s = await start();
     turn(s, 303_000);
@@ -572,9 +683,8 @@ describe("ISS-1541 B6: the state table", () => {
     const s = await start();
     turn(s, 303_000);
     compact(s, "assumed");
-    const boundaryAt = iso(s.t);
     turn(s, 304_000);
-    expect(intelOf(s).owed).toEqual({ boundaryAt: null, eraStartAt: boundaryAt });
+    expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: true });
     turn(s, 40_000);
     expect(s.kinds).toEqual(["ask-past-forecast@303000", "ask-past-forecast@304000"]);
   });
@@ -609,7 +719,7 @@ describe("ISS-1541 B6: the state table", () => {
     turn(s, 138_750); // half of 277,500 exactly: not under it
     expect(intelOf(s).noticeTokens).toBe(329_193);
     turn(s, 138_749);
-    expect(intelOf(s)).toMatchObject({ noticeTokens: null, lastImperativeEmittedAt: null, disproof: { below: 304_193 }, owed: { boundaryAt: null }, lastSample: { ceiling: null } });
+    expect(intelOf(s)).toMatchObject({ noticeTokens: null, lastImperativeEmittedAt: null, disproof: { below: 304_193 }, owed: null, spanOwes: true, lastSample: { ceiling: null } });
     turn(s, 250_000);
     expect(s.kinds).toEqual(["ask-past-forecast@329193"]);
     turn(s, 290_000);
@@ -645,19 +755,19 @@ describe("ISS-1541 B6: the state table", () => {
   it("20: owed by the running span, the count back in the ok band: no compaction happened, so no catch-up", async () => {
     const s = await start();
     sampledOnly(s, 303_000, { model: null });
-    expect(intelOf(s).owed).toMatchObject({ boundaryAt: null });
+    expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: true });
     turn(s, 100_000); // another cohort: the setting speaks again, held at advisory by this span's high-water mark
     expect(intelOf(s).lastSample).toMatchObject({ rawState: "advisory", ceiling: SETTING });
     expect(s.kinds).toEqual([]);
-    expect(intelOf(s).owed).toMatchObject({ boundaryAt: null });
+    expect(intelOf(s)).toMatchObject({ owed: null, spanOwes: true });
     // The same debt with no high count left in the scan: the ok band itself.
     const low = await start();
     turn(low, 90_000);
-    patch(low, (i) => ({ ...i, owed: { boundaryAt: null, eraStartAt: null } }));
+    patch(low, (i) => ({ ...i, spanOwes: true }));
     turn(low, 100_000);
     expect(intelOf(low).lastSample).toMatchObject({ rawState: "ok", ceiling: SETTING });
     expect(low.kinds).toEqual([]);
-    expect(intelOf(low).owed).toEqual({ boundaryAt: null, eraStartAt: null });
+    expect(intelOf(low)).toMatchObject({ owed: null, spanOwes: true });
   });
 
   it("21: a fall to a quarter of the mark heals, whatever the forecast, the headroom and the rearm step", () => {
@@ -735,6 +845,19 @@ describe("ISS-1541: every surface says the same, and none names a point", () => 
     expect(state).toContain("- Catch-up owed: yes, for the span that is running");
   });
 
+  it("session alert names both debts, the older compaction's and the running span's, and none once a handover is recorded", async () => {
+    const s = await start();
+    turn(s, 303_000);
+    compact(s, "assumed");
+    const boundaryAt = iso(s.t);
+    sampledOnly(s, 310_000);
+    const said = () => handleSessionAlert({ root: s.root, now: s.t }).output.split("\n").find((l) => l.startsWith("- Catch-up owed:"));
+    expect(said()).toBe(`- Catch-up owed: yes, for the compaction at ${boundaryAt} and for the span that is running`);
+    expect(JSON.parse(handleSessionAlert({ root: s.root, now: s.t, format: "json" }).output)).toMatchObject({ state: { owed: { boundaryAt }, spanOwes: true } });
+    handover(s);
+    expect(said()).toBe("- Catch-up owed: no");
+  });
+
   it("status.json reads what it knows: unknown, with no percentage", async () => {
     const s = await start();
     turn(s, 347_079);
@@ -770,11 +893,18 @@ describe("ISS-1541: every surface says the same, and none names a point", () => 
 // ---------------------------------------------------------------------------
 
 describe("ISS-1541 B7: records written by an older build", () => {
-  /** What an older parser and writer leave: the keys it does not know are gone. */
+  /**
+   * What an older build leaves of a record it rewrites: what its own parser
+   * keeps. After src/presence/session-intel-fields.ts at 71cc5f11, rule by
+   * rule: `parseSessionIntel` (266 to 303) and `parseSample` (420 to 451) copy
+   * the keys they know, so the disproof, the running span's debt and the
+   * sample's `disproven` and `policy` are gone; `parseOwed` (470 to 476) keeps
+   * a debt whose boundary is a date and turns any other into null.
+   */
   const rewrittenByOlder = (i: SessionIntelPresence): SessionIntelPresence => {
-    const { disproof: _d, ...rest } = i;
+    const { disproof: _d, spanOwes: _s, owed, ...rest } = i;
     const { disproven: _n, policy: _p, ...sample } = i.lastSample!;
-    return { ...rest, lastSample: sample } as unknown as SessionIntelPresence;
+    return { ...rest, owed: owed !== null && Number.isFinite(Date.parse(owed.boundaryAt)) ? owed : null, lastSample: sample } as unknown as SessionIntelPresence;
   };
   /** An older sample: it names the disproven forecast as the expected point. */
   const olderSample = (i: SessionIntelPresence): SessionIntelPresence =>
@@ -801,14 +931,72 @@ describe("ISS-1541 B7: records written by an older build", () => {
     expect(tokenPressureBannerFor(s.root, bannerOpts(s))).toMatchObject({ notice: "ask-past-forecast" });
   });
 
-  it("an older rewrite loses the disproof and keeps the marks: proven again from the count, and not asked twice", async () => {
+  it("an older sample that lands after the refresh and before the record is read again: no notice and no status line", async () => {
     const s = await start();
-    turn(s, 347_079);
-    patch(s, rewrittenByOlder);
-    expect(intelOf(s).disproof).toBeNull();
+    sampledOnly(s, 347_079);
+    for (const said of [() => tokenPressureBannerFor(s.root, bannerOpts(s)), () => statusPushesFor(s.root, bannerOpts(s)).banner]) {
+      s.t += 31_000; // the stored sample is too old, so the call takes its own
+      afterSampling.once = () => patch(s, olderSample);
+      expect(said()).toBeNull();
+      expect(afterSampling.once).toBeNull();
+      expect(intelOf(s).lastSample).toMatchObject({ sampledAt: iso(s.t), ceiling: SETTING, policy: null });
+    }
+    expect(tokenPressureBannerFor(s.root, bannerOpts(s))).toMatchObject({ notice: "ask-past-forecast", disproven: SETTING });
+  });
+
+  it("session alert and the reply to a stamp name no point from an older sample; the stamp keeps its count, and covers", async () => {
+    const s = await start();
+    sampledOnly(s, 347_079);
+    patch(s, olderSample);
+    const state = handleSessionAlert({ root: s.root, now: s.t }).output;
+    expect(state).toContain("- In use: 347,079 tokens; expected auto-compaction point: unknown\n");
+    expect(state).not.toContain("277,500");
+    expect(handover(s)).toMatchObject({ state: null, tokens: null, covers: false, point: null, pastCompact: false, pastForecast: false });
+    const coverage = () => handleSessionAlert({ root: s.root, now: s.t }).output.split("\n").find((l) => l.startsWith("- Coverage:"));
+    expect(coverage()).toBe("- Coverage: handover 2026-12-20-01-mine.md at 347,079 tokens, whether it covers this compaction is not known yet");
     turn(s, 348_000);
-    expect(intelOf(s).disproof).toEqual({ below: 323_000, model: B });
-    expect(s.kinds).toEqual(["ask-past-forecast@347079"]);
+    expect(s.kinds).toEqual([]);
+    expect(coverage()).toBe("- Coverage: handover 2026-12-20-01-mine.md at 347,079 tokens, covers this compaction");
+  });
+
+  it("a threshold set beside an older sample is not judged on its point; beside a sample of this build it is", async () => {
+    const s = await start();
+    configure(s, { compactNeededPct: 0.95 });
+    const set = () => handleSessionAlert({ root: s.root, now: s.t, imperativeHeadroom: 10_000 }).output;
+    turn(s, 100_000);
+    expect(set()).toContain("\nWarning: on the current expected point the imperative band is empty: its line (267500, ");
+    sampledOnly(s, 347_079);
+    patch(s, olderSample);
+    expect(set()).toBe("Recorded for this session only: imperativeHeadroomTokens 10,000.");
+  });
+
+  it.each(["claimed", "unclaimed"] as const)("an older rewrite while the ask is %s: what is left of the record, and what the next sample past every forecast makes of it", async (ask) => {
+    const s = await start();
+    if (ask === "claimed") turn(s, 347_079); else sampledOnly(s, 347_079);
+    patch(s, rewrittenByOlder);
+    expect(intelOf(s)).toMatchObject({
+      disproof: null, owed: null, spanOwes: false, noticeTokens: ask === "claimed" ? 347_079 : null, lastImperativeEmittedAt: ask === "claimed" ? expect.any(String) : null,
+      lastSample: { contextTokens: 347_079, rawState: "unknown", ceiling: null, disproven: null, policy: null },
+    });
+    turn(s, 348_000);
+    expect(intelOf(s)).toMatchObject({ disproof: { below: 323_000, model: B }, spanOwes: true });
+    expect(s.kinds).toEqual([ask === "claimed" ? "ask-past-forecast@347079" : "ask-past-forecast@348000"]);
+  });
+
+  it.each([
+    ["the ask was claimed: its mark is left, one catch-up", "claimed", ["ask-past-forecast@347079", "catch-up@40000"]],
+    ["the ask was not claimed: nothing says that the span reached the line, no catch-up", "unclaimed", []],
+    ["an older compaction's debt is a date an older build keeps: one catch-up", "older debt", ["ask-past-forecast@303000", "catch-up@40000"]],
+  ] as const)("an older rewrite, then a compaction with no sample between: %s", async (_name, before, kinds) => {
+    const s = await start();
+    if (before === "older debt") { turn(s, 303_000); compact(s, "assumed"); sampledOnly(s, 60_000); }
+    else if (before === "claimed") turn(s, 347_079);
+    else sampledOnly(s, 347_079);
+    patch(s, rewrittenByOlder);
+    compact(s, "observed");
+    turn(s, 40_000);
+    turn(s, 45_000);
+    expect(s.kinds).toEqual(kinds);
   });
 });
 
@@ -818,7 +1006,7 @@ describe("ISS-1541 B7: records written by an older build", () => {
 
 describe("ISS-1541: one record from the first disproof to the span after a manual compaction", () => {
   for (const ownAuto of [false, true]) {
-    it(ownAuto ? "with an automatic compaction of its own, measured on this model: that measurement answers after it" : "without one: the setting speaks again after it", async () => {
+    it(ownAuto ? "with an automatic compaction of its own, measured on this model: that measurement answers after it" : "without one: the pooled forecast of the other sessions, 227,000, speaks again after it", async () => {
       const s = await start();
       ingestBoundaries(s.root, pool(), 20);
       if (ownAuto) {
@@ -828,23 +1016,28 @@ describe("ISS-1541: one record from the first disproof to the span after a manua
         sampledOnly(s, 50_000);
       }
       const other = ownAuto ? A : B; // the model the forecasts are disproven under
-      const seen = () => { const i = intelOf(s); return [i.disproof?.below ?? null, i.noticeTokens, i.tokensAtHandover, i.owed === null ? null : i.owed.boundaryAt]; };
+      const seen = () => { const i = intelOf(s); return [i.disproof?.below ?? null, i.noticeTokens, i.tokensAtHandover, i.owed?.boundaryAt ?? null, i.spanOwes]; };
       sampledOnly(s, 240_000, { model: other });
+      expect(seen()).toEqual([null, null, null, null, false]);
+      expect(intelOf(s).lastSample).toMatchObject({ ceilingSource: "measured-project", ceiling: 227_000 });
+      if (!ownAuto) {
+        sampledOnly(s, 260_000, { model: other }); // the pool is disproven, the setting is not
+        expect(seen()).toEqual([235_000, null, null, null, false]);
+        expect(intelOf(s).lastSample).toMatchObject({ ceilingSource: "setting", ceiling: SETTING, ceilingConfidence: "medium" });
+      }
       turn(s, 303_308, { model: other });
-      expect(seen()).toEqual([278_308, 303_308, null, null]);
+      expect(seen()).toEqual([278_308, 303_308, null, null, true]);
       expect(s.kinds).toEqual(["ask-past-forecast@303308"]);
-      expect(intelOf(s).owed).not.toBeNull();
       turn(s, 329_193, { model: other });
       handover(s);
-      expect(seen()).toEqual([304_193, 303_308, 329_193, null]);
-      expect(intelOf(s).owed).toBeNull();
+      expect(seen()).toEqual([304_193, 303_308, 329_193, null, false]);
       turn(s, 277_383, { model: other });
       turn(s, 347_079, { model: other });
-      expect(seen()).toEqual([322_079, 303_308, 329_193, null]);
+      expect(seen()).toEqual([322_079, 303_308, 329_193, null, false]);
       expect(intelOf(s).lastSample).toMatchObject({ ceiling: null, disproven: SETTING });
       compact(s, "observed", { trigger: "manual", pre: 347_079 });
       const r = turn(s, 45_000);
-      expect(seen()).toEqual([null, null, null, null]);
+      expect(seen()).toEqual([null, null, null, null, false]);
       expect(s.kinds).toEqual(["ask-past-forecast@303308"]);
       expect(pressureOf(r)).toMatchObject({ rawState: "ok", ceiling: ownAuto ? { source: "measured-session", ceiling: 240_000 } : { source: "measured-project", ceiling: 227_000 } });
     });
@@ -852,11 +1045,15 @@ describe("ISS-1541: one record from the first disproof to the span after a manua
 });
 
 describe("ISS-1541: the resets (pure)", () => {
-  it("both end the disproof, and a stamp made while past settles the span", () => {
-    const past: SessionIntelPresence = { ...emptySessionIntel(), disproof: { below: 304_193, model: B }, owed: { boundaryAt: null, eraStartAt: iso(0) } };
+  it("both end the disproof and turn the running span's debt into one debt of the compaction; a stamp or a rule settles it", () => {
+    const past: SessionIntelPresence = { ...emptySessionIntel(), capturedAt: iso(0), disproof: { below: 304_193, model: B }, spanOwes: true };
+    const older = { boundaryAt: iso(500), eraStartAt: null };
     for (const reset of [applyBoundaryReset, applyAssumedReset]) {
-      expect(reset(past, iso(9_000))).toMatchObject({ disproof: null, owed: { boundaryAt: iso(9_000) } });
-      expect(reset({ ...past, handoverWrittenAt: iso(1_000), tokensAtHandover: 1 }, iso(9_000)).owed).toBeNull();
+      expect(reset(past, iso(9_000))).toMatchObject({ disproof: null, owed: { boundaryAt: iso(9_000), eraStartAt: iso(0) }, spanOwes: false });
+      expect(reset({ ...past, owed: older }, iso(9_000))).toMatchObject({ owed: { boundaryAt: iso(9_000) }, spanOwes: false });
+      expect(reset({ ...past, owed: older, spanOwes: false }, iso(9_000))).toMatchObject({ owed: older, spanOwes: false });
+      expect(reset({ ...past, handoverWrittenAt: iso(1_000), tokensAtHandover: 1 }, iso(9_000))).toMatchObject({ owed: null, spanOwes: false });
+      expect(reset({ ...past, rule: { handovers: "elsewhere", where: null, setAt: iso(0) } }, iso(9_000))).toMatchObject({ owed: null, spanOwes: false });
     }
   });
 });

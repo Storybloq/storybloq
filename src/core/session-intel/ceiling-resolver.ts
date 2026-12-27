@@ -29,8 +29,9 @@
  * stands the result is 5, with the highest of them in `disproven`.
  */
 
+import { modelOrNull } from "../../presence/session-intel-fields.js";
 import type { SessionIntelConfig } from "./config.js";
-import { ledgerModel, type LedgerEntry } from "./boundary-ledger.js";
+import type { LedgerEntry } from "./boundary-ledger.js";
 import type { CeilingEvidence, CeilingResolution, DisprovenSource, ModelCohort, ModelEvidence, OwnExclusion, TargetProvenance } from "./types.js";
 
 export interface ResolveCeilingInput {
@@ -214,7 +215,7 @@ export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
   const captureKind = capture?.captureKind ?? "absent";
   const window = capture?.captureKind === "startup" ? capture.autoCompactWindowAtStart : null;
   // A name the ledger would not store cannot be compared with one it did.
-  const model = ledgerModel(input.targetModel);
+  const model = modelOrNull(input.targetModel);
   // ISS-1197 commit 3: computed once, applied by `withConflict` to whichever
   // source wins, so every path gets the same treatment. The window it is
   // scoped to is the startup-captured one; the model path has none and is

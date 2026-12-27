@@ -480,6 +480,31 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
     });
   });
 
+  it("passed: it names the forecast made from them, their median, which one of them may be above and not all may be in", () => {
+    withFixture((f) => {
+      const era = bind(f.root);
+      ingestBoundaries(f.root, [200_000, 350_000, 210_000].map((pre, i) => entry(SID, i + 1, pre, { era })), 40);
+      transcript(f, [assistantRecord({ ts: at(20), model: B, read: 239_998 })]);
+      expect(line(f)).toBe("- Not measured-session: 3 automatic compactions recorded from this process, but this session has passed the forecast made from them, 210,000 tokens");
+    });
+    processEra.reset();
+    withFixture((f) => {
+      const era = bind(f.root);
+      // The five oldest would move the median: it is taken from the newest twenty.
+      ingestBoundaries(f.root, Array.from({ length: 25 }, (_, i) => entry(SID, i - 20, i < 5 ? 100_000 : 200_000 + i, { era })), 40);
+      transcript(f, [assistantRecord({ ts: at(20), model: B, read: 239_998 })]);
+      expect(cfg.boundarySampleCount).toBe(20);
+      expect(line(f)).toBe("- Not measured-session: 25 automatic compactions recorded from this process, but this session has passed the forecast made from them, 200,015 tokens");
+    });
+    processEra.reset();
+    withFixture((f) => {
+      const era = bind(f.root);
+      ingestBoundaries(f.root, [entry(SID, 1, 210_000, { era })], 40);
+      transcript(f, [assistantRecord({ ts: at(20), model: B, read: 239_998 })]);
+      expect(line(f)).toBe("- Not measured-session: 1 automatic compaction recorded from this process, but this session has passed the forecast made from it, 210,000 tokens");
+    });
+  });
+
   it("an unproven process is the first reason there is, and then no compaction is called another process's", () => {
     const ledger = [entry(SID, 1, 1, { trigger: "manual" }), entry(SID, 2, 200_000), entry(SID, 3, 200_000, { era: null })];
     expect(resolve({ target: { era: null, capture: null }, ledger }).evidence!.own).toMatchObject({ recorded: 3, automatic: 2, noEra: 1, otherEra: 0, eligible: 0, excluded: "no-proven-era" });
@@ -508,13 +533,18 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
   it.each(["en-US", "de-DE"])("a scan over its budget says how much it read, whatever the budget is, and counts what it saw there: the same text in a process whose language is %s", (language) => {
     withFixture((f) => {
       bind(f.root);
-      transcript(f, [boundaryRecord({ ts: at(1), pre: 210_000 }), userRecord({ ts: at(1), text: "x".repeat(2 ** 21) }), boundaryRecord({ ts: at(2), pre: 220_000 }), NOW_B]);
       const partial = (minute: number, budget: number) => {
         const r = query(f, minute, true, budget);
         expect(r).toMatchObject({ coverage: "partial", scannedBytes: budget });
         return inLanguage(language, () => formatSessionIntelMd(r)).split("\n").find((l) => l.startsWith("Compactions observed"));
       };
       const inTheLast = (size: string) => `Compactions observed in the last ${size}: 1 auto, 0 manual; last ${at(2)}; 0 recorded in the boundary ledger`;
+      // A budget that ends exactly between two records: the first one is not in it.
+      const first = boundaryRecord({ ts: at(1), pre: 210_000 }), seen = [boundaryRecord({ ts: at(2), pre: 220_000 }), NOW_B];
+      const rest = Buffer.byteLength(`\n${seen.join("\n")}\n`);
+      transcript(f, [first, ...seen]);
+      expect(partial(29, rest)).toBe(inTheLast(`${rest} bytes`));
+      transcript(f, [first, userRecord({ ts: at(1), text: "x".repeat(2 ** 21) }), ...seen]);
       expect(partial(30, 999)).toBe(inTheLast("999 bytes"));
       expect(partial(31, 1_234)).toBe(inTheLast("1,234 bytes"));
       expect(partial(32, 1_048_576)).toBe(inTheLast("1 MiB"));

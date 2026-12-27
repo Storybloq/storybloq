@@ -66,6 +66,7 @@ function notMeasuredLine(r: SessionIntelResult): string | null {
   const c = r.pressure?.ceiling;
   const own = c?.evidence?.own;
   if (!c?.evidence || !own?.excluded) return null;
+  const passed = c.evidence.disproven.find((d) => d.source === "measured-session");
   const why: Record<OwnExclusion, string> = {
     "no-proven-era": "this session's process could not be proven",
     "none-recorded": "the boundary ledger holds no compaction of this session",
@@ -74,7 +75,8 @@ function notMeasuredLine(r: SessionIntelResult): string | null {
     "no-era": `${many(own.noEra, "automatic compaction")} recorded, none tied to a process`,
     "other-era": `${many(own.otherEra, "automatic compaction")} recorded from another process of this session, none from this one`,
     "other-model": `${many(own.otherModel, "automatic compaction")} recorded from this process, none on ${c.evidence.model}`,
-    "disproven": `${many(own.eligible, "automatic compaction")} recorded from this process, but this session has counted well past ${own.eligible === 1 ? "it" : "them"}`,
+    // The forecast is a median of the newest ones, so passing it is not passing each of them.
+    "disproven": `${many(own.eligible, "automatic compaction")} recorded from this process, but this session has passed the forecast made from ${own.eligible === 1 ? "it" : "them"}${passed ? `, ${Math.round(passed.ceiling).toLocaleString("en-US")} tokens` : ""}`,
   };
   const late = r.unrecordedBoundaries > 0
     ? `; ${many(r.unrecordedBoundaries, "compaction")} seen by this scan ${r.unrecordedBoundaries === 1 ? "was" : "were"} not in the ledger yet when it was read`

@@ -19,12 +19,12 @@
 
 import { readLineMemoTip } from "../handover-line-memo.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
-import { SAMPLE_POLICY, type SessionIntelPresence, type SessionIntelSample, type TokenPressureState } from "../../presence/session-intel-fields.js";
+import type { SessionIntelPresence, SessionIntelSample, TokenPressureState } from "../../presence/session-intel-fields.js";
 import { LIFECYCLE_LOCK_BUDGET_MS } from "../presence-enrichment.js";
 import { readSessionIntelConfig, type SessionIntelConfig } from "./config.js";
 import { claimNotice, consumeUsageAdvisory, findPresenceRecordAcrossWorktrees, noticeSeenOf, peekPending, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, revalidateCandidateIdentity, stampHandover, type CallerBinding, type CandidateIdentity, type HandoverStampObservation, type HandoverStampOutcome } from "./presence-bridge.js";
 import { arrangementRuleInForce } from "./arrangement-rule.js";
-import { decideFromRecord, needsArrangementRule, noticeDetailFor, noticeFactsOf, noticeHead, renderNotice, resolveFinal, type FinalAction, type NoticeCandidate, type NoticeKind } from "./policy.js";
+import { currentSample, decideFromRecord, needsArrangementRule, noticeDetailFor, noticeFactsOf, noticeHead, renderNotice, resolveFinal, type FinalAction, type NoticeCandidate, type NoticeKind } from "./policy.js";
 import { sampleSession } from "./query.js";
 import { usageAdvisoryFrom } from "./sampler.js";
 import type { UsageAdvisory } from "./types.js";
@@ -123,9 +123,9 @@ export function acquireCallerSample(
   if (binding.recordRootIdentity && !revalidateCandidateIdentity(resolvedRoot, binding.recordRootIdentity)) return null;
 
   let intel = readPresenceRecord(resolvedRoot, binding.sessionId)?.sessionIntel ?? null;
-  let sample = intel?.lastSample ?? null;
   // ISS-1541: a sample judged by older rules is as stale as an old one.
-  const stale = sample === null || sample.policy !== SAMPLE_POLICY || now - Date.parse(sample.sampledAt) > cfg.maxSampleAgeMs;
+  let sample = currentSample(intel);
+  const stale = sample === null || now - Date.parse(sample.sampledAt) > cfg.maxSampleAgeMs;
   if (stale) {
     const r = sampleSession({
       root: resolvedRoot,
@@ -140,7 +140,7 @@ export function acquireCallerSample(
     });
     if (!r.deliverable || r.presence !== "persisted") return null;
     intel = readPresenceRecord(resolvedRoot, binding.sessionId)?.sessionIntel ?? null;
-    sample = intel?.lastSample ?? null;
+    sample = currentSample(intel);
   }
   if (!intel || !sample) return null;
   if (clock() - startedAt > softMs) return null;

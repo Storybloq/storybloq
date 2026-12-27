@@ -10,7 +10,8 @@
  */
 
 import { isPresenceEnabled } from "../../presence/handler.js";
-import { SAMPLE_POLICY, type CeilingConfidence, type CeilingSource, type TokenPressureState } from "../../presence/session-intel-fields.js";
+import type { CeilingConfidence, CeilingSource, TokenPressureState } from "../../presence/session-intel-fields.js";
+import { currentSample } from "./policy.js";
 import { readSessionIntelConfig } from "./config.js";
 import { peekPending, readPresenceRecord, reconcileIntel } from "./presence-bridge.js";
 
@@ -63,7 +64,7 @@ export function readCoarseTokenPressureForSession(
     const pending = peekPending(root, sessionId, now);
     const r = reconcileIntel(intel, null, pending, cfg, now);
     // ISS-1541: a sample judged by older rules may name a disproven forecast.
-    const usable = r.status === "complete" && r.intel.lastSample === sample && sample.policy === SAMPLE_POLICY;
+    const usable = r.status === "complete" && currentSample(r.intel) === sample;
     const state = usable ? sample.state : "unknown";
     return {
       state,

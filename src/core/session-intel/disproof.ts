@@ -9,8 +9,7 @@
  * allowance nor a lower count revives a forecast.
  */
 
-import type { Epoch, SessionIntelDisproof } from "../../presence/session-intel-fields.js";
-import { ledgerModel } from "./boundary-ledger.js";
+import { modelOrNull, type Epoch, type SessionIntelDisproof } from "../../presence/session-intel-fields.js";
 import type { ScanResult } from "./types.js";
 
 /**
@@ -53,7 +52,7 @@ export interface DisproofStanding {
  * disproven.
  */
 export function disproofStanding(stored: SessionIntelDisproof | null, evidence: number | null, sampleModel: string | null): DisproofStanding {
-  const model = ledgerModel(sampleModel);
+  const model = modelOrNull(sampleModel);
   const same = stored !== null && stored.model === model;
   if (stored !== null && (same || model === null)) {
     const threshold = Math.max(stored.below, evidence ?? 0);

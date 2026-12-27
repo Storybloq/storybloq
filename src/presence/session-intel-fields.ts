@@ -118,8 +118,19 @@ export interface SessionIntelSample {
 
 /** ISS-1541: the rules a sample is judged by today. */
 export const SAMPLE_POLICY = 2;
-/** The longest model name a record keeps; `boundary-ledger.ts` accepts the same. */
+/** The longest model name a record or the boundary ledger keeps. */
 export const MAX_MODEL_BYTES = 96;
+const NAME_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]*$/;
+
+/** A name as clients write it, plain ASCII without a space; anything else is null, "not known". */
+export function nameTokenOrNull(value: unknown, maxBytes: number): string | null {
+  return typeof value === "string" && value.length <= maxBytes && NAME_TOKEN.test(value) ? value : null;
+}
+
+/** ISS-1541: the one rule for a model name, in this record and in the boundary ledger. */
+export function modelOrNull(value: unknown): string | null {
+  return nameTokenOrNull(value, MAX_MODEL_BYTES);
+}
 
 /**
  * ISS-1541: what this session has proven about its forecasts since the last
@@ -195,11 +206,18 @@ export interface SessionIntelPresence {
   /**
    * ISS-1428: the era that ended at `boundaryAt` reached the imperative line
    * with no stamp. The catch-up notice is owed until a stamp lands, a rule
-   * settles it or the catch-up is claimed. ISS-1541: with a null boundary the
-   * running span has passed every forecast, and a compaction makes it due. A
-   * reset of a span that owes nothing itself carries an older one over.
+   * settles it, or a notice that one handover answers with it is claimed.
+   * ISS-1541: a reset of a span that owes nothing itself carries it over.
    */
   readonly owed: SessionIntelOwed | null;
+  /**
+   * ISS-1541: the span that is running has passed every forecast with no
+   * stamp. A reset turns this into `owed`, a stamp clears it, and nothing said
+   * about an older compaction touches it. An older build does not know the
+   * field: its next write drops it, and the next sample past every forecast
+   * sets it again.
+   */
+  readonly spanOwes: boolean;
   /** ISS-1428: this session's handovers live elsewhere; set by `session alert --handovers elsewhere`. */
   readonly rule: SessionIntelRule | null;
   /**
@@ -220,8 +238,7 @@ export interface SessionIntelPresence {
 }
 
 export interface SessionIntelOwed {
-  /** The compaction that ended the span; null while the span that owes it is still running (ISS-1541). */
-  readonly boundaryAt: string | null;
+  readonly boundaryAt: string;
   readonly eraStartAt: string | null;
 }
 
@@ -278,6 +295,7 @@ export function emptySessionIntel(): SessionIntelPresence {
     handoverFile: null,
     coveredBy: null,
     owed: null,
+    spanOwes: false,
     rule: null,
     override: null,
     disproof: null,
@@ -324,6 +342,7 @@ export function parseSessionIntel(value: unknown): SessionIntelPresence | null {
     handoverFile: handoverFileOrNull(v.handoverFile),
     coveredBy: oneLineOrNull(v.coveredBy, MAX_COVERED_BY_BYTES),
     owed: parseOwed(v.owed),
+    spanOwes: v.spanOwes === true,
     rule: parseRule(v.rule),
     override: parseOverride(v.override),
     disproof: parseDisproof(v.disproof),
@@ -503,9 +522,7 @@ function parseOwed(value: unknown): SessionIntelOwed | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   const boundaryAt = isoOrNull(v.boundaryAt);
-  // Only a literal null is the span that is still running. A missing or
-  // malformed boundary is a broken record, never an obligation.
-  if (boundaryAt === null && v.boundaryAt !== null) return null;
+  if (boundaryAt === null) return null;
   return { boundaryAt, eraStartAt: isoOrNull(v.eraStartAt) };
 }
 
@@ -513,9 +530,9 @@ function parseDisproof(value: unknown): SessionIntelDisproof | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   const below = positiveIntOrNull(v.below);
-  const model = identityOrNull(v.model, MAX_MODEL_BYTES);
-  // An unreadable model is not an unknown one: relabelled, the number would
-  // speak for a model it was never proven under.
+  const model = modelOrNull(v.model);
+  // A name the ledger would not take is not an unknown model: relabelled, the
+  // number would speak for a model it was never proven under.
   if (below === null || (model === null && v.model !== null)) return null;
   return { below, model };
 }

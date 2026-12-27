@@ -67,6 +67,7 @@ import {
   judgeSample,
   markCompactPending,
   persistSample,
+  type SampleResolution,
   readPresenceRecord,
   reconcileIntel,
   reconcileUnderLock,
@@ -255,7 +256,7 @@ describe("pending files and reconcileUnderLock", () => {
       const path = writeTranscript(join(root, "projects"), "p", SID, growingSession(2, 1, 1));
       const s = sampleFor(path, "1:2", intelOf(root).revision);
       inject.beforeMutate = () => { expect(markCompactPending(root, SID, { eventId: "race2", era: "1:2", at: at(3) })).toBe(true); };
-      const out = persistSample({ root, sessionId: SID, sample: s, transcriptPath: path, cfg, now: T0 + 4 * 60_000, recompute: () => s });
+      const out = persistSample({ root, sessionId: SID, sample: s, transcriptPath: path, cfg, now: T0 + 4 * 60_000, resolve: resolving(() => s) });
       expect(out).toMatchObject({ status: "rejected", reason: expect.stringMatching(/pending/) });
       expect(intelOf(root).lastSample).toBeNull();
     });
@@ -343,6 +344,10 @@ describe("pending files and reconcileUnderLock", () => {
   });
 });
 
+/** `persistSample`'s resolver for a sample that is computed whole on each record. */
+const resolving = (sampleOn: (rec: SessionIntelPresence) => TokenPressureSample) =>
+  (rec: SessionIntelPresence): SampleResolution => ({ disproof: rec.disproof, sample: (record) => sampleOn(record ?? rec) });
+
 describe("judgeSample (persistence rule)", () => {
   const obs = { era: "1:2", incarnation: "1:1", sizeAtOpen: 100, consumedOffset: 100, anchor: { offset: 100, sha256: "a".repeat(64) }, authoritative: true, revisionSeen: 0, lastRecordTimestamp: null, epoch: { kind: "unobserved" as const } };
   const s = (o: Partial<typeof obs>) => ({ observation: { ...obs, ...o } }) as unknown as TokenPressureSample;
@@ -376,9 +381,9 @@ describe("persistSample end to end", () => {
     withRoot((root) => {
       seed(root, { era: "1:2" });
       const path = writeTranscript(join(root, "projects"), "p", SID, growingSession(3, 1_000, 100));
-      const recompute = (rec: SessionIntelPresence) => sampleFor(path, "1:2", rec.revision, rec);
+      const resolve = resolving((rec) => sampleFor(path, "1:2", rec.revision, rec));
       const first = sampleFor(path, "1:2", 0);
-      expect(persistSample({ root, sessionId: SID, sample: first, transcriptPath: path, cfg, now: T0, recompute }).status).toBe("accepted");
+      expect(persistSample({ root, sessionId: SID, sample: first, transcriptPath: path, cfg, now: T0, resolve }).status).toBe("accepted");
       const after = intelOf(root);
       expect(after.consumedOffset).toBe(first.observation.consumedOffset);
       expect(after.baselineAnchor).toEqual(first.observation.anchor);
@@ -387,17 +392,17 @@ describe("persistSample end to end", () => {
       const older = first;
       appendFileSync(path, assistantRecord({ ts: at(9), read: 5_000 }) + "\n");
       const newer = sampleFor(path, "1:2", 0);
-      expect(persistSample({ root, sessionId: SID, sample: newer, transcriptPath: path, cfg, now: T0, recompute }).status).toBe("accepted");
-      expect(persistSample({ root, sessionId: SID, sample: older, transcriptPath: path, cfg, now: T0, recompute })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/older/) });
+      expect(persistSample({ root, sessionId: SID, sample: newer, transcriptPath: path, cfg, now: T0, resolve }).status).toBe("accepted");
+      expect(persistSample({ root, sessionId: SID, sample: older, transcriptPath: path, cfg, now: T0, resolve })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/older/) });
       // Truncate below the baseline, regrow: the detecting sample is rejected with a bump, the next is accepted.
       truncateSync(path, 10);
       appendFileSync(path, growingSession(2, 5, 1).join("\n") + "\n");
       const detecting = sampleFor(path, "1:2", 0);
-      expect(persistSample({ root, sessionId: SID, sample: detecting, transcriptPath: path, cfg, now: T0, recompute })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/baseline/) });
+      expect(persistSample({ root, sessionId: SID, sample: detecting, transcriptPath: path, cfg, now: T0, resolve })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/baseline/) });
       expect(intelOf(root).revision).toBe(1);
       expect(intelOf(root).baselineAnchor).toBeNull();
       const next = sampleFor(path, "1:2", 1);
-      expect(persistSample({ root, sessionId: SID, sample: next, transcriptPath: path, cfg, now: T0, recompute }).status).toBe("accepted");
+      expect(persistSample({ root, sessionId: SID, sample: next, transcriptPath: path, cfg, now: T0, resolve }).status).toBe("accepted");
     });
   });
 
@@ -405,10 +410,10 @@ describe("persistSample end to end", () => {
     withRoot((root) => {
       seed(root, { era: "1:2" });
       const path = writeTranscript(join(root, "projects"), "p", SID, growingSession(3, 1_000, 100));
-      const recompute = (rec: SessionIntelPresence) => sampleFor(path, "1:2", rec.revision, rec);
+      const resolve = resolving((rec) => sampleFor(path, "1:2", rec.revision, rec));
       const s = sampleFor(path, "1:2", 0);
       truncateSync(path, s.observation.consumedOffset - 5);
-      expect(persistSample({ root, sessionId: SID, sample: s, transcriptPath: path, cfg, now: T0, recompute })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/observation anchor/) });
+      expect(persistSample({ root, sessionId: SID, sample: s, transcriptPath: path, cfg, now: T0, resolve })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/observation anchor/) });
       expect(intelOf(root).revision).toBe(1);
     });
   });
@@ -422,9 +427,9 @@ describe("persistSample end to end", () => {
       const computed = computeSample({ scan, ceiling: ceiling(), cfg, sampledBy: "query", sampledAt: at(0), record: null, usage: USAGE });
       expect(computed.state).toBe("imperative");
       expect(stampHandover(root, SID, "1:2", tokens, T0).status).toBe("written");
-      // Production recomputation reuses the validated scan; only suppression changes.
-      const recompute = (rec: SessionIntelPresence) => computeSample({ scan, ceiling: ceiling(), cfg, sampledBy: "query", sampledAt: at(0), record: rec, usage: USAGE });
-      const out = persistSample({ root, sessionId: SID, sample: computed, transcriptPath: path, cfg, now: T0, recompute });
+      // Production resolves on the validated scan; only suppression changes.
+      const resolve = resolving((rec) => computeSample({ scan, ceiling: ceiling(), cfg, sampledBy: "query", sampledAt: at(0), record: rec, usage: USAGE }));
+      const out = persistSample({ root, sessionId: SID, sample: computed, transcriptPath: path, cfg, now: T0, resolve });
       expect(out.status).toBe("accepted");
       expect(intelOf(root).lastSample).toMatchObject({ rawState: "imperative", state: "advisory", suppressedBy: "handover" });
       expect(intelOf(root).lastSample?.observation).toEqual(computed.observation);
@@ -449,25 +454,25 @@ describe("persistSample end to end", () => {
     withRoot((root) => {
       seed(root, { era: "1:2" });
       const path = writeTranscript(join(root, "projects"), "p", SID, growingSession(2, 1, 1));
-      const recompute = (rec: SessionIntelPresence) => sampleFor(path, "1:2", rec.revision, rec);
-      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "9:9", 0), transcriptPath: path, cfg, now: T0, recompute }).status).toBe("rejected");
-      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, null, 0), transcriptPath: path, cfg, now: T0, recompute }).status).toBe("rejected");
+      const resolve = resolving((rec) => sampleFor(path, "1:2", rec.revision, rec));
+      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "9:9", 0), transcriptPath: path, cfg, now: T0, resolve }).status).toBe("rejected");
+      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, null, 0), transcriptPath: path, cfg, now: T0, resolve }).status).toBe("rejected");
       expect(intelOf(root).lastSample).toBeNull();
       // Establish a baseline, then try to replace it with a partial scan of the same era and revision.
       const good = sampleFor(path, "1:2", 0);
-      expect(persistSample({ root, sessionId: SID, sample: good, transcriptPath: path, cfg, now: T0, recompute }).status).toBe("accepted");
+      expect(persistSample({ root, sessionId: SID, sample: good, transcriptPath: path, cfg, now: T0, resolve }).status).toBe("accepted");
       const stored = intelOf(root);
       const partial = { ...good, observation: { ...good.observation, authoritative: false } };
-      expect(persistSample({ root, sessionId: SID, sample: partial, transcriptPath: path, cfg, now: T0, recompute })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/non-authoritative/) });
+      expect(persistSample({ root, sessionId: SID, sample: partial, transcriptPath: path, cfg, now: T0, resolve })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/non-authoritative/) });
       expect(intelOf(root)).toEqual(stored);
       // A compaction published AFTER reconciliation and BEFORE persistence is caught under the lock.
       markCompactPending(root, SID, { eventId: "p", era: "1:2", at: at(1) });
-      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "1:2", 0), transcriptPath: path, cfg, now: T0 + 2 * 60_000, recompute })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/pending/) });
+      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "1:2", 0), transcriptPath: path, cfg, now: T0 + 2 * 60_000, resolve })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/pending/) });
       expect(intelOf(root)).toEqual(stored);
       rmSync(join(root, ".story", "telemetry", PENDING_SUBDIR), { recursive: true });
       // SessionEnd between binding and the write.
       applyPresenceEnrichment(root, SID, LIFECYCLE_LOCK_BUDGET_MS, "t", (b) => ({ ...b, endedAt: at(0) }));
-      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "1:2", 0), transcriptPath: path, cfg, now: T0, recompute })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/ended/) });
+      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "1:2", 0), transcriptPath: path, cfg, now: T0, resolve })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/ended/) });
       expect(intelOf(root).lastSample).toEqual(stored.lastSample);
     });
   });
@@ -476,8 +481,8 @@ describe("persistSample end to end", () => {
     withRoot((root) => {
       seed(root, { era: "1:2" });
       const path = writeTranscript(join(root, "projects"), "p", SID, growingSession(3, 1_000, 100));
-      const recompute = (rec: SessionIntelPresence) => sampleFor(path, "1:2", rec.revision, rec);
-      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "1:2", 0), transcriptPath: path, cfg, now: T0, recompute }).status).toBe("accepted");
+      const resolve = resolving((rec) => sampleFor(path, "1:2", rec.revision, rec));
+      expect(persistSample({ root, sessionId: SID, sample: sampleFor(path, "1:2", 0), transcriptPath: path, cfg, now: T0, resolve }).status).toBe("accepted");
       // The sample is computed on the old inode; the file is then replaced by a
       // copy with identical bytes plus a new record (the baseline prefix matches).
       const old = sampleFor(path, "1:2", 0);
@@ -485,7 +490,7 @@ describe("persistSample end to end", () => {
       writeFileSync(copy, readFileSync(path));
       appendFileSync(copy, assistantRecord({ ts: at(9), read: 5_000 }) + "\n");
       renameSync(copy, path);
-      expect(persistSample({ root, sessionId: SID, sample: old, transcriptPath: path, cfg, now: T0, recompute })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/replaced/) });
+      expect(persistSample({ root, sessionId: SID, sample: old, transcriptPath: path, cfg, now: T0, resolve })).toMatchObject({ status: "rejected", reason: expect.stringMatching(/replaced/) });
     });
   });
 });
@@ -777,7 +782,7 @@ describe("consumeUsageAdvisory", () => {
     writeFileSync(path, growingSession(2, 1000, 100).join(""));
     seed(root, { era: "1:2", revision: 0, incarnation: null, consumedOffset: 0, baselineAnchor: null });
     const s = sampleFor(path, "1:2", 0);
-    const outcome = persistSample({ root, sessionId: SID, sample: s, transcriptPath: path, cfg, now: T0, recompute: () => s });
+    const outcome = persistSample({ root, sessionId: SID, sample: s, transcriptPath: path, cfg, now: T0, resolve: resolving(() => s) });
     expect(outcome.status).toBe("accepted");
     return { era: "1:2", revision: intelOf(root).revision };
   }
@@ -1066,7 +1071,7 @@ describe("ISS-1263: the unbound-era stamp and the emission record", () => {
         for (const sampledBy of ["prompt-hook", "mcp-refresh", "stop-hook", "query"] as const) {
           const scan = scanTail({ path, sessionId: SID, era: "1:2", revisionSeen: intelOf(root).revision, epochSince: null })!;
           const recompute = (rec: SessionIntelPresence) => computeSample({ scan, ceiling: ceiling(), cfg, sampledBy, sampledAt: at(0), record: rec, usage: USAGE });
-          persistSample({ root, sessionId: SID, sample: recompute(intelOf(root)), transcriptPath: path, cfg, now: T0, recompute });
+          persistSample({ root, sessionId: SID, sample: recompute(intelOf(root)), transcriptPath: path, cfg, now: T0, resolve: resolving(recompute) });
           expect(intelOf(root).lastSample?.state, sampledBy).toBe("imperative");
           expect(intelOf(root).lastImperativeEmittedAt, sampledBy).toBeNull();
         }

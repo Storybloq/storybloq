@@ -18,7 +18,7 @@ import { discoverProjectRoot } from "../../core/project-root-discovery.js";
 import { applyPresenceEnrichment, LIFECYCLE_LOCK_BUDGET_MS } from "../../core/presence-enrichment.js";
 import { arrangementRuleInForce } from "../../core/session-intel/arrangement-rule.js";
 import { readSessionIntelConfig, SESSION_INTEL_BOUNDS, type SessionIntelConfig } from "../../core/session-intel/config.js";
-import { effectiveThresholds, emptyBandReason, eraCovered, ignoredOverrideReason, imperativePctFits, stampedThisEra, thresholdsForRecord, type EffectiveThresholds } from "../../core/session-intel/policy.js";
+import { currentSample, effectiveThresholds, emptyBandReason, eraCovered, ignoredOverrideReason, imperativePctFits, stampedThisEra, thresholdsForRecord, type EffectiveThresholds } from "../../core/session-intel/policy.js";
 import { readPresenceRecord, resolveCallerBinding, revalidateCandidateIdentity, stampIntoRecord, type HandoverStampObservation } from "../../core/session-intel/presence-bridge.js";
 import { stampModeFor } from "../../core/session-intel/push.js";
 import { decideBand } from "../../core/session-intel/sampler.js";
@@ -155,7 +155,7 @@ export function handleSessionAlert(o: SessionAlertOptions = {}): SessionAlertRes
     // The same era check stampIntoRecord makes, for every flag group: a
     // startup era swap between the binding and this lock writes nothing.
     if (mode === "bound" && (expectedEra === null || intel.era === null || intel.era !== expectedEra)) { refused = "record era differs from the caller's live era"; return base; }
-    pointBefore = intel.lastSample?.ceiling ?? null;
+    pointBefore = currentSample(intel)?.ceiling ?? null;
     let next: SessionIntelPresence = intel;
     if (plan.rule !== undefined) next = { ...next, rule: plan.rule.set ? { handovers: "elsewhere", where: plan.rule.where, setAt: nowIso } : null };
     if (plan.override !== undefined) next = { ...next, override: plan.override };
@@ -232,17 +232,20 @@ interface StateData {
   readonly bands: { readonly imperative: string | null; readonly compactNeeded: string | null };
   readonly coverage: { readonly stamped: boolean; readonly covers: boolean; readonly tokens: number | null; readonly handoverFile: string | null; readonly coveredBy: string | null };
   readonly owed: SessionIntelOwed | null;
+  /** ISS-1541: the span that is running has passed every forecast and has no handover; its compaction will owe a catch-up. */
+  readonly spanOwes: boolean;
   readonly rule: { readonly where: string | null; readonly source: "session" | "arrangement"; readonly arrangementId: string | null } | null;
 }
 
 function stateData(intel: SessionIntelPresence, root: string, record: SessionPresence | null, cfg: SessionIntelConfig): StateData {
-  const th = effectiveThresholds(cfg, intel, intel.lastSample?.ceiling ?? null);
+  const sample = currentSample(intel);
+  const th = effectiveThresholds(cfg, intel, sample?.ceiling ?? null);
   const notes = [emptyBandReason(th), ignoredOverrideReason(th)].filter((x): x is string => x !== null);
   const arrangement = intel.rule === null ? arrangementRuleInForce(root, record) : null;
   const stamped = stampedThisEra(intel);
   return {
     point: th.point,
-    disproven: intel.lastSample?.disproven ?? null,
+    disproven: sample?.disproven ?? null,
     used: intel.lastSample?.contextTokens ?? null,
     thresholds: {
       imperativePct: th.imperativePct,
@@ -264,6 +267,7 @@ function stateData(intel: SessionIntelPresence, root: string, record: SessionPre
       coveredBy: stamped ? intel.coveredBy : null,
     },
     owed: intel.owed,
+    spanOwes: intel.spanOwes,
     rule: intel.rule !== null
       ? { where: intel.rule.where, source: "session", arrangementId: null }
       : arrangement !== null
@@ -276,6 +280,9 @@ function renderState(record: SessionPresence, root: string, cfg: SessionIntelCon
   const d = stateData(record.sessionIntel!, root, record, cfg);
   if (format === "json") return JSON.stringify({ ok: true, state: d }, null, 2);
   const t = d.thresholds;
+  const owedFor = [d.owed === null ? null : `for the compaction at ${d.owed.boundaryAt}`, d.spanOwes ? "for the span that is running" : null].filter((x) => x !== null);
+  // ISS-1541: with no point there is nothing to measure coverage from.
+  const covers = d.coverage.covers ? "covers this compaction" : d.point === null && d.disproven === null ? "whether it covers this compaction is not known yet" : "does not cover this compaction";
   const lines = [
     "Context alert for this session",
     `- In use: ${d.used === null ? "unknown" : `${n(d.used)} tokens`}; expected auto-compaction point: ${d.point !== null ? `about ${n(d.point)}` : d.disproven === null ? "unknown" : `unknown, this session has passed every forecast (highest ${n(d.disproven)})`}`,
@@ -283,8 +290,8 @@ function renderState(record: SessionPresence, root: string, cfg: SessionIntelCon
     `- Lines: imperative ${t.imperativeLine === null ? "unknown" : n(t.imperativeLine)}, compact ${t.compactLine === null ? "unknown" : n(t.compactLine)}${t.bandEmpty ? " (the imperative band is empty)" : ""}`,
     ...t.notes.map((x) => `- Note: ${x}`),
     `- Notices this compaction: imperative ${d.bands.imperative ? `delivered ${d.bands.imperative}` : "not yet"}; compact-needed ${d.bands.compactNeeded ? `delivered ${d.bands.compactNeeded}` : "not yet"}`,
-    `- Coverage: ${!d.coverage.stamped ? "none recorded this compaction" : `${d.coverage.coveredBy ? `covered-by ${d.coverage.coveredBy}` : d.coverage.handoverFile ? `handover ${d.coverage.handoverFile}` : "a handover"} at ${d.coverage.tokens === null ? "unknown" : n(d.coverage.tokens)} tokens, ${d.coverage.covers ? "covers this compaction" : "does not cover this compaction"}`}`,
-    `- Catch-up owed: ${d.owed === null ? "no" : d.owed.boundaryAt === null ? "yes, for the span that is running" : `yes, for the compaction at ${d.owed.boundaryAt}`}`,
+    `- Coverage: ${!d.coverage.stamped ? "none recorded this compaction" : `${d.coverage.coveredBy ? `covered-by ${d.coverage.coveredBy}` : d.coverage.handoverFile ? `handover ${d.coverage.handoverFile}` : "a handover"} at ${d.coverage.tokens === null ? "unknown" : n(d.coverage.tokens)} tokens, ${covers}`}`,
+    `- Catch-up owed: ${owedFor.length === 0 ? "no" : `yes, ${owedFor.join(" and ")}`}`,
     `- Handover rule: ${d.rule === null ? "none" : `elsewhere${d.rule.where ? ` (${d.rule.where})` : ""}, set on ${d.rule.source === "session" ? "this session" : `arrangement ${d.rule.arrangementId}`}`}`,
   ];
   return lines.join("\n");

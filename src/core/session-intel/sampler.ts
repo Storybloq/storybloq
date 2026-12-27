@@ -22,6 +22,9 @@
  *               the record's own handover rule. The re-arm gates and the rate
  *               limit are gone: the notice is shown once per band per era.
  *
+ *   unknown     no count, no forecast, or (ISS-1541) every forecast disproven
+ *               by this session's own count; never dressed up as a percentage.
+ *
  * `imperativeSince` is informational only and takes no part in suppression.
  * The I/O half (locate, scan, reconcile, persist) lives with the presence
  * bridge; this file has no file access at all.
@@ -29,7 +32,7 @@
 
 import type { SessionIntelPresence, TokenPressureState } from "../../presence/session-intel-fields.js";
 import type { SessionIntelConfig } from "./config.js";
-import { effectiveThresholds, emptyBandReason, eraCovered, ignoredOverrideReason } from "./policy.js";
+import { count, effectiveThresholds, emptyBandReason, eraCovered, ignoredOverrideReason, passedEveryForecast } from "./policy.js";
 import type { EffectiveThresholds } from "./policy.js";
 import type { CeilingResolution, SampledBy, ScanResult, TokenPressureSample, UsageAdvisory, UsageAdvisoryInput } from "./types.js";
 
@@ -43,6 +46,13 @@ export interface ComputeSampleInput {
   readonly record: SessionIntelPresence | null;
   /** T-501: resolved by the caller (query.ts) from the TARGET's capture; this file reads no settings file. */
   readonly usage: UsageAdvisoryInput;
+  /** ISS-1541: the allowance the forecast was tested with, so that one sample reports one number. */
+  readonly jump?: JumpAllowance;
+}
+
+export interface JumpAllowance {
+  readonly value: number;
+  readonly basis: string;
 }
 
 export const MIN_DELTAS_FOR_P90 = 5;
@@ -54,7 +64,7 @@ export function p90(values: readonly number[]): number | null {
   return s[Math.max(0, idx)]!;
 }
 
-export function jumpAllowanceFor(deltas: readonly number[], cfg: SessionIntelConfig): { value: number; basis: string } {
+export function jumpAllowanceFor(deltas: readonly number[], cfg: SessionIntelConfig): JumpAllowance {
   const floor = cfg.jumpAllowanceFloorTokens;
   const cap = cfg.jumpAllowanceCapTokens;
   if (deltas.length < MIN_DELTAS_FOR_P90) {
@@ -150,13 +160,17 @@ export function computeSample(input: ComputeSampleInput): TokenPressureSample {
   if (scan.contextTokens === null) {
     return { ...common, pct: null, headroom: null, jumpAllowance: null, jumpAllowanceBasis: "no assistant usage record in the scanned window", state: "unknown", rawState: "unknown", suppressedBy: null, imperativeSince: null, reason: "no assistant usage record in the scanned window" };
   }
+  const jump = input.jump ?? jumpAllowanceFor(scan.deltas, cfg);
+  if (ceiling.ceiling === null && ceiling.disproven !== null) {
+    const reason = `${count(scan.contextTokens)} tokens in use; ${passedEveryForecast(ceiling.disproven)}`;
+    return { ...common, pct: null, headroom: null, jumpAllowance: jump.value, jumpAllowanceBasis: jump.basis, state: "unknown", rawState: "unknown", suppressedBy: null, imperativeSince: null, reason };
+  }
   if (ceiling.ceiling === null) {
     return { ...common, pct: null, headroom: null, jumpAllowance: null, jumpAllowanceBasis: "no ceiling", state: "unknown", rawState: "unknown", suppressedBy: null, imperativeSince: null, reason: `ceiling unknown: ${ceiling.basis}` };
   }
 
   const tokens = scan.contextTokens;
   const c = ceiling.ceiling;
-  const jump = jumpAllowanceFor(scan.deltas, cfg);
   const pct = tokens / c;
   const headroom = Math.max(0, Math.round(c - tokens));
 

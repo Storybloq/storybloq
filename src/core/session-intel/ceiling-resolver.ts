@@ -24,12 +24,14 @@
  * boundaries of the target's model first. Boundaries whose model was never
  * recorded stand in only when not one entry matches, at medium confidence at
  * most; a boundary known to be another model's is never used, and never
- * raises a forecast.
+ * raises a forecast. A source strictly under `disprovenBelow` is passed over
+ * and the next one that stands answers, at medium confidence at most; when none
+ * stands the result is 5, with the highest of them in `disproven`.
  */
 
 import type { SessionIntelConfig } from "./config.js";
 import { ledgerModel, type LedgerEntry } from "./boundary-ledger.js";
-import type { CeilingEvidence, CeilingResolution, ModelCohort, ModelEvidence, OwnExclusion, TargetProvenance } from "./types.js";
+import type { CeilingEvidence, CeilingResolution, DisprovenSource, ModelCohort, ModelEvidence, OwnExclusion, TargetProvenance } from "./types.js";
 
 export interface ResolveCeilingInput {
   readonly sessionId: string;
@@ -42,6 +44,8 @@ export interface ResolveCeilingInput {
   readonly oneMillionFlag: boolean | null;
   readonly modelEvidence: ModelEvidence;
   readonly highWaterMark: number | null;
+  /** ISS-1541: a forecast strictly under this is disproven by this session (`disproof.ts`). */
+  readonly disprovenBelow?: number | null;
   readonly cfg: SessionIntelConfig;
 }
 
@@ -201,6 +205,9 @@ function ownBoundaries(ledger: readonly LedgerEntry[], sessionId: string, era: s
   };
 }
 
+const named = (s: Unjudged): DisprovenSource => ({ source: s.source, ceiling: s.ceiling! });
+const listed = (l: readonly DisprovenSource[]) => l.map((d) => `${d.source} ${Math.round(d.ceiling)}`).join(", ");
+
 export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
   const { cfg, target, ledger, sessionId } = input;
   const capture = target.capture;
@@ -222,6 +229,7 @@ export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
     nativeWindow: null as number | null,
     highWaterMark: input.highWaterMark,
     conflict: null as string | null,
+    disproven: null as number | null,
   };
   /** Every source that can answer, in order of precedence. The first one does. */
   const sources: Unjudged[] = [];
@@ -291,9 +299,18 @@ export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
     });
   }
 
+  // ISS-1541: every source is first raised to what was observed, then tested.
+  // This session's own boundaries on the model it runs now are measurements of
+  // the point itself, so a higher count says something about that count only.
+  const threshold = input.disprovenBelow ?? null;
+  const judged = sources.map((s) => withConflict(s, input.highWaterMark, cfg.notes, floor, window));
+  const standing = judged.filter((s) =>
+    threshold === null || s.ceiling! >= threshold || (s.source === "measured-session" && own.cohort.cohort === "same-model"));
+  const ownDisproven = judged.some((s) => s.source === "measured-session" && !standing.includes(s));
+
   const evidence: CeilingEvidence = {
     model,
-    own: own.counts,
+    own: ownDisproven ? { ...own.counts, excluded: "disproven" } : own.counts,
     pool: {
       sameWindow: sameWindow.length,
       matching: pool.matching,
@@ -304,10 +321,27 @@ export function resolveCeiling(input: ResolveCeilingInput): CeilingResolution {
       minBoundaries: POOL_MIN_BOUNDARIES,
       cohort: pool.cohort,
     },
-    next: sources[1]?.source ?? null,
+    next: standing[1]?.source ?? null,
+    disproven: judged.filter((s) => !standing.includes(s)).map(named),
   };
-  const chosen = sources[0];
-  if (chosen) return { ...withConflict(chosen, input.highWaterMark, cfg.notes, floor, window), evidence };
+  const chosen = standing[0];
+  if (chosen) {
+    const passed = judged.slice(0, judged.indexOf(chosen)).map(named);
+    if (passed.length === 0) return { ...chosen, evidence };
+    return {
+      ...chosen,
+      confidence: chosen.confidence === "high" ? "medium" : chosen.confidence,
+      basis: `${chosen.basis}; not used: ${listed(passed)}, disproven by this session's own count`,
+      evidence,
+    };
+  }
+  if (judged.length > 0) {
+    return {
+      ...base, ceiling: null, source: "unknown", confidence: null, evidence,
+      disproven: Math.max(...judged.map((s) => s.ceiling!)),
+      basis: `every auto-compaction forecast is disproven by this session's own count: ${listed(judged.map(named))}`,
+    };
+  }
 
   // 5. unknown
   if (!capture || capture.captureKind === "late") {

@@ -10,12 +10,16 @@
  *   covered   a stamp for this era whose tokens are no more than the headroom
  *             before the imperative line (or anywhere after it).
  *
+ * ISS-1541: a sample can also be past every forecast. It has no band and no
+ * expected point; it is asked for once per era, by its own text, and the marks
+ * of the era are shared with the bands.
+ *
  * Pure: no file access. The claim that makes a notice "delivered" lives with
  * the presence bridge (`claimNotice`) and runs `decideFromRecord` again on the
  * locked record.
  */
 
-import type { CeilingConfidence, CeilingSource, SessionIntelPresence, SessionIntelSample } from "../../presence/session-intel-fields.js";
+import { SAMPLE_POLICY, type CeilingConfidence, type CeilingSource, type SessionIntelPresence, type SessionIntelSample } from "../../presence/session-intel-fields.js";
 import type { SessionIntelConfig } from "./config.js";
 
 // ---------------------------------------------------------------------------
@@ -113,9 +117,23 @@ export function eraCovered(intel: SessionIntelPresence, th: EffectiveThresholds)
   return intel.tokensAtHandover >= th.imperativeLine - th.imperativeHeadroomTokens;
 }
 
-/** The thresholds for the record's own last sample. */
+/**
+ * ISS-1541: the point coverage is measured from: the expected one, or, when
+ * every forecast is disproven, the highest of them. Coverage only: a disproven
+ * forecast is never shown as the expected point.
+ */
+export function pointOfSample(sample: SessionIntelSample | null): number | null {
+  return sample === null ? null : sample.ceiling ?? sample.disproven;
+}
+
+/** The thresholds for the record's own last sample, as coverage reads them. */
 export function thresholdsForRecord(intel: SessionIntelPresence, cfg: SessionIntelConfig): EffectiveThresholds {
-  return effectiveThresholds(cfg, intel, intel.lastSample?.ceiling ?? null);
+  return effectiveThresholds(cfg, intel, pointOfSample(intel.lastSample));
+}
+
+/** ISS-1541: the context is past every forecast, by the current count and not by an earlier, higher one. */
+export function isPastForecast(s: Pick<SessionIntelSample, "contextTokens" | "ceiling" | "disproven">): boolean {
+  return s.ceiling === null && s.disproven !== null && s.contextTokens !== null && s.contextTokens > s.disproven;
 }
 
 // ---------------------------------------------------------------------------
@@ -123,9 +141,9 @@ export function thresholdsForRecord(intel: SessionIntelPresence, cfg: SessionInt
 // ---------------------------------------------------------------------------
 
 /** What the record alone says. */
-export type NoticeCandidate = "none" | "covered" | "rule" | "ask" | "uncovered" | "catch-up";
-/** The five texts. */
-export type NoticeKind = "covered" | "rule" | "ask" | "uncovered" | "catch-up";
+export type NoticeCandidate = "none" | "covered" | "rule" | "ask" | "ask-past-forecast" | "uncovered" | "catch-up";
+/** The six texts. */
+export type NoticeKind = "covered" | "rule" | "ask" | "ask-past-forecast" | "uncovered" | "catch-up";
 /** What a call does once the arrangement rule is known: emit a kind, settle `owed` silently, or nothing. */
 export type FinalAction = NoticeKind | "settle" | null;
 
@@ -135,9 +153,16 @@ export type FinalAction = NoticeKind | "settle" | null;
  */
 export function decideFromRecord(intel: SessionIntelPresence, cfg: SessionIntelConfig): NoticeCandidate {
   const s = intel.lastSample;
-  if (!s) return "none";
+  // ISS-1541: a sample judged by older rules may name a forecast this session
+  // has disproven. Nothing is said on it; the next sample decides.
+  if (!s || s.policy !== SAMPLE_POLICY) return "none";
   const raw = s.rawState;
-  if (raw === "ok" || raw === "advisory") return intel.owed !== null ? "catch-up" : "none";
+  // A catch-up is for a compaction that happened, so not for the running span.
+  if (raw === "ok" || raw === "advisory") return intel.owed !== null && intel.owed.boundaryAt !== null ? "catch-up" : "none";
+  if (isPastForecast(s)) {
+    if (intel.lastImperativeEmittedAt !== null || intel.compactNeededEmittedAt !== null) return "none";
+    return intel.rule !== null || eraCovered(intel, thresholdsForRecord(intel, cfg)) ? "none" : "ask-past-forecast";
+  }
   if (raw !== "imperative" && raw !== "compact-needed") return "none";
   const covered = eraCovered(intel, thresholdsForRecord(intel, cfg));
   if (raw === "imperative") {
@@ -157,7 +182,7 @@ export interface ArrangementRuleInForce {
 
 /** Only these candidates look the arrangement rule up. */
 export function needsArrangementRule(candidate: NoticeCandidate): boolean {
-  return candidate === "ask" || candidate === "uncovered" || candidate === "catch-up";
+  return candidate === "ask" || candidate === "ask-past-forecast" || candidate === "uncovered" || candidate === "catch-up";
 }
 
 export function resolveFinal(candidate: NoticeCandidate, arrangementRule: ArrangementRuleInForce | null): FinalAction {
@@ -166,6 +191,7 @@ export function resolveFinal(candidate: NoticeCandidate, arrangementRule: Arrang
     case "covered": return "covered";
     case "rule": return "rule";
     case "ask": return arrangementRule ? "rule" : "ask";
+    case "ask-past-forecast": return arrangementRule ? null : "ask-past-forecast";
     case "uncovered": return arrangementRule ? null : "uncovered";
     case "catch-up": return arrangementRule ? "settle" : "catch-up";
   }
@@ -177,6 +203,7 @@ export function finalAllowed(candidate: NoticeCandidate, final: FinalAction): bo
     case "covered": return final === "covered";
     case "rule": return final === "rule";
     case "ask": return final === "ask" || final === "rule";
+    case "ask-past-forecast": return final === "ask-past-forecast";
     case "uncovered": return final === "uncovered";
     case "catch-up": return final === "catch-up" || final === "settle";
     default: return false;
@@ -189,23 +216,44 @@ export function finalAllowed(candidate: NoticeCandidate, final: FinalAction): bo
 
 export type NoticeSurface = "hook" | "mcp" | "cli" | "guide";
 
-export interface NoticeFacts {
+export interface MeasuredFacts {
+  readonly kind?: "measured";
   readonly used: number;
   readonly point: number;
   readonly source: CeilingSource;
   readonly confidence: CeilingConfidence | null;
 }
 
-/** The numbers of a sample, or null when either is unknown (no notice is possible then). */
-export function noticeFactsOf(sample: SessionIntelSample): NoticeFacts | null {
-  if (sample.contextTokens === null || sample.ceiling === null) return null;
-  return { used: sample.contextTokens, point: sample.ceiling, source: sample.ceilingSource, confidence: sample.ceilingConfidence };
+/** ISS-1541: the count is known and is past every forecast. There is no expected point to name. */
+export interface PastForecastFacts {
+  readonly kind: "past-forecast";
+  readonly used: number;
+  readonly disproven: number;
 }
 
-const n = (v: number) => Math.round(v).toLocaleString("en-US");
+export type NoticeFacts = MeasuredFacts | PastForecastFacts;
+
+/** The numbers of a sample, or null when it has none to report (no notice is possible then). */
+export function noticeFactsOf(sample: SessionIntelSample): NoticeFacts | null {
+  if (sample.contextTokens === null) return null;
+  if (sample.ceiling !== null) return { kind: "measured", used: sample.contextTokens, point: sample.ceiling, source: sample.ceilingSource, confidence: sample.ceilingConfidence };
+  return isPastForecast(sample) ? { kind: "past-forecast", used: sample.contextTokens, disproven: sample.disproven! } : null;
+}
+
+export const count = (v: number) => Math.round(v).toLocaleString("en-US");
+const n = count;
+
+/** ISS-1541: what a session past every forecast knows, for the notice and for `session intel` alike. */
+export function passedEveryForecast(disproven: number): string {
+  return `this session has passed every auto-compaction forecast (highest ${count(disproven)}), so where compaction fires is not known`;
+}
 
 /** `H`: the numbers first, before the percentage. */
 export function noticeHead(f: NoticeFacts): string {
+  if (f.kind === "past-forecast") {
+    const passed = passedEveryForecast(f.disproven);
+    return `Context: ${n(f.used)} tokens in use. ${passed[0]!.toUpperCase()}${passed.slice(1)}.`;
+  }
   const pct = Math.round((f.used / f.point) * 100);
   const where = `auto-compaction is expected near ${n(f.point)} (${f.source}${f.confidence ? `, ${f.confidence} confidence` : ""})`;
   const tail = f.used >= f.point
@@ -222,6 +270,8 @@ export interface NoticeDetail {
   readonly where?: string | null;
   /** `ask` and `catch-up`: the tip of the line this session is on (commit 3). */
   readonly tip?: string | null;
+  /** `catch-up`: it is owed for a compaction before the latest one (ISS-1541). */
+  readonly earlier?: boolean;
 }
 
 export function renderNotice(kind: NoticeKind, facts: NoticeFacts, surface: NoticeSurface, detail: NoticeDetail = {}): string {
@@ -230,7 +280,8 @@ export function renderNotice(kind: NoticeKind, facts: NoticeFacts, surface: Noti
   const H = noticeHead(facts);
   let text: string;
   switch (kind) {
-    case "ask": {
+    case "ask":
+    case "ask-past-forecast": {
       const keep = surface === "guide" ? "keep driving the state machine" : "keep working";
       text = `${H} Write a handover now with ${tool}, then ${keep} in this same turn.${line} \`storybloq handover template\` gives the scaffold. One handover covers this compaction and this notice does not repeat before it. Do not stop and do not ask the user whether to continue: the session continues through auto-compaction.`;
       break;
@@ -247,7 +298,9 @@ export function renderNotice(kind: NoticeKind, facts: NoticeFacts, surface: Noti
       text = `${H} No handover that covers this compaction is recorded for this session. If you already wrote one, nothing more is needed. Otherwise, if one short handover fits in a single step, write it now with ${tool}; if not, keep working and write it first thing after the compaction, from the summary. This notice is for this compaction only.`;
       break;
     case "catch-up":
-      text = `No handover is recorded for this session for the auto-compaction that just happened. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`;
+      text = detail.earlier
+        ? `No handover is recorded for an auto-compaction that happened earlier in this session. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`
+        : `No handover is recorded for this session for the auto-compaction that just happened. If you wrote one, nothing more is needed. Otherwise write one now with ${tool}, from the summary above, before new work; then keep working.${line}`;
       break;
   }
   return surface === "hook" ? `[storybloq] ${text}` : text;
@@ -259,7 +312,8 @@ export function renderNotice(kind: NoticeKind, facts: NoticeFacts, surface: Noti
  * delivered notice costs at most one memo read and every other path none.
  */
 export function noticeDetailFor(kind: NoticeKind, intel: SessionIntelPresence, arrangementRule: ArrangementRuleInForce | null, tip: (() => string | null) | null = null): NoticeDetail {
-  if ((kind === "ask" || kind === "catch-up") && tip !== null) return { tip: tip() };
+  if (kind === "catch-up") return { ...(tip === null ? {} : { tip: tip() }), earlier: intel.owed !== null && intel.owed.boundaryAt !== intel.lastBoundaryAt };
+  if ((kind === "ask" || kind === "ask-past-forecast") && tip !== null) return { tip: tip() };
   if (kind === "covered") return { file: intel.handoverFile, coveredBy: intel.coveredBy };
   if (kind === "rule") {
     if (intel.rule !== null) return { where: intel.rule.where };

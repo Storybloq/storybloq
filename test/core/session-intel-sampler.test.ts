@@ -17,7 +17,7 @@ const cfg85 = resolveSessionIntelConfig(LINE_85);
 const NOW = "2026-09-09T12:30:00.000Z";
 
 function ceiling(over: Partial<CeilingResolution> = {}): CeilingResolution {
-  return { ceiling: 417_737, source: "measured-session", confidence: "high", sampleCount: 5, independentSessions: 1, effectiveSampleWindow: 5, basis: "test", conflict: null, autoCompactWindowAtStart: 450_000, captureKind: "startup", nativeWindow: null, highWaterMark: null, evidence: null, ...over };
+  return { ceiling: 417_737, source: "measured-session", confidence: "high", sampleCount: 5, independentSessions: 1, effectiveSampleWindow: 5, basis: "test", conflict: null, autoCompactWindowAtStart: 450_000, captureKind: "startup", nativeWindow: null, highWaterMark: null, evidence: null, disproven: null, ...over };
 }
 
 function scan(contextTokens: number | null, deltas: number[] = []): ScanResult {
@@ -143,7 +143,7 @@ describe("ISS-1428: a covering stamp holds the imperative at advisory; nothing e
   });
 
   it("imperativeSince is carried from the record's last sample and cleared when not imperative; it never affects the hold", () => {
-    const prior = stamped(COVER_FROM, { lastSample: { ...sample(LINE), sampledAt: "2026-09-09T12:10:00.000Z", imperativeSince: "2026-09-09T12:10:00.000Z", observation: scan(1).observation, ceiling: C, ceilingSource: "measured-session", ceilingConfidence: "high", state: "imperative", rawState: "imperative", pct: 0.8, contextTokens: LINE, suppressedBy: null } });
+    const prior = stamped(COVER_FROM, { lastSample: { ...sample(LINE), sampledAt: "2026-09-09T12:10:00.000Z", imperativeSince: "2026-09-09T12:10:00.000Z", observation: scan(1).observation, ceiling: C, ceilingSource: "measured-session", ceilingConfidence: "high", state: "imperative", rawState: "imperative", pct: 0.8, contextTokens: LINE, suppressedBy: null, disproven: null, policy: 2 } });
     const s = sample(LINE, { record: prior });
     expect(s.imperativeSince).toBe("2026-09-09T12:10:00.000Z");
     expect(s.state).toBe("advisory");
@@ -211,6 +211,8 @@ describe("compact-needed", () => {
         ceiling: CEILING,
         ceilingSource: "measured-session",
         ceilingConfidence: "high",
+        disproven: null,
+        policy: 2,
       },
     };
     // Sanity: the record it is built from really was imperative.

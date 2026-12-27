@@ -74,6 +74,7 @@ function notMeasuredLine(r: SessionIntelResult): string | null {
     "no-era": `${many(own.noEra, "automatic compaction")} recorded, none tied to a process`,
     "other-era": `${many(own.otherEra, "automatic compaction")} recorded from another process of this session, none from this one`,
     "other-model": `${many(own.otherModel, "automatic compaction")} recorded from this process, none on ${c.evidence.model}`,
+    "disproven": `${many(own.eligible, "automatic compaction")} recorded from this process, but this session has counted well past ${own.eligible === 1 ? "it" : "them"}`,
   };
   const late = r.unrecordedBoundaries > 0
     ? `; ${many(r.unrecordedBoundaries, "compaction")} seen by this scan ${r.unrecordedBoundaries === 1 ? "was" : "were"} not in the ledger yet when it was read`
@@ -99,6 +100,11 @@ export function formatSessionIntelMd(r: SessionIntelResult, root: string | null 
   const p = r.pressure;
   if (!p || !r.usable) {
     lines.push(`Token pressure: unknown (${r.unusableReason ?? "no pressure available"})`);
+    // ISS-1541: unknown because every forecast is disproven, not for want of one.
+    if (p && r.unusableReason === p.reason && p.ceiling.disproven !== null) {
+      lines.push(`- Basis: ${p.ceiling.basis}`);
+      lines.push(`- Jump allowance ${p.jumpAllowance!.toLocaleString()} (${p.jumpAllowanceBasis})`);
+    }
   } else {
     const c = p.ceiling;
     lines.push(`Token pressure: ${p.state.toUpperCase()}${p.suppressedBy === "rule" ? " (held by this session's handover rule)" : p.suppressedBy === "handover" ? " (a handover covers this compaction)" : ""}`);
@@ -409,8 +415,8 @@ export function handleSessionIntelPrompt(options: SessionIntelPromptOptions = {}
     if (result.binding !== "bound") {
       return { status: "silent", reason: `unbound caller: ${result.bindingReason}`, capture, result, output: null };
     }
-    if (!result.usable || !pressure) {
-      return { status: "silent", reason: result.usable ? "no pressure" : (result.unusableReason ?? "unusable"), capture, result, output: null };
+    if (!result.deliverable || !pressure) {
+      return { status: "silent", reason: result.deliverable ? "no pressure" : (result.unusableReason ?? "unusable"), capture, result, output: null };
     }
     // ISS-1428: the notice is decided from the record this sample was
     // persisted into, and claimed under the lock against it. The record must

@@ -359,7 +359,7 @@ describe("presence bounds (ISS-1022)", () => {
           sampledAt: "2026-08-20T12:00:00.000Z", sampledBy: "stop-hook", state: "ok", rawState: "ok", pct: 0.1,
           contextTokens: 41_000, ceiling: 416_250, ceilingSource: "setting", ceilingConfidence: "high",
           observation: { era: "11442:1788000000", incarnation: "1:2", sizeAtOpen: 10, consumedOffset: 10, anchor: { offset: 10, sha256: "a".repeat(64) }, authoritative: true, revisionSeen: 0, lastRecordTimestamp: null, epoch: { kind: "unobserved" } },
-          imperativeSince: null, suppressedBy: null,
+          imperativeSince: null, suppressedBy: null, disproven: null, policy: 2,
         },
       },
     };

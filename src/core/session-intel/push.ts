@@ -19,7 +19,7 @@
 
 import { readLineMemoTip } from "../handover-line-memo.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
-import type { SessionIntelPresence, SessionIntelSample, TokenPressureState } from "../../presence/session-intel-fields.js";
+import { SAMPLE_POLICY, type SessionIntelPresence, type SessionIntelSample, type TokenPressureState } from "../../presence/session-intel-fields.js";
 import { LIFECYCLE_LOCK_BUDGET_MS } from "../presence-enrichment.js";
 import { readSessionIntelConfig, type SessionIntelConfig } from "./config.js";
 import { claimNotice, consumeUsageAdvisory, findPresenceRecordAcrossWorktrees, noticeSeenOf, peekPending, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, revalidateCandidateIdentity, stampHandover, type CallerBinding, type CandidateIdentity, type HandoverStampObservation, type HandoverStampOutcome } from "./presence-bridge.js";
@@ -36,10 +36,13 @@ export const BANNER_SOFT_BUDGET_MS = 150;
 
 /** The banner's payload: the compact sample plus a rendered line. */
 export interface TokenPressureBanner {
-  readonly state: Exclude<TokenPressureState, "unknown">;
+  /** `unknown` only past every forecast (ISS-1541); `disproven` is set then, and `pct` and `ceiling` are null. */
+  readonly state: TokenPressureState;
   readonly pct: number | null;
   readonly contextTokens: number | null;
   readonly ceiling: number | null;
+  /** ISS-1541: the highest forecast, all of them disproven. Absent on a measured sample. */
+  readonly disproven?: number;
   readonly ceilingSource: SessionIntelSample["ceilingSource"];
   readonly ceilingConfidence: SessionIntelSample["ceilingConfidence"];
   readonly sampledAt: string;
@@ -121,7 +124,8 @@ export function acquireCallerSample(
 
   let intel = readPresenceRecord(resolvedRoot, binding.sessionId)?.sessionIntel ?? null;
   let sample = intel?.lastSample ?? null;
-  const stale = sample === null || now - Date.parse(sample.sampledAt) > cfg.maxSampleAgeMs;
+  // ISS-1541: a sample judged by older rules is as stale as an old one.
+  const stale = sample === null || sample.policy !== SAMPLE_POLICY || now - Date.parse(sample.sampledAt) > cfg.maxSampleAgeMs;
   if (stale) {
     const r = sampleSession({
       root: resolvedRoot,
@@ -134,7 +138,7 @@ export function acquireCallerSample(
       userSettingsPath: opts.userSettingsPath,
       budget: { startedAt, softMs, clock },
     });
-    if (!r.usable || r.presence !== "persisted") return null;
+    if (!r.deliverable || r.presence !== "persisted") return null;
     intel = readPresenceRecord(resolvedRoot, binding.sessionId)?.sessionIntel ?? null;
     sample = intel?.lastSample ?? null;
   }
@@ -201,21 +205,21 @@ export function deliverBanner(banner: TokenPressureBanner | null): TokenPressure
 function bannerFor(acquired: CallerSample, cfg: SessionIntelConfig, surface: "mcp" | "cli", status: boolean, now: number): TokenPressureBanner | null {
   const sample = acquired.sample;
   const facts = noticeFactsOf(sample);
-  if (!facts || sample.state === "unknown") return null;
+  if (!facts) return null;
   const raw = sample.rawState;
-  const dataLine: TokenPressureBanner | null = status && (raw === "advisory" || raw === "imperative" || raw === "compact-needed")
-    ? {
-        state: sample.state,
-        pct: sample.pct,
-        contextTokens: sample.contextTokens,
-        ceiling: sample.ceiling,
-        ceilingSource: sample.ceilingSource,
-        ceilingConfidence: sample.ceilingConfidence,
-        sampledAt: sample.sampledAt,
-        suppressedBy: sample.suppressedBy,
-        notice: null,
-        text: noticeHead(facts),
-      }
+  const data = {
+    state: sample.state,
+    pct: sample.pct,
+    contextTokens: sample.contextTokens,
+    ceiling: sample.ceiling,
+    ...(facts.kind === "past-forecast" ? { disproven: facts.disproven } : {}),
+    ceilingSource: sample.ceilingSource,
+    ceilingConfidence: sample.ceilingConfidence,
+    sampledAt: sample.sampledAt,
+    suppressedBy: sample.suppressedBy,
+  };
+  const dataLine: TokenPressureBanner | null = status && raw !== "ok"
+    ? { ...data, notice: null, text: noticeHead(facts) }
     : null;
   const candidate = decideFromRecord(acquired.intel, cfg);
   const arrangementRule = needsArrangementRule(candidate) ? arrangementRuleInForce(acquired.root, readPresenceRecord(acquired.root, acquired.sessionId)) : null;
@@ -225,14 +229,7 @@ function bannerFor(acquired: CallerSample, cfg: SessionIntelConfig, surface: "mc
   // A settle carries no text, so any surface may take it at once.
   if (final === "settle") { claim(); return dataLine; }
   return {
-    state: sample.state,
-    pct: sample.pct,
-    contextTokens: sample.contextTokens,
-    ceiling: sample.ceiling,
-    ceilingSource: sample.ceilingSource,
-    ceilingConfidence: sample.ceilingConfidence,
-    sampledAt: sample.sampledAt,
-    suppressedBy: sample.suppressedBy,
+    ...data,
     notice: final,
     text: renderNotice(final, facts, surface, noticeDetailFor(final, acquired.intel, arrangementRule, () => readLineMemoTip(acquired.root, acquired.sessionId))),
     claim,

@@ -18,7 +18,7 @@ import { discoverProjectRoot } from "../../core/project-root-discovery.js";
 import { applyPresenceEnrichment, LIFECYCLE_LOCK_BUDGET_MS } from "../../core/presence-enrichment.js";
 import { arrangementRuleInForce } from "../../core/session-intel/arrangement-rule.js";
 import { readSessionIntelConfig, SESSION_INTEL_BOUNDS, type SessionIntelConfig } from "../../core/session-intel/config.js";
-import { effectiveThresholds, emptyBandReason, eraCovered, ignoredOverrideReason, imperativePctFits, stampedThisEra, type EffectiveThresholds } from "../../core/session-intel/policy.js";
+import { effectiveThresholds, emptyBandReason, eraCovered, ignoredOverrideReason, imperativePctFits, stampedThisEra, thresholdsForRecord, type EffectiveThresholds } from "../../core/session-intel/policy.js";
 import { readPresenceRecord, resolveCallerBinding, revalidateCandidateIdentity, stampIntoRecord, type HandoverStampObservation } from "../../core/session-intel/presence-bridge.js";
 import { stampModeFor } from "../../core/session-intel/push.js";
 import { decideBand } from "../../core/session-intel/sampler.js";
@@ -204,6 +204,9 @@ export function handleSessionAlert(o: SessionAlertOptions = {}): SessionAlertRes
 /** Plan 7.2: the reply from `eraCovered` on the record the stamp was written into, under the same lock. */
 export function coverReply(text: string, obs: HandoverStampObservation): string {
   if (obs.covers === true) return `Recorded: this compaction is covered by ${text}.`;
+  if (obs.tokens !== null && obs.tokens !== undefined && obs.pastForecast) {
+    return `Recorded ${text}, but it was given at ${n(obs.tokens)} tokens in use, in a session that has passed every auto-compaction forecast, so the notice may still ask later.`;
+  }
   if (obs.tokens === null || obs.tokens === undefined || obs.point === null || obs.point === undefined) {
     return `Recorded ${text}, but the context size is not known yet, so the notice may still ask near the compaction point.`;
   }
@@ -212,6 +215,8 @@ export function coverReply(text: string, obs: HandoverStampObservation): string 
 
 interface StateData {
   readonly point: number | null;
+  /** ISS-1541: the highest forecast, when this session has disproven every one; `point` is null then. */
+  readonly disproven: number | null;
   readonly used: number | null;
   readonly thresholds: {
     readonly imperativePct: number;
@@ -237,6 +242,7 @@ function stateData(intel: SessionIntelPresence, root: string, record: SessionPre
   const stamped = stampedThisEra(intel);
   return {
     point: th.point,
+    disproven: intel.lastSample?.disproven ?? null,
     used: intel.lastSample?.contextTokens ?? null,
     thresholds: {
       imperativePct: th.imperativePct,
@@ -252,7 +258,7 @@ function stateData(intel: SessionIntelPresence, root: string, record: SessionPre
     bands: { imperative: intel.lastImperativeEmittedAt, compactNeeded: intel.compactNeededEmittedAt },
     coverage: {
       stamped,
-      covers: eraCovered(intel, th),
+      covers: eraCovered(intel, thresholdsForRecord(intel, cfg)),
       tokens: stamped ? intel.tokensAtHandover : null,
       handoverFile: stamped ? intel.handoverFile : null,
       coveredBy: stamped ? intel.coveredBy : null,
@@ -272,13 +278,13 @@ function renderState(record: SessionPresence, root: string, cfg: SessionIntelCon
   const t = d.thresholds;
   const lines = [
     "Context alert for this session",
-    `- In use: ${d.used === null ? "unknown" : `${n(d.used)} tokens`}; expected auto-compaction point: ${d.point === null ? "unknown" : `about ${n(d.point)}`}`,
+    `- In use: ${d.used === null ? "unknown" : `${n(d.used)} tokens`}; expected auto-compaction point: ${d.point !== null ? `about ${n(d.point)}` : d.disproven === null ? "unknown" : `unknown, this session has passed every forecast (highest ${n(d.disproven)})`}`,
     `- Thresholds: imperativePct ${t.imperativePct}, imperativeHeadroomTokens ${n(t.imperativeHeadroomTokens)}, compactNeededPct ${t.compactNeededPct}${t.override ? ` (session override ${t.overrideStatus})` : " (project)"}`,
     `- Lines: imperative ${t.imperativeLine === null ? "unknown" : n(t.imperativeLine)}, compact ${t.compactLine === null ? "unknown" : n(t.compactLine)}${t.bandEmpty ? " (the imperative band is empty)" : ""}`,
     ...t.notes.map((x) => `- Note: ${x}`),
     `- Notices this compaction: imperative ${d.bands.imperative ? `delivered ${d.bands.imperative}` : "not yet"}; compact-needed ${d.bands.compactNeeded ? `delivered ${d.bands.compactNeeded}` : "not yet"}`,
     `- Coverage: ${!d.coverage.stamped ? "none recorded this compaction" : `${d.coverage.coveredBy ? `covered-by ${d.coverage.coveredBy}` : d.coverage.handoverFile ? `handover ${d.coverage.handoverFile}` : "a handover"} at ${d.coverage.tokens === null ? "unknown" : n(d.coverage.tokens)} tokens, ${d.coverage.covers ? "covers this compaction" : "does not cover this compaction"}`}`,
-    `- Catch-up owed: ${d.owed ? `yes, for the compaction at ${d.owed.boundaryAt}` : "no"}`,
+    `- Catch-up owed: ${d.owed === null ? "no" : d.owed.boundaryAt === null ? "yes, for the span that is running" : `yes, for the compaction at ${d.owed.boundaryAt}`}`,
     `- Handover rule: ${d.rule === null ? "none" : `elsewhere${d.rule.where ? ` (${d.rule.where})` : ""}, set on ${d.rule.source === "session" ? "this session" : `arrangement ${d.rule.arrangementId}`}`}`,
   ];
   return lines.join("\n");

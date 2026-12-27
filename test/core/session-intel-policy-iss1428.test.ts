@@ -859,7 +859,7 @@ describe("T19 numbers first (pure)", () => {
 describe("pure tables", () => {
   const cfg = resolveSessionIntelConfig(null);
   const th = effectiveThresholds(cfg, null, POINT);
-  const sampleOf = (rawState: SessionIntelSample["rawState"]): SessionIntelSample => ({ rawState, state: rawState, contextTokens: 210_000, ceiling: POINT } as unknown as SessionIntelSample);
+  const sampleOf = (rawState: SessionIntelSample["rawState"]): SessionIntelSample => ({ rawState, state: rawState, contextTokens: 210_000, ceiling: POINT, policy: 2 } as unknown as SessionIntelSample);
 
   it("effectiveThresholds: the later of share and headroom, the compact line, and the empty band", () => {
     expect(th).toMatchObject({ imperativeLine: 205_200, compactLine: 0.98 * POINT, bandEmpty: false, point: POINT });
@@ -917,10 +917,11 @@ describe("pure tables", () => {
       ["covered", "covered", "covered"],
       ["rule", "rule", "rule"],
       ["ask", "ask", "rule"],
+      ["ask-past-forecast", "ask-past-forecast", null],
       ["uncovered", "uncovered", null],
       ["catch-up", "catch-up", "settle"],
     ];
-    const all: FinalAction[] = ["ask", "covered", "rule", "uncovered", "catch-up", "settle", null];
+    const all: FinalAction[] = ["ask", "ask-past-forecast", "covered", "rule", "uncovered", "catch-up", "settle", null];
     for (const [candidate, without, withRule] of table) {
       expect(resolveFinal(candidate, null), candidate).toBe(without);
       expect(resolveFinal(candidate, rule), candidate).toBe(withRule);

@@ -16,12 +16,15 @@
 
 import { currentStorybloqClient } from "../../autonomous/client-profile.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
+import type { SessionIntelPresence } from "../../presence/session-intel-fields.js";
 import { readAutoCompactWindow } from "../claude-settings.js";
 import { readSessionIntelConfig, resolveSessionIntelConfig, type SessionIntelConfig } from "./config.js";
 import { LEDGER_GLOBAL_CAP, ingestBoundaries, readLedger, withNames, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
 import { resolveCeiling } from "./ceiling-resolver.js";
+import { countEvidence, disproofStanding } from "./disproof.js";
 import { readEra } from "./era-store.js";
-import { computeSample } from "./sampler.js";
+import { isPastForecast } from "./policy.js";
+import { computeSample, jumpAllowanceFor } from "./sampler.js";
 import { boundaryInsideEra, peekPending, persistSample, readPresenceRecord, reconcileIntel, reconcileUnderLock, resolveCallerBinding, resolveTargetProvenance, type CallerBinding, type WorktreeWalkOptions } from "./presence-bridge.js";
 import { processEra } from "./process-era.js";
 import { authorizeTranscriptPath, explainTranscriptRefusal, locateTranscript, REFUSAL_NO_SESSION_ID } from "./transcript-locate.js";
@@ -76,6 +79,11 @@ export interface SessionIntelResult {
   readonly truncationReason: string | null;
   readonly pressure: TokenPressureSample | null;
   readonly usable: boolean;
+  /**
+   * ISS-1541: a notice may be decided on this sample: a usable one, or a
+   * validated one that is past every forecast, whose state is unknown.
+   */
+  readonly deliverable: boolean;
   readonly unusableReason: string | null;
   readonly session: ScannedSessionFacts | null;
   readonly callerModelMismatch: { readonly caller: string; readonly transcript: string | null } | null;
@@ -110,6 +118,7 @@ function unknownResult(base: Partial<SessionIntelResult>, reason: string): Sessi
     truncationReason: null,
     pressure: null,
     usable: false,
+    deliverable: false,
     unusableReason: reason,
     session: null,
     callerModelMismatch: null,
@@ -271,7 +280,9 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   const counted = scan.contextTokens !== null;
   const recordedAt = new Set(ledger.filter((e) => e.sessionId === sessionId).map((e) => Date.parse(e.timestamp)));
   const unrecordedBoundaries = scan.boundaries.filter((b) => !recordedAt.has(Date.parse(b.timestamp))).length;
-  const ceiling = resolveCeiling({
+  const jump = jumpAllowanceFor(scan.deltas, cfg);
+  const standingFor = (rec: typeof recordNow) => disproofStanding(rec?.disproof ?? null, countEvidence(scan, jump.value, rec?.epoch ?? null), scan.usageModel);
+  const ceilingFor = (rec: typeof recordNow) => resolveCeiling({
     sessionId,
     target: provenance,
     ledger,
@@ -280,10 +291,12 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     oneMillionFlag: counted ? scan.usageOneMillionFlag : scan.oneMillionFlag,
     modelEvidence: counted ? scan.usageModelEvidence : scan.modelEvidence,
     highWaterMark: scan.highWaterMark,
+    disprovenBelow: counted ? standingFor(rec).threshold : null,
     cfg,
   });
   const sampledAt = new Date(now).toISOString();
-  const compute = (rec: typeof recordNow) => computeSample({ scan, ceiling, cfg, sampledBy: opts.sampledBy, sampledAt, record: rec, usage });
+  const compute = (rec: typeof recordNow) => computeSample({ scan, ceiling: ceilingFor(rec), cfg, sampledBy: opts.sampledBy, sampledAt, record: rec, usage, jump });
+  const disproof = (rec: SessionIntelPresence) => standingFor(rec).keep((ceilingFor(rec).evidence?.disproven.length ?? 0) > 0);
   let pressure = compute(recordNow);
 
   // 5. Persist + ingest.
@@ -296,7 +309,7 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     unusableReason = "soft budget exceeded before persist";
     presenceReason = unusableReason;
   } else if (bound && opts.root && usable && scan.observation.authoritative) {
-    const outcome = persistSample({ root: opts.root, sessionId, sample: pressure, transcriptPath, cfg, now, recompute: (rec) => compute(rec) });
+    const outcome = persistSample({ root: opts.root, sessionId, sample: pressure, transcriptPath, cfg, now, recompute: compute, disproof });
     if (outcome.status === "accepted") {
       presence = "persisted";
       pressure = outcome.sample;
@@ -345,6 +358,7 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
     truncationReason: scan.truncationReason,
     pressure,
     usable: usable && pressure.state !== "unknown",
+    deliverable: usable && (pressure.state !== "unknown" || isPastForecast({ contextTokens: pressure.contextTokens, ceiling: pressure.ceiling.ceiling, disproven: pressure.ceiling.disproven })),
     unusableReason: !usable ? unusableReason : pressure.state === "unknown" ? pressure.reason : null,
     session: scan.session,
     callerModelMismatch,

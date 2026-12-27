@@ -142,7 +142,7 @@ export interface TargetProvenance {
 export type ModelCohort = "same-model" | "unknown-model" | "any-model";
 
 /** Why this session's own boundaries give no measurement: the first reason that explains it. */
-export type OwnExclusion = "no-proven-era" | "none-recorded" | "not-automatic" | "no-token-count" | "no-era" | "other-era" | "other-model";
+export type OwnExclusion = "no-proven-era" | "none-recorded" | "not-automatic" | "no-token-count" | "no-era" | "other-era" | "other-model" | "disproven";
 
 /** ISS-1541: what the one ledger snapshot held, counted by the resolver that judged it. */
 export interface CeilingEvidence {
@@ -173,6 +173,13 @@ export interface CeilingEvidence {
   };
   /** The source that would answer if this one could not. */
   readonly next: CeilingSource | null;
+  /** ISS-1541: the eligible sources this session has disproven, in order of precedence. */
+  readonly disproven: readonly DisprovenSource[];
+}
+
+export interface DisprovenSource {
+  readonly source: CeilingSource;
+  readonly ceiling: number;
 }
 
 export interface CeilingResolution {
@@ -188,6 +195,8 @@ export interface CeilingResolution {
   readonly captureKind: CaptureKind;
   readonly nativeWindow: number | null;
   readonly highWaterMark: number | null;
+  /** ISS-1541: the highest forecast, when every eligible one is disproven and `ceiling` is null because of that. */
+  readonly disproven: number | null;
   /** Null only on a resolution that was not made by `resolveCeiling`. */
   readonly evidence: CeilingEvidence | null;
 }

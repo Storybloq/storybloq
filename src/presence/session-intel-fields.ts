@@ -106,6 +106,29 @@ export interface SessionIntelSample {
   readonly suppressedBy: "handover" | "rule" | "rate-limit" | null;
   /** T-501: null on an older record, or when a malformed value was refused. */
   readonly usageInput: SessionIntelUsageInput | null;
+  /** ISS-1541: the highest forecast, when this session has disproven every one of them; `ceiling` is null then. */
+  readonly disproven: number | null;
+  /**
+   * ISS-1541: the rules this sample was judged by. Null on a sample an older
+   * build wrote: it may report a forecast this session has disproven, so no
+   * notice is decided on it.
+   */
+  readonly policy: typeof SAMPLE_POLICY | null;
+}
+
+/** ISS-1541: the rules a sample is judged by today. */
+export const SAMPLE_POLICY = 2;
+/** The longest model name a record keeps; `boundary-ledger.ts` accepts the same. */
+export const MAX_MODEL_BYTES = 96;
+
+/**
+ * ISS-1541: what this session has proven about its forecasts since the last
+ * compaction: compaction does not fire at any point strictly under `below`.
+ * `model` is the one the context was counted under, null when not known.
+ */
+export interface SessionIntelDisproof {
+  readonly below: number;
+  readonly model: string | null;
 }
 
 export interface SessionIntelPresence {
@@ -172,7 +195,9 @@ export interface SessionIntelPresence {
   /**
    * ISS-1428: the era that ended at `boundaryAt` reached the imperative line
    * with no stamp. The catch-up notice is owed until a stamp lands, a rule
-   * settles it, the catch-up is claimed, or the next reset decides again.
+   * settles it or the catch-up is claimed. ISS-1541: with a null boundary the
+   * running span has passed every forecast, and a compaction makes it due. A
+   * reset of a span that owes nothing itself carries an older one over.
    */
   readonly owed: SessionIntelOwed | null;
   /** ISS-1428: this session's handovers live elsewhere; set by `session alert --handovers elsewhere`. */
@@ -184,6 +209,8 @@ export interface SessionIntelPresence {
    * its pct no longer sits between the project's advisory and compact values.
    */
   readonly override: SessionIntelOverride | null;
+  /** ISS-1541: null until a forecast is disproven; ends with a compaction reset and with a new process era. */
+  readonly disproof: SessionIntelDisproof | null;
   /**
    * ISS-1428: advanced by every write that can change a notice decision (a
    * claim, a stamp, a heal, a reset, a rule write). A notice claim must see the
@@ -193,7 +220,8 @@ export interface SessionIntelPresence {
 }
 
 export interface SessionIntelOwed {
-  readonly boundaryAt: string;
+  /** The compaction that ended the span; null while the span that owes it is still running (ISS-1541). */
+  readonly boundaryAt: string | null;
   readonly eraStartAt: string | null;
 }
 
@@ -252,6 +280,7 @@ export function emptySessionIntel(): SessionIntelPresence {
     owed: null,
     rule: null,
     override: null,
+    disproof: null,
     policyGen: 0,
   };
 }
@@ -297,6 +326,7 @@ export function parseSessionIntel(value: unknown): SessionIntelPresence | null {
     owed: parseOwed(v.owed),
     rule: parseRule(v.rule),
     override: parseOverride(v.override),
+    disproof: parseDisproof(v.disproof),
     policyGen: safeInt(v.policyGen, 0),
   };
   return fitSessionIntel(parsed);
@@ -447,6 +477,8 @@ function parseSample(value: unknown): SessionIntelSample | null {
     // A malformed input is refused on its own; it must never cost the record
     // the sample around it (the same rule the sample gets inside the subtree).
     usageInput: parseUsageInput(v.usageInput),
+    disproven: finitePositiveOrNull(v.disproven),
+    policy: v.policy === SAMPLE_POLICY ? SAMPLE_POLICY : null,
   };
 }
 
@@ -471,8 +503,21 @@ function parseOwed(value: unknown): SessionIntelOwed | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   const boundaryAt = isoOrNull(v.boundaryAt);
-  if (boundaryAt === null) return null;
+  // Only a literal null is the span that is still running. A missing or
+  // malformed boundary is a broken record, never an obligation.
+  if (boundaryAt === null && v.boundaryAt !== null) return null;
   return { boundaryAt, eraStartAt: isoOrNull(v.eraStartAt) };
+}
+
+function parseDisproof(value: unknown): SessionIntelDisproof | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const below = positiveIntOrNull(v.below);
+  const model = identityOrNull(v.model, MAX_MODEL_BYTES);
+  // An unreadable model is not an unknown one: relabelled, the number would
+  // speak for a model it was never proven under.
+  if (below === null || (model === null && v.model !== null)) return null;
+  return { below, model };
 }
 
 function parseOverride(value: unknown): SessionIntelOverride | null {

@@ -478,6 +478,8 @@ describe("ISS-1185: handleHandoverCreate's stamped-root diagnostic", () => {
       imperativeSince: sampledAt,
       suppressedBy: null,
       usageInput: null,
+      disproven: null,
+      policy: 2,
     };
   }
 

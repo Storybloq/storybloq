@@ -50,6 +50,22 @@ describe("ISS-1427 C1: the write reply names the commit option", () => {
     expect(gitLines(reply.text)).toEqual(["Git: .story/issues/ISS-001.json marked for adding", HINT]);
   });
 
+  it.each([
+    ["marked for adding again", true, "staged deletion, marked for adding"],
+    ["without an entry", false, "staged deletion, untracked"],
+  ])("a write to a file that HEAD holds and the index does not (%s) does not carry it, because the option refuses it (ISS-1560)", async (_, mark, state) => {
+    const { root } = await makeProjectRepo();
+    const path = ".story/issues/ISS-001.json";
+    const tools = captureTools(root);
+    await tools.call("storybloq_issue_create", { ...ISSUE, commit: true });
+    git(root, "rm", "-q", "--cached", path);
+    if (mark) git(root, "add", "-N", path);
+    const reply = await tools.call("storybloq_issue_update", { id: "ISS-001", impact: "changed" });
+    expect(gitLines(reply.text)).toEqual([`Git: ${path} ${state}`]);
+    const asked = await tools.call("storybloq_issue_update", { id: "ISS-001", impact: "changed again", commit: true });
+    expect(gitLines(asked.text)).toEqual([`Git: ${path} ${state}`, `Git: commit skipped (${path} already staged by another change)`]);
+  });
+
   it("commit: true never carries it, and does not use up the once", async () => {
     const { root } = await makeProjectRepo();
     const tools = captureTools(root);

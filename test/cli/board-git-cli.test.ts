@@ -180,8 +180,12 @@ describe("board write git state on the CLI (ISS-1107)", () => {
 
     it("a git add -N that hangs, in a hook that leaves a job with git's output behind: the command answers and ends (ISS-1560)", async () => {
       const { root } = await makeProjectRepo();
-      // Runs when git has written the index: after the mark was set, and again after it was taken back.
-      installHook(root, "post-index-change", "sleep 60 &\necho $! >> .git/jobs\necho $$ >> .git/jobs\nexec sleep 60");
+      const path = ".story/issues/ISS-001.json";
+      // Runs when git has written the index, and says what it finds: the mark was set, and then it was taken back.
+      installHook(root, "post-index-change", [
+        `if [ -n "$(git ls-files -- ${path})" ]; then echo marked; else echo not marked; fi >> .git/runs`,
+        "sleep 60 &", "echo $! >> .git/jobs", "echo $$ >> .git/jobs", "exec sleep 60",
+      ].join("\n"));
       let run: Run;
       try {
         run = boundedCli(30_000, root, "issue", "create", ...ISSUE, "--commit");
@@ -190,7 +194,7 @@ describe("board write git state on the CLI (ISS-1107)", () => {
         spawnSync("sh", ["-c", "kill $(cat .git/jobs)"], { cwd: root });
       }
       expect({ status: run.status, signal: run.signal }).toEqual({ status: 0, signal: null });
-      const path = ".story/issues/ISS-001.json";
+      expect(readFileSync(join(root, ".git", "runs"), "utf-8")).toBe("marked\nnot marked\n");
       expect(gitLines(run.stdout)).toEqual([
         `Git: ${path} untracked`,
         "Git: commit skipped (commit failed: timed out)",
@@ -206,7 +210,7 @@ describe("board write git state on the CLI (ISS-1107)", () => {
       expect(run.status).toBe(0);
       expect(json(run).data.gitCommit).toEqual([{
         repo: root, outcome: "verification_failed", sha: full(root),
-        reason: "HEAD changed .story/issues/ISS-001.json, extra.txt", paths: [".story/issues/ISS-001.json"],
+        reason: `commit ${full(root)} changed .story/issues/ISS-001.json, extra.txt`, paths: [".story/issues/ISS-001.json"],
       }]);
     });
 

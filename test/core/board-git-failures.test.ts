@@ -6,24 +6,28 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync, execSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 vi.mock("node:child_process", async (actual) => (await import("../helpers/git-stub.js")).withGitStubs(await actual()));
 
 import { expectStubsUsed, resetGitStubs, shortLimits, stubs, writingCommands, type GitStub } from "../helpers/git-stub.js";
+import { limitWhenHookHangs, marked } from "../helpers/board-commit.js";
 import { onEveryGit } from "../helpers/git-versions.js";
-import { boardUncommitted, renderBoardUncommitted, reportBoardWrite } from "../../src/core/board-git-state.js";
+import { boardUncommitted, renderBoardUncommitted, reportBoardWrite, runGitRaw } from "../../src/core/board-git-state.js";
 import { recordBoardTarget, recordCommittedTogether, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
 import { cleanupTempDirs, git, headSha, installHook, isolateGit, makeProjectRepo, porcelain } from "../mcp/board-git-fixtures.js";
 
 let restoreGit: () => void;
 beforeEach(() => {
   restoreGit = isolateGit();
+  // These rows pin what git says, so git says it in one language.
+  vi.stubEnv("LC_ALL", "C");
   resetGitStubs();
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   restoreGit();
   cleanupTempDirs();
   expectStubsUsed();
@@ -108,13 +112,14 @@ describe("board git failures (ISS-1107 round 1)", () => {
       const { root } = await makeProjectRepo();
       const before = headSha(root);
       stubs.list = [{ command, ...stub }];
-      shortLimits(2000, command);
+      // Only where no answer comes: a real git can need longer than a shortened limit.
+      if ("hang" in stub) shortLimits(2000, command);
       const report = await writeAndReport(root, true);
       // The commit happened: HEAD advanced by one and took exactly the note.
       const sha = headSha(root);
       expect(git(root, "rev-parse", "HEAD~1").trim()).toBe(before);
       expect(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").trim()).toBe(REL);
-      const reason = detail === null ? "HEAD changed no file" : `what commit ${sha} holds could not be read (${detail})`;
+      const reason = detail === null ? `commit ${sha} changed no file` : `what commit ${sha} holds could not be read (${detail})`;
       expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason, paths: [REL] }]);
       expect(report.lines).toEqual([`Git: ${REL} committed`, `Git: commit verification failed (${reason})`]);
       const text = report.lines.join("\n");
@@ -129,7 +134,7 @@ describe("board git failures (ISS-1107 round 1)", () => {
     stubs.list = [{ command: COMMIT, stderr: "scanning\nstill scanning\n", hang: "until asked" }];
     shortLimits(2000, COMMIT);
     const report = await writeAndReport(root, true);
-    expect(stubs.hits).toHaveLength(1);
+    expect(stubs.hits).toEqual([`commit --only -m docs(story): N-001 created -- ${REL}`]);
     expect(headSha(root)).toBe(before);
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL] }]);
     expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: timed out)", "Git: this call left nothing staged"]);
@@ -168,7 +173,7 @@ describe("board git failures (ISS-1107 round 1)", () => {
         stubs.list = [{ command: "add -N", hang: "for good" }];
         shortLimits(50, "add -N");
         const report = await writeAndReport(root, true);
-        const { index, line } = unknown(root, "git add -N has not ended, a mark may still appear");
+        const { index, line } = unknown(root, "git add -N was not seen to end, a mark may still appear");
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL], index }]);
         expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: timed out)", line]);
         expect(writingCommands()).toEqual([`add -N -- ${REL}`]);
@@ -183,7 +188,7 @@ describe("board git failures (ISS-1107 round 1)", () => {
         stubs.list = [{ command: "apply --cached", hang: "for good" }];
         shortLimits(50, "apply --cached");
         const report = await writeAndReport(root, true);
-        const { index, line } = unknown(root, "the take-back has not ended");
+        const { index, line } = unknown(root, "the take-back was not seen to end");
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL], index }]);
         expect(report.lines).toEqual([`Git: ${REL} marked for adding`, "Git: commit skipped (commit failed: no)", line]);
         expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit", "apply"]);
@@ -198,8 +203,8 @@ describe("board git failures (ISS-1107 round 1)", () => {
         stubs.list = [{ command: COMMIT, hang: "for good" }];
         shortLimits(50, COMMIT);
         const report = await writeAndReport(root, true);
-        const { index, line } = unknown(root, "git commit has not ended");
-        const reason = "whether a commit comes is not known: git commit did not end after it was killed (timed out)";
+        const { index, line } = unknown(root, "git commit was not seen to end");
+        const reason = "whether a commit comes is not known: git commit was not seen to end after its limit";
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL], index }]);
         expect(report.lines).toEqual([`Git: ${REL} marked for adding`, `Git: commit verification failed (${reason})`, line]);
         expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit"]);
@@ -227,8 +232,8 @@ describe("board git failures (ISS-1107 round 1)", () => {
         const report = await writeAndReport(root, true);
         const reason = why(failed);
         const fix = `git restore --staged -- ${REL}`;
-        const mark = `whether git made a commit is not known, and the index still holds this call's mark (git add -N, no content staged) at ${REL}. Look first, in ${root}: ${look}. Then: ${fix}`;
-        expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL], index: { notInStep: [REL], reason: mark, fix, look } }]);
+        const mark = `whether git made a commit is not known, and the index still holds a mark for adding (git add -N, no content staged) at ${REL}. Look first, in ${root}: ${look}. Then: ${fix}`;
+        expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL], index: { marks: [REL], reason: mark, fix, look } }]);
         expect(report.lines).toEqual([`Git: ${REL} marked for adding`, `Git: commit verification failed (${reason})`, `Git: ${mark}`]);
         expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit"]);
         execSync(fix, { cwd: root });
@@ -301,27 +306,29 @@ describe("board git failures (ISS-1107 round 1)", () => {
         const lookAtBoth = `git status --short -- ${REL} ${SECOND}`;
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL, SECOND], index: { unknown: [REL, SECOND], reason, look: lookAtBoth } }]);
         expect(report.lines.at(-1)).toBe(`Git: whether a mark for adding (git add -N) is still there is not known for ${REL}, ${SECOND}: ${reason}. To look, in ${root} run: ${lookAtBoth}`);
+        expect([marked(root), staged(root)], "both marks are still there").toEqual([[REL, SECOND], []]);
+        expect([REL, SECOND].map((rel) => readFileSync(join(root, rel), "utf-8"))).toEqual(["new\n", "new\n"]);
         expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit"]);
       });
 
       onEveryGit(() => {
-        it("another writer stages one of them right before the take-back: git refuses it whole, their entry stays, and the command takes away the other mark", async () => {
+        it.each<readonly [string, string]>([[REL, SECOND], [SECOND, REL]])("another writer stages %s right before the take-back: git refuses it whole, their entry stays, and the command takes away the other mark", async (byThem, ours) => {
           const { root } = await makeProjectRepo();
           let theirs = "";
-          stubs.meanwhile = [{ command: "apply --cached", before: () => { git(root, "add", REL); theirs = entry(root, REL); } }];
+          stubs.meanwhile = [{ command: "apply --cached", before: () => { git(root, "add", byThem); theirs = entry(root, byThem); } }];
           const report = await refusedForTwo(root);
           const { index, ...outcome } = report.gitCommit![0]!;
           expect(outcome).toEqual({ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL, SECOND] });
           expect(index).toEqual({
-            marks: [SECOND], reason: expect.stringMatching(/^taking the mark back failed \(error: /), fix: `git rm --cached -q -- ${SECOND}`, look: `git status --short -- ${SECOND}`,
+            marks: [ours], reason: expect.stringMatching(/^taking the mark back failed \(error: /), fix: `git restore --staged -- ${ours}`, look: `git status --short -- ${ours}`,
           });
           expect(report.lines.at(-1)).toBe(
-            `Git: still marked for adding (git add -N, no content staged): ${SECOND}; ${index!.reason}. While a mark is there, git stash fails and git commit -a takes the file. In ${root} run: ${index!.fix}`);
+            `Git: still marked for adding (git add -N, no content staged): ${ours}; ${index!.reason}. While a mark is there, git stash fails and git commit -a takes the file. Look first, in ${root}: ${index!.look}. Then: ${index!.fix}`);
           expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit", "apply"]);
-          expect(porcelain(root, REL, SECOND)).toEqual([`A  ${REL}`, ` A ${SECOND}`]);
+          expect(porcelain(root, REL, SECOND)).toEqual([REL, SECOND].map((rel) => `${rel === ours ? " A" : "A "} ${rel}`));
           execSync(index!.fix!, { cwd: root });
-          expect(porcelain(root, REL, SECOND)).toEqual([`A  ${REL}`, `?? ${SECOND}`]);
-          expect(entry(root, REL)).toBe(theirs);
+          expect(porcelain(root, REL, SECOND)).toEqual([`A  ${byThem}`, `?? ${ours}`]);
+          expect(entry(root, byThem)).toBe(theirs);
         });
       });
     });
@@ -363,6 +370,35 @@ describe("board git failures (ISS-1107 round 1)", () => {
     expect(report.lines).toEqual([`Git: ${REL} no git (not a repository)`]);
     expect(await boardUncommitted(root)).toEqual({ available: false, reason: "not a repository" });
   });
+});
+
+describe("the helpers of the rows on the commit option (ISS-1560)", () => {
+  it("a real command that fails beneath a stub fails the row, with git's words, unless the row wants it so", async () => {
+    const { root } = await makeProjectRepo();
+    const ask = () => runGitRaw(root, ["cat-file", "-e", "no-such-object"]);
+    stubs.list = [{ command: "cat-file", stdout: (real) => real }];
+    await ask();
+    expect(stubs.failed).toEqual([expect.stringMatching(/^git cat-file -e no-such-object: .*no-such-object/)]);
+    expect(expectStubsUsed).toThrow("real commands that failed beneath a stub");
+    stubs.failed = [];
+    stubs.list = [{ command: "cat-file", stdout: (real) => real, code: 128, reallyFails: true }];
+    expect((await ask()).code).toBe(128);
+  });
+
+  it("the limit of a command whose hook hangs is over once: before that a timer has its own end, and after it every timer has", async () => {
+    const { root } = await makeProjectRepo();
+    const [limit, real] = [1000, globalThis.setTimeout];
+    limitWhenHookHangs(root, limit);
+    /** When a timer of that length comes. */
+    const comes = () => new Promise<string>((done) => {
+      const start = performance.now();
+      setTimeout(() => done(performance.now() - start < limit / 2 ? "at once" : "at its own end"), limit);
+      real(() => done("never"), 10 * limit);
+    });
+    expect(await comes(), "no hook hangs").toBe("at its own end");
+    writeFileSync(join(root, ".git", "ran"), "");
+    expect([await comes(), await comes()], "the hook hangs, and the next command").toEqual(["at once", "at its own end"]);
+  }, 30_000);
 });
 
 describe("files that are only right together, when git fails or a file changes on the way (ISS-1561)", () => {

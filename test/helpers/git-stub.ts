@@ -25,6 +25,8 @@ export interface GitStub {
   readonly hang?: "until asked" | "until killed" | "for good";
   /** Does the real work before it answers or hangs. */
   readonly really?: boolean;
+  /** The real command beneath ends with an error, and the row wants it so. Else that error fails the row. */
+  readonly reallyFails?: boolean;
   /** How many of these commands run for real first. */
   readonly skip?: number;
   /** How many are answered; the ones after that run for real. */
@@ -54,6 +56,8 @@ export const stubs = {
   /** The commands that a stub answered. */
   hits: [] as string[],
   calls: [] as GitCall[],
+  /** What git said where a real command beneath a stub failed: the row then builds on something that did not happen. */
+  failed: [] as string[],
 };
 const used = new Set<GitStub | Meanwhile>();
 
@@ -63,11 +67,13 @@ export function resetGitStubs(): void {
   stubs.log = [];
   stubs.hits = [];
   stubs.calls = [];
+  stubs.failed = [];
   used.clear();
 }
 
-/** A stub that answered nothing, or a step that never came, proves nothing about the row. */
+/** A stub that answered nothing, a step that never came, or a real command that failed beneath a stub proves nothing about the row. */
 export function expectStubsUsed(): void {
+  expect(stubs.failed, "real commands that failed beneath a stub").toEqual([]);
   expect([...stubs.list, ...stubs.meanwhile].filter((s) => !used.has(s)).map((s) => s.command), "stubs and steps that no git command met").toEqual([]);
 }
 
@@ -93,7 +99,7 @@ export function shortLimits(endWait: number, command: string): void {
 }
 
 /** The child process of a command that the row answers. `given` collects what the code under test writes to it. */
-function answer(stub: GitStub, command: string, given: Buffer[], run: () => string): EventEmitter {
+function answer(stub: GitStub, command: string, given: Buffer[], run: (mayFail?: boolean) => string): EventEmitter {
   const { hang } = stub;
   const stdin = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
@@ -117,7 +123,14 @@ function answer(stub: GitStub, command: string, given: Buffer[], run: () => stri
   });
   stdin.on("data", (chunk: Buffer) => given.push(chunk));
   stdin.on("end", () => {
-    const real = stub.really || typeof stub.stdout === "function" ? run() : "";
+    let real = "";
+    try {
+      if (stub.really || typeof stub.stdout === "function") real = run(stub.reallyFails);
+    } catch (error) {
+      stubs.failed.push((error as Error).message);
+      child.emit("error", error);
+      return;
+    }
     const text = typeof stub.stdout === "function" ? stub.stdout(real) : stub.stdout ?? "";
     if (hang) {
       child.stdout.write(text);
@@ -139,7 +152,11 @@ export function withGitStubs(actual: typeof ChildProcess): typeof ChildProcess {
       const [, words, options] = args as unknown as [string, string[], ChildProcess.SpawnOptions];
       const command = words.filter((a) => a !== "--literal-pathspecs").join(" ");
       const given: Buffer[] = [];
-      const run = () => actual.spawnSync("git", words, { cwd: options.cwd, env: options.env, input: Buffer.concat(given), encoding: "utf-8" }).stdout;
+      const run = (mayFail = false): string => {
+        const { error, status, signal, stdout, stderr } = actual.spawnSync("git", words, { cwd: options.cwd, env: options.env, input: Buffer.concat(given), encoding: "utf-8" });
+        if (!mayFail && (error !== undefined || status !== 0)) throw new Error(`git ${command}: ${error?.message ?? (stderr.trim() || `ended with ${status ?? signal}`)}`);
+        return stdout;
+      };
       stubs.calls.push({ command, env: options.env ?? {}, late: () => void run() });
       // The most exact one: "rev-parse --show-toplevel --show-prefix" before "rev-parse --show-toplevel".
       const stub = [...stubs.list].sort((a, b) => b.command.length - a.command.length).find((s) => {

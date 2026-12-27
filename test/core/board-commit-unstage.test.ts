@@ -18,8 +18,12 @@ import { CLEAN, commitFile, HANG, limitWhenHookHangs, marked, REFUSE, runs, stag
 import { onEveryGit } from "../helpers/git-versions.js";
 
 let restoreGit: () => void;
-beforeEach(() => { restoreGit = isolateGit(); });
-afterEach(() => { vi.restoreAllMocks(); restoreGit(); cleanupTempDirs(); });
+beforeEach(() => {
+  restoreGit = isolateGit();
+  // These rows pin what git says, so git says it in one language.
+  vi.stubEnv("LC_ALL", "C");
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); restoreGit(); cleanupTempDirs(); });
 
 const REL = ".story/issues/ISS-001.json";
 const OTHER = ".story/issues/ISS-002.json";
@@ -149,11 +153,11 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
     expect(outcome).toBe("skipped");
     const word = `'.story/issues/it'\\''s one.json'`;
     expect(index).toEqual({
-      marks: [rel], reason: expect.stringMatching(/^taking the mark back failed \(.*index\.lock/), fix: `git rm --cached -q -- ${word}`, look: `git status --short -- ${word}`,
+      marks: [rel], reason: expect.stringMatching(/^taking the mark back failed \(.*index\.lock/), fix: `git restore --staged -- ${word}`, look: `git status --short -- ${word}`,
     });
     // What the hook printed comes after it.
     expect(report.lines[2]).toBe(
-      `Git: still marked for adding (git add -N, no content staged): ${rel}; ${index!.reason}. While a mark is there, git stash fails and git commit -a takes the file. In ${root} run: ${index!.fix}`);
+      `Git: still marked for adding (git add -N, no content staged): ${rel}; ${index!.reason}. While a mark is there, git stash fails and git commit -a takes the file. Look first, in ${root}: ${index!.look}. Then: ${index!.fix}`);
     expect(report.lines).not.toContain(CLEAN);
     execSync(index!.fix!, { cwd: root });
     expect(porcelain(root, rel)).toEqual([`?? "${rel}"`]);
@@ -164,10 +168,17 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
     const { root } = await makeProjectRepo({ commit });
     writeFileSync(join(root, MATCHED), "theirs\n");
     git(root, "add", MATCHED);
+    const theirs = git(root, "ls-files", "-s", "--", MATCHED);
     const report = await refusedAndStuck(root, join(root, GLOB));
     expect([marked(root), staged(root)]).toEqual([[GLOB], [MATCHED]]);
-    execSync(report.gitCommit![0]!.index!.fix!, { cwd: root });
+    const { fix } = report.gitCommit![0]!.index!;
+    // `git restore` needs a first commit.
+    expect(fix).toBe(`git --literal-pathspecs ${commit ? "restore --staged" : "rm --cached -q"} -- '${GLOB}'`);
+    execSync(fix!, { cwd: root });
     expect([marked(root), staged(root)]).toEqual([[], [MATCHED]]);
+    expect(git(root, "ls-files", "-s", "--", MATCHED), "their entry, byte for byte").toBe(theirs);
+    expect(git(root, "status", "--porcelain=v1", "-z", "-uall").split("\0")).toContain(`?? ${GLOB}`);
+    expect([GLOB, MATCHED].map((rel) => readFileSync(join(root, rel), "utf-8"))).toEqual(["one\n", "theirs\n"]);
   });
 
   it("a commit that times out: git lets go of its lock, nothing is staged, and the next write commits", async () => {
@@ -194,7 +205,7 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
     const { index, ...outcome } = report.gitCommit![0]!;
     expect(outcome).toEqual({ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL] });
     expect(index).toEqual({
-      marks: [REL], reason: expect.stringMatching(/^taking the mark back failed \(.*index\.lock/), fix: `git rm --cached -q -- ${REL}`, look: `git status --short -- ${REL}`, lock,
+      marks: [REL], reason: expect.stringMatching(/^taking the mark back failed \(.*index\.lock/), fix: `git restore --staged -- ${REL}`, look: `git status --short -- ${REL}`, lock,
     });
     expect(report.lines).toEqual([
       `Git: ${REL} marked for adding`, "Git: commit skipped (commit failed: timed out)",
@@ -233,9 +244,9 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
 
       /** The notice, word for word: what is known, the look first, and one command. */
       const outOfStep = (root: string, sha: string) => ({
-        notInStep: [REL], look: `git status --short -- ${REL}`, fix: `git restore --staged --source=${sha} -- ${REL}`,
+        notInStep: [REL], look: `git status --short -- ${REL}`, fix: `git restore --staged -- ${REL}`,
         reason: `git made commit ${sha} and then failed. Its index does not match that commit for one or more of ${REL}: it may still hold the state from before the commit, and a plain git commit would then undo the commit for them. `
-          + `Look first, in ${root}: git status --short -- ${REL}. If nothing was staged there on purpose: git restore --staged --source=${sha} -- ${REL}`,
+          + `Look first, in ${root}: git status --short -- ${REL}. If nothing was staged there on purpose, this puts the entries in step with HEAD: git restore --staged -- ${REL}`,
       });
 
       it.each([
@@ -252,7 +263,7 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
         const rewritten = content !== "one\n";
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [REL], note, ...(rewritten ? { differs: [REL] } : {}), index }]);
         expect(report.lines).toEqual([
-          `Git: ${REL} marked for adding`, `Git: committed ${sha}`, `Git: ${note}`,
+          `Git: ${REL} staged deletion, marked for adding`, `Git: committed ${sha}`, `Git: ${note}`,
           ...(rewritten ? [`Git: the commit holds other content than this call recorded at ${REL}`] : []),
           `Git: ${index.reason}`,
         ]);
@@ -266,12 +277,27 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
         installHook(root, "pre-commit", `${NO_LOCK}\necho made > made.txt\ngit add made.txt`);
         const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
         expect(headFiles(root)).toEqual([REL, "made.txt"]);
-        const reason = `HEAD changed ${REL}, made.txt`;
+        const reason = `commit ${headSha(root)} changed ${REL}, made.txt`;
         const index = outOfStep(root, headSha(root));
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason, paths: [REL], index }]);
-        expect(report.lines).toEqual([`Git: ${REL} marked for adding`, `Git: commit verification failed (${reason})`, `Git: ${index.reason}`]);
+        expect(report.lines).toEqual([`Git: ${REL} staged deletion, marked for adding`, `Git: commit verification failed (${reason})`, `Git: ${index.reason}`]);
       });
     });
+
+    /** What the reply has when another writer committed the file and the index holds no entry for it. */
+    const deletion = (root: string) => {
+      const [look, fix] = [`git status --short -- ${REL}`, `git restore --staged -- ${REL}`];
+      const reason = `HEAD is now ${headSha(root)} and holds ${REL}. The index holds no content there, so a plain git commit would delete what HEAD holds. Look first, in ${root}: ${look}. Then: ${fix}`;
+      return { notInStep: [REL], reason, fix, look };
+    };
+    /** A plain commit would delete what they committed; after the command of the reply it does not. */
+    function expectKept(root: string, fix: string): void {
+      expect(git(root, "diff", "--cached", "--name-status").trim()).toBe(`D\t${REL}`);
+      execSync(fix, { cwd: root });
+      removeHook(root);
+      git(root, "commit", "-q", "--allow-empty", "-m", "the next one");
+      expect(git(root, "show", `HEAD:${REL}`)).toBe("theirs\n");
+    }
 
     it.each([true, false])("another writer commits the same file while our hook runs: git gives up, the index is as it was, and their commit is not called ours (a first commit: %s)", async (commit) => {
       const { root } = await makeProjectRepo({ commit });
@@ -281,7 +307,10 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
       expect(git(root, "show", `HEAD:${REL}`)).toBe("theirs\n");
       expect(indexEntries(root)).toEqual(before);
       expect(readFileSync(join(root, REL), "utf-8")).toBe("ours\n");
-      expect(report.lines).toEqual([`Git: ${REL} untracked`, expect.stringMatching(/^Git: commit skipped \(commit failed: fatal: cannot lock ref 'HEAD': /), CLEAN]);
+      const index = deletion(root);
+      expect(report.gitCommit![0]!.index).toEqual(index);
+      expect(report.lines).toEqual([`Git: ${REL} staged deletion, untracked`, expect.stringMatching(/^Git: commit skipped \(commit failed: fatal: cannot lock ref 'HEAD': /), `Git: ${index.reason}`]);
+      expectKept(root, index.fix);
     });
 
     it("our hook refuses after another writer committed the same text: a refusal, and not our commit", async () => {
@@ -290,9 +319,11 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
       installHook(root, "pre-commit", `(${theirCommit(REL)})\n${REFUSE}`);
       const report = await writeAndCommit({ [join(root, REL)]: "theirs\n" });
       expect(git(root, "show", `HEAD:${REL}`)).toBe("theirs\n");
-      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL] }]);
-      expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: no)", CLEAN]);
+      const index = deletion(root);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL], index }]);
+      expect(report.lines).toEqual([`Git: ${REL} staged deletion, untracked`, "Git: commit skipped (commit failed: no)", `Git: ${index.reason}`]);
       expect(indexEntries(root)).toEqual(before);
+      expectKept(root, index.fix);
     });
 
     it.each([
@@ -305,10 +336,14 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
       limitWhenHookHangs(root);
       const report = await writeAndCommit({ [join(root, REL)]: "ours\n" });
       expect(git(root, "rev-parse", "HEAD^").trim(), "they committed").toBe(parent);
-      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL] }]);
-      expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: timed out)", CLEAN]);
+      const index = theirs === REL ? deletion(root) : undefined;
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL], ...(index ? { index } : {}) }]);
+      expect(report.lines).toEqual([
+        `Git: ${REL} ${index ? "staged deletion, untracked" : "untracked"}`, "Git: commit skipped (commit failed: timed out)", index ? `Git: ${index.reason}` : CLEAN,
+      ]);
       expect(indexEntries(root)).toEqual(before);
       expect(readFileSync(join(root, REL), "utf-8")).toBe("ours\n");
+      if (index) expectKept(root, index.fix);
     });
   });
 
@@ -332,18 +367,5 @@ describe("the index after a board commit that did not happen (ISS-1560)", () => 
     expect(report.lines.at(-1)).toBe(CLEAN);
     expect(indexEntries(root)).toEqual(before);
     expect(existsSync(lock)).toBe(true);
-  });
-
-  it("git marks one file, and fails on the next: that mark is taken back", async () => {
-    const { root } = await makeProjectRepo();
-    const before = indexEntries(root);
-    // Git does not mark a path outside a sparse checkout; it marks the others, and fails.
-    const outside = ".story/notes/N-001.json";
-    git(root, "config", "core.sparseCheckout", "true");
-    writeFileSync(join(root, ".git", "info", "sparse-checkout"), "/*\n!/.story/notes/\n");
-    const report = await writeAndCommit({ [join(root, REL)]: "one\n", [join(root, outside)]: "two\n" });
-    expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: The following paths and/or pathspecs matched paths that exist", paths: [REL, outside] }]);
-    expect(report.lines.slice(2)).toEqual([expect.stringMatching(/^Git: commit skipped /), CLEAN]);
-    expect(indexEntries(root)).toEqual(before);
   });
 });

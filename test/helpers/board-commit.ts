@@ -17,9 +17,9 @@ export const HANG = "echo ran >> .git/ran\nexec sleep 6";
 export const runs = (root: string) => readFileSync(join(root, ".git", "ran"), "utf-8").split("\n").filter(Boolean).length;
 
 export const staged = (root: string) => git(root, "diff", "--cached", "--name-only").split("\n").filter(Boolean);
-/** The files that are only marked for adding (`git add -N`): git knows the path and holds no content for it. */
+/** The files that are only marked for adding (`git add -N`): git knows the path and holds no content for it, whether HEAD holds the file or not. */
 export const marked = (root: string) =>
-  git(root, "status", "--porcelain=v1", "-z", "-uall").split("\0").filter((row) => row.startsWith(" A ")).map((row) => row.slice(3));
+  git(root, "status", "--porcelain=v1", "-z", "-uall", "--no-renames").split("\0").filter((row) => /^(?: A|DA) /.test(row)).map((row) => row.slice(3));
 
 /** Writes (null: deletes) the files of a board and reports them with the commit option. */
 export async function writeAndCommit(files: Record<string, string | null>) {
@@ -43,16 +43,18 @@ export function commitFile(root: string, rel: string, text: string): void {
 
 /**
  * The limit of one git command (the commit's own two minutes, or `limit`) is
- * over as soon as the hook hangs, once, and no other limit is touched.
+ * over as soon as the hook hangs, once. Until then a timer of that length still
+ * has its own end, and after it the real timers are back.
  */
 export function limitWhenHookHangs(root: string, limit = 120_000, marker = join(root, ".git", "ran")): void {
   const real = globalThis.setTimeout;
   let over = false;
   vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
-    if (ms !== limit) return real(fn, ms);
+    if (ms !== limit || over) return real(fn, ms);
+    const end = performance.now() + limit;
     const poll = setInterval(() => {
-      if (over || !existsSync(marker)) return;
-      over = true;
+      over = existsSync(marker);
+      if (!over && performance.now() < end) return;
       clearInterval(poll);
       fn();
     }, 20);

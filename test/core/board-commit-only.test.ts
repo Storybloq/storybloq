@@ -28,6 +28,8 @@ vi.setConfig({ testTimeout: 30_000 });
 let restoreGit: () => void;
 beforeEach(() => {
   restoreGit = isolateGit();
+  // These rows pin what git says, so git says it in one language.
+  vi.stubEnv("LC_ALL", "C");
   resetGitStubs();
 });
 afterEach(() => {
@@ -51,6 +53,7 @@ const AGAIN = "rev-parse --verify -q HEAD";
 const NO_LOCK = "rm .git/index.lock";
 const FAILED = "fatal: repository has been updated, but unable to write";
 const FALLBACK = "the branch's record could not be used; HEAD was taken as this call's commit";
+const HOOKS_UNKNOWN = "whether hooks of this repository moved the branch during the commit is not known: its record was not read back to the entry from before";
 const failedAfter = (why: string) => `the commit is there, but the git command failed (${why}); a hook that runs after a commit may not have run to its end`;
 
 const entry = (root: string, rel: string) => git(root, "ls-files", "-s", "--", rel);
@@ -74,28 +77,33 @@ function commitTheirs(root: string, rel: string, text: string): string {
 /** The entries of the branch's record that carry a call's label, newest first, as "<commit> <text>". */
 const ownRecord = (root: string, branch = "main") =>
   git(root, "reflog", "show", "--format=%H %gs", `refs/heads/${branch}`, "--").split("\n").filter((line) => /^[0-9a-f]+ commit \(storybloq [0-9a-f]{16}\)/.test(line));
+/** The branch's record has one entry of a call: HEAD's commit, the label, and the commit's subject after it. */
+function expectOwnRecord(root: string): void {
+  expect(ownRecord(root)).toEqual([expect.stringMatching(/^[0-9a-f]+ commit \(storybloq [0-9a-f]{16}\): /)]);
+  expect(ownRecord(root)[0]!.replace(/ commit \(storybloq [0-9a-f]+\): /, " ")).toBe(`${headSha(root)} ${git(root, "log", "-1", "--format=%s").trim()}`);
+}
 /** What the reply says of a mark that stays beside a commit that is not known. */
 function besideMark(root: string, known: string, fix?: string) {
   const look = `git status --short -- ${REL}`;
-  const reason = `${known}, and the index still holds this call's mark (git add -N, no content staged) at ${REL}. Look first, in ${root}: ${look}${fix === undefined ? "" : `. Then: ${fix}`}`;
-  return { notInStep: [REL], reason, look, ...(fix === undefined ? {} : { fix }) };
+  const reason = `${known}, and the index still holds a mark for adding (git add -N, no content staged) at ${REL}. Look first, in ${root}: ${look}${fix === undefined ? "" : `. Then: ${fix}`}`;
+  return { marks: [REL], reason, look, ...(fix === undefined ? {} : { fix }) };
 }
 const GONE = "the file is gone, and a tracked empty file that was deleted reads the same";
+const FOLDER = "the path is a folder now, entries under it are marked for adding, and whose they are is not known";
+/** A hook that writes down what it finds staged, in the index that git gives it and in the repository's own, and refuses. */
+const SEES = [
+  "git diff --cached --name-only > .git/given",
+  'GIT_INDEX_FILE="$(git rev-parse --git-dir)/index" git diff --cached --name-only > .git/own',
+  REFUSE,
+].join("\n");
+const seen = (root: string) => ["given", "own"].map((name) => readFileSync(join(root, ".git", name), "utf-8"));
 /** Runs the command that a reply line ends with, copied from the line as it is printed. */
 function runPrinted(root: string, lines: readonly string[]): void {
-  const command = lines.map((line) => / Then: (.+)$/.exec(line)?.[1]).find((c) => c !== undefined);
+  const command = lines.map((line) => /(?: Then| in step with HEAD): (.+)$/.exec(line)?.[1]).find((c) => c !== undefined);
   execSync(command!, { cwd: root, stdio: "pipe" });
 }
 
 describe("git refuses the commit: the index is as it was, and no content was ever staged", () => {
-  /** What the hook finds staged: in the index that git gives it, and in the repository's own. */
-  const SEES = [
-    "git diff --cached --name-only > .git/given",
-    'GIT_INDEX_FILE="$(git rev-parse --git-dir)/index" git diff --cached --name-only > .git/own',
-    REFUSE,
-  ].join("\n");
-  const seen = (root: string) => ["given", "own"].map((name) => readFileSync(join(root, ".git", name), "utf-8"));
-
   onEveryGit(() => {
     it("a tracked file: the index file is byte for byte the one before", async () => {
       const { root } = await makeProjectRepo();
@@ -229,6 +237,33 @@ describe("before the commit", () => {
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [OTHER, REL] }]);
     expect(headFiles(root)).toEqual([REL, OTHER]);
     expect(porcelain(root)).toEqual([]);
+  });
+
+  it("git refuses the mark in another language: its words are passed on as they are", async () => {
+    const { root } = await makeProjectRepo();
+    const words = "Schwerwiegend: der Index ist gesperrt";
+    stubs.list = [{ command: "add -N", code: 128, stderr: `${words}\n` }];
+    const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+    expect(report.gitCommit).toEqual(skipped(root, `commit failed: ${words}`));
+    expect(report.lines).toEqual([`Git: ${REL} untracked`, `Git: commit skipped (commit failed: ${words})`, CLEAN]);
+  });
+
+  it("another writer puts a folder in the file's place right before the mark, so git marks what is in it: the reply says so, and that mark stays", async () => {
+    const { root } = await makeProjectRepo();
+    const theirs = `${REL}/theirs`;
+    stubs.meanwhile = [{
+      command: "add -N",
+      before: () => {
+        rmSync(join(root, REL));
+        mkdirSync(join(root, REL));
+        writeFileSync(join(root, theirs), "theirs\n");
+      },
+    }];
+    const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+    const look = `git status --short -- ${REL}`;
+    expect(report.gitCommit).toEqual([{ ...skipped(root, `${REL} is not a regular file`)[0], index: { unknown: [REL], reason: FOLDER, look } }]);
+    expect(verbs()).toEqual(["add"]);
+    expect(marked(root)).toEqual([theirs]);
   });
 
   it.each(["sha1", "sha256"])("a new file that is deleted after its mark (a %s repository): the mark is told as not known, and not taken back", async (format) => {
@@ -420,9 +455,102 @@ describe("a refusal takes the mark back, and nothing that holds content", () => 
       },
     }];
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
-    expect(report.gitCommit).toEqual(skipped(root, "commit failed: no"));
+    const look = `git status --short -- ${REL}`;
+    expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no")[0], index: { unknown: [REL], reason: FOLDER, look } }]);
+    expect(report.lines.at(-1)).toBe(`Git: whether a mark for adding (git add -N) is still there is not known for ${REL}: ${FOLDER}. To look, in ${root} run: ${look}`);
     expect(verbs()).toEqual(["add", "commit"]);
     expect(marked(root)).toEqual([`${REL}/theirs`]);
+  });
+
+  onEveryGit(() => {
+    it("git marks one file, and fails on the next: the first mark was set, and is taken back", async () => {
+      const { root } = await makeProjectRepo();
+      const before = indexEntries(root);
+      // Git does not mark a path outside a sparse checkout; it marks the others, and fails.
+      const outside = ".story/notes/N-001.json";
+      git(root, "config", "core.sparseCheckout", "true");
+      mkdirSync(join(root, ".git", "info"), { recursive: true });
+      writeFileSync(join(root, ".git", "info", "sparse-checkout"), "/*\n!/.story/notes/\n");
+      let between: unknown;
+      stubs.meanwhile = [{ command: "add -N", after: () => { between = [marked(root), staged(root)]; } }];
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n", [join(root, outside)]: "two\n" });
+      expect(between, "what git add -N left when it failed").toEqual([[REL], []]);
+      expect(verbs()).toEqual(["add", "apply"]);
+      expect(report.gitCommit).toEqual(skipped(root, "commit failed: The following paths and/or pathspecs matched paths that exist", [REL, outside]));
+      expect(report.lines.slice(2)).toEqual([expect.stringMatching(/^Git: commit skipped /), CLEAN]);
+      expect(indexEntries(root)).toEqual(before);
+    });
+  });
+
+  describe("the last read of a take-back: whether HEAD holds a file that the index holds no content for", () => {
+    const look = `git status --short -- ${REL}`;
+    const NOT_APPLIED: GitStub = { command: "apply --cached", code: 1, stderr: "error: no\n" };
+
+    it.each<readonly [string, GitStub, string]>([
+      ["HEAD cannot be read", { command: AGAIN, code: 128, stderr: "fatal: bad object HEAD\n", skip: 1 }, "HEAD could not be read (fatal: bad object HEAD)"],
+      ["the index cannot be compared with HEAD", { command: "diff-index --cached --raw", code: 128, stderr: "fatal: no\n" }, "the index could not be compared with HEAD (fatal: no)"],
+      ["that comparison times out", { command: "diff-index --cached --raw", hang: "until asked" }, "the index could not be compared with HEAD (timed out)"],
+      ["that comparison is cut", { command: "diff-index --cached --raw", stdout: ":000000 100644 0000" }, "the index could not be compared with HEAD (its answer is not whole)"],
+    ])("%s: the mark is gone, and the reply says what is not known", async (_, stub, reason) => {
+      const { root } = await makeProjectRepo();
+      const before = indexEntries(root);
+      installHook(root, "pre-commit", REFUSE);
+      stubs.list = [stub];
+      if (stub.hang) shortLimits(2000, stub.command);
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+      expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no")[0], index: { unknown: [REL], reason, look } }]);
+      expect(report.lines).toEqual([
+        `Git: ${REL} untracked`, "Git: commit skipped (commit failed: no)",
+        `Git: whether HEAD holds ${REL} now and the index does not is not known: ${reason}. To look, in ${root} run: ${look}`,
+      ]);
+      expect(indexEntries(root)).toEqual(before);
+    });
+
+    onEveryGit(() => {
+      it.each<readonly [string, (root: string) => void]>([
+        ["the same file", (root) => installHook(root, "pre-commit", `(${theirCommit(REL)})\n${REFUSE}`)],
+        // Git's comparison does not show a mark at a path whose committed file is empty.
+        ["an empty file there", (root) => {
+          installHook(root, "pre-commit", REFUSE);
+          stubs.meanwhile = [{ command: COMMIT, after: () => void commitTheirs(root, REL, "") }];
+        }],
+      ])("another writer committed %s, and the mark cannot be taken back: one notice, that of the staged deletion, and its command leaves nothing staged", async (_, step) => {
+        const { root } = await makeProjectRepo();
+        step(root);
+        stubs.list = [NOT_APPLIED];
+        const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+        const fix = `git restore --staged -- ${REL}`;
+        const reason = `HEAD is now ${headSha(root)} and holds ${REL}. The index holds no content there, so a plain git commit would delete what HEAD holds. Look first, in ${root}: ${look}. Then: ${fix}`;
+        expect(marked(root)).toEqual([REL]);
+        expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no")[0], index: { notInStep: [REL], reason, fix, look } }]);
+        expect(report.lines).toEqual([`Git: ${REL} staged deletion, marked for adding`, "Git: commit skipped (commit failed: no)", `Git: ${reason}`]);
+        runPrinted(root, report.lines);
+        expect([staged(root), porcelain(root, REL)]).toEqual([[], [` M ${REL}`]]);
+      });
+    });
+
+    it("another writer committed one of two files, and no mark can be taken back: two notices, both reasons, one look and one command for both", async () => {
+      const { root } = await makeProjectRepo();
+      installHook(root, "pre-commit", `(${theirCommit(REL)})\n${REFUSE}`);
+      stubs.list = [NOT_APPLIED];
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n", [join(root, OTHER)]: "two\n" });
+      const { index } = report.gitCommit![0]!;
+      expect(index).toMatchObject({ notInStep: [REL], marks: [OTHER], fix: `git restore --staged -- ${REL} ${OTHER}`, look: `git status --short -- ${REL} ${OTHER}` });
+      expect(index!.reason).toContain("; taking the mark back failed (error: no)");
+      execSync(index!.fix!, { cwd: root });
+      expect([staged(root), porcelain(root, REL, OTHER)]).toEqual([[], [` M ${REL}`, `?? ${OTHER}`]]);
+    });
+
+    it("a mark stays in a repository that had no first commit, and HEAD cannot be read: the look alone, and no command", async () => {
+      const { root } = await makeProjectRepo({ commit: false });
+      installHook(root, "pre-commit", REFUSE);
+      stubs.list = [NOT_APPLIED, { command: AGAIN, code: 128, stderr: "fatal: bad object HEAD\n", skip: 2 }];
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+      const reason = "taking the mark back failed (error: no)";
+      expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no")[0], index: { marks: [REL], reason, look } }]);
+      expect(report.lines.at(-1)).toBe(
+        `Git: still marked for adding (git add -N, no content staged): ${REL}; ${reason}. While a mark is there, git stash fails and git commit -a takes the file. Look first, in ${root}: ${look}`);
+    });
   });
 
   it("one mark is taken back, and the other file is gone: the reply names the one that nobody can say", async () => {
@@ -441,24 +569,26 @@ describe("a refusal takes the mark back, and nothing that holds content", () => 
     stubs.list = [{ command: "apply --cached", code: 1, stderr: "error: no\n" }];
     const report = await writeAndCommit({ [join(root, REL)]: "one\n", [join(root, OTHER)]: "two\n" });
     const stays = "taking the mark back failed (error: no)";
-    const [fix, look] = [`git rm --cached -q -- ${REL}`, `git status --short -- ${REL} ${OTHER}`];
+    const [fix, look] = [`git restore --staged -- ${REL}`, `git status --short -- ${REL} ${OTHER}`];
     const index = { marks: [REL], unknown: [OTHER], reason: `${stays}; ${GONE}`, fix, look };
     expect(report.gitCommit).toEqual([{ ...skipped(root, "commit failed: no", [REL, OTHER])[0], index }]);
     expect(report.lines.slice(-2)).toEqual([
-      `Git: still marked for adding (git add -N, no content staged): ${REL}; ${stays}. While a mark is there, git stash fails and git commit -a takes the file. In ${root} run: ${fix}`,
+      `Git: still marked for adding (git add -N, no content staged): ${REL}; ${stays}. While a mark is there, git stash fails and git commit -a takes the file. Look first, in ${root}: git status --short -- ${REL}. Then: ${fix}`,
       `Git: whether a mark for adding (git add -N) is still there is not known for ${OTHER}: ${GONE}. To look, in ${root} run: git status --short -- ${OTHER}`,
     ]);
   });
 
-  it.each<readonly [string, string, (root: string) => void]>([
-    ["a real empty file that another writer stages between that look and the take-back", "apply --cached", (root) => void stage(root, REL, "")],
-    ["a mark that another writer set before ours", "add -N", (root) => void git(root, "add", "-N", REL)],
-  ])("a limit, because an entry without content has no owner: %s goes too", async (_, command, theirs) => {
+  it.each<readonly [string, string, (root: string) => void, readonly [string[], string[]]]>([
+    ["a real empty file that another writer stages between that look and the take-back", "apply --cached", (root) => void stage(root, REL, ""), [[], [REL]]],
+    ["a mark that another writer set before ours", "add -N", (root) => void git(root, "add", "-N", REL), [[REL], []]],
+  ])("a limit, because an entry without content has no owner: %s goes too", async (_, command, theirs, theirEntry) => {
     const { root } = await makeProjectRepo();
     const before = indexEntries(root);
     installHook(root, "pre-commit", REFUSE);
-    stubs.meanwhile = [{ command, before: () => theirs(root) }];
+    let found: unknown;
+    stubs.meanwhile = [{ command, before: () => { theirs(root); found = [marked(root), staged(root)]; } }];
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+    expect(found, "what their command left in the index: marks, and what is staged").toEqual(theirEntry);
     expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: no)", CLEAN]);
     expect(indexEntries(root)).toEqual(before);
   });
@@ -534,26 +664,27 @@ describe("a git that had to be ended by force", () => {
     shortLimits(50, COMMIT);
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
     const sha = headSha(root);
-    const [failed, reason, look] = [failedAfter("timed out"), "git commit has not ended", `git status --short -- ${REL}`];
+    const [note, reason, look] = ["the commit is there, and git commit was not seen to end", "git commit was not seen to end", `git status --short -- ${REL}`];
     const index = kind === "new" ? { index: { unknown: [REL], reason, look } } : {};
-    expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [REL], note: `${failed}; git has not ended`, ...index }]);
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [REL], note, ...index }]);
     expect(report.lines).toEqual([
-      `Git: ${REL} committed`, `Git: committed ${sha}`, `Git: ${failed}`, "Git: git has not ended",
+      `Git: ${REL} committed`, `Git: committed ${sha}`, `Git: ${note}`,
       ...(kind === "new" ? [`Git: whether a mark for adding (git add -N) is still there is not known for ${REL}: ${reason}. To look, in ${root} run: ${look}`] : []),
     ]);
+    expect(report.lines.join("\n"), "nobody saw how git ended").not.toContain("failed");
     expect(verbs().at(-1)).toBe("commit");
   });
 
-  it("it made a commit that holds another file too, and cannot be ended: not verified, and the note says that git has not ended", async () => {
+  it("it made a commit that holds another file too, and cannot be ended: not verified, and the note says that git was not seen to end", async () => {
     const { root } = await makeProjectRepo();
     commitFile(root, REL, "old\n");
     installHook(root, "pre-commit", "echo made > made.txt\ngit add made.txt");
     stubs.list = [{ command: COMMIT, really: true, hang: "for good" }];
     shortLimits(50, COMMIT);
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
-    const reason = `HEAD changed ${REL}, made.txt`;
-    expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason, paths: [REL], note: "git has not ended" }]);
-    expect(report.lines.slice(1)).toEqual([`Git: commit verification failed (${reason})`, "Git: git has not ended"]);
+    const reason = `commit ${headSha(root)} changed ${REL}, made.txt`;
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason, paths: [REL], note: "git commit was not seen to end" }]);
+    expect(report.lines.slice(1)).toEqual([`Git: commit verification failed (${reason})`, "Git: git commit was not seen to end"]);
   });
 
   it.each(["new", "changed"])("it cannot be ended, and an index lock is there (a %s file): the reply names the lock, and says not to remove it now", async (kind) => {
@@ -564,7 +695,7 @@ describe("a git that had to be ended by force", () => {
     stubs.list = [{ command: COMMIT, hang: "for good" }];
     shortLimits(50, COMMIT);
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
-    const unknown = kind === "new" ? { unknown: [REL], reason: "git commit has not ended" } : {};
+    const unknown = kind === "new" ? { unknown: [REL], reason: "git commit was not seen to end" } : {};
     expect(report.gitCommit![0]!.index).toEqual({ ...unknown, look: `git status --short -- ${REL}`, lock });
     expect(report.lines.at(-1)).toBe(`Git: an index lock is there: ${lock}. A git command of this call may still run and hold it, so do not remove it now`);
   });
@@ -614,8 +745,7 @@ describe("git's record of the branch says what the commit command did", () => {
       const sha = headSha(root);
       expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [REL] }]);
       expect(report.lines).toEqual([`Git: ${REL} committed`, `Git: committed ${sha}`]);
-      expect(ownRecord(root)).toEqual([expect.stringMatching(/^[0-9a-f]+ commit \(storybloq [0-9a-f]{16}\): /)]);
-      expect(ownRecord(root)[0]!.replace(/ commit \(storybloq [0-9a-f]+\): /, " ")).toBe(`${sha} ${git(root, "log", "-1", "--format=%s").trim()}`);
+      expectOwnRecord(root);
     });
 
     it.each<readonly [string, string, string | null]>([
@@ -623,7 +753,7 @@ describe("git's record of the branch says what the commit command did", () => {
       // Drops the commit before ours.
       ["rebases the branch", "git rebase -q --onto HEAD~2 HEAD~1 main", null],
       ["amends the content", `echo hook > ${REL}\ngit add ${REL}\ngit commit -q --amend --no-edit`, `: the commit holds other content than this call recorded at ${REL}`],
-      ["commits another file", "echo hook > made.txt\ngit add made.txt\ngit commit -q -m made", ": HEAD changed made.txt"],
+      ["commits another file", "echo hook > made.txt\ngit add made.txt\ngit commit -q -m made", ": commit <sha> changed made.txt"],
       ["merges a branch", "git checkout -q -b side HEAD~1\necho side > side.txt\ngit add side.txt\ngit commit -q -m side\ngit checkout -q main\ngit merge -q --no-edit side", ": the commit is a merge"],
       ["moves the branch back", "git reset -q --soft HEAD~1", ", where it was before this call"],
     ])("a hook that runs after the commit %s: the reply names the commit that the branch ends at", async (_, hook, wrong) => {
@@ -639,10 +769,33 @@ describe("git's record of the branch says what the commit command did", () => {
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [REL], note: MOVED }]);
         expect(report.lines).toEqual([`Git: ${REL} committed`, `Git: committed ${sha}`, `Git: ${MOVED}`]);
       } else {
-        const reason = `the branch ended at ${sha}${wrong}`;
+        const reason = `the branch ended at ${sha}${wrong.replace("<sha>", sha)}`;
         expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason, paths: [REL] }]);
         expect(report.lines.slice(1)).toEqual([`Git: commit verification failed (${reason})`]);
       }
+    });
+  });
+
+  onEveryGit(() => {
+    it("a hook amends the content after the commit, and the record is not read back to the entry from before: not verified, and the note says what is not known", async () => {
+      const { root } = await makeProjectRepo();
+      installHook(root, "post-commit", `${ONCE}\necho hook > ${REL}\ngit add ${REL}\ngit commit -q --amend --no-edit`);
+      stubs.list = [{ command: RECORD_AFTER, stdout: (real) => `${real.split("\0")[0]!}\0` }];
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+      const sha = headSha(root);
+      const reason = `the branch ended at ${sha}: the commit holds other content than this call recorded at ${REL}`;
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason, paths: [REL], note: HOOKS_UNKNOWN }]);
+      expect(report.lines.slice(1)).toEqual([`Git: commit verification failed (${reason})`, `Git: ${HOOKS_UNKNOWN}`]);
+    });
+
+    it("a hook amends the message twice, and two of the three entries are read: committed, and the note says at least one more time", async () => {
+      const { root } = await makeProjectRepo();
+      installHook(root, "post-commit", `${ONCE}\ngit commit -q --amend -m other\ngit commit -q --amend -m another`);
+      stubs.list = [{ command: RECORD_AFTER, stdout: (real) => real.split("\0").slice(0, 2).map((record) => `${record}\0`).join("") }];
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+      expect(ownRecord(root)).toHaveLength(3);
+      const note = "hooks of this repository moved the branch at least 1 more time during the commit";
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL], note }]);
     });
   });
 
@@ -704,6 +857,18 @@ describe("git's record of the branch says what the commit command did", () => {
     expect(headSha(root)).toBe(theirs);
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: git(root, "rev-parse", "HEAD~1").trim(), paths: [REL] }]);
     expect(git(root, "show", `HEAD~1:${REL}`)).toBe("ours\n");
+    // A known limit (ISS-1567): they committed by an index of their own, so in this one their change reads as undone, and the reply does not say it.
+    expect(git(root, "diff", "--cached", "--name-status", "--no-renames").trim()).toBe(rel === REL ? `M\t${REL}` : `D\t${OTHER}`);
+  });
+
+  it("a hook puts another file into the commit, and another writer commits right after it: the reason names our commit, not HEAD", async () => {
+    const { root } = await makeProjectRepo();
+    commitFile(root, REL, "old\n");
+    installHook(root, "pre-commit", "echo made > made.txt\ngit add made.txt");
+    stubs.meanwhile = [{ command: COMMIT, after: () => void commitTheirs(root, OTHER, "theirs\n") }];
+    const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+    const ours = git(root, "rev-parse", "HEAD~1").trim();
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: ours, reason: `commit ${ours} changed ${REL}, made.txt`, paths: [REL] }]);
   });
 
   it.skipIf(!gitAtLeast(2, 45))("a repository that keeps its refs in a reftable: a refusal leaves the index as it was, and a commit is found in its record", async () => {
@@ -711,12 +876,14 @@ describe("git's record of the branch says what the commit command did", () => {
     const { root } = await makeProjectRepo();
     expect(existsSync(join(root, ".git", "reftable"))).toBe(true);
     commitFile(root, REL, "old\n");
-    installHook(root, "pre-commit", REFUSE);
+    installHook(root, "pre-commit", SEES);
     const index = readFileSync(join(root, ".git", "index"));
     expect((await writeAndCommit({ [join(root, REL)]: "new\n" })).gitCommit).toEqual(skipped(root, "commit failed: no"));
+    expect(seen(root), "staged for the commit alone, and never in the repository's own index").toEqual([`${REL}\n`, ""]);
     expect(readFileSync(join(root, ".git", "index")).equals(index)).toBe(true);
     installHook(root, "pre-commit", "exit 0");
     expect((await writeAndCommit({ [join(root, REL)]: "new\n" })).gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL] }]);
+    expectOwnRecord(root);
   });
 
   it("git reports a commit, and the record has none of this call: not verified, and the mark is told with the command for it", async () => {
@@ -741,9 +908,9 @@ describe("git's record of the branch says what the commit command did", () => {
     if (stub.hang) shortLimits(2000, "diff-index");
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
     const sha = headSha(root);
-    const [look, fix] = [`git status --short -- ${REL}`, `git restore --staged --source=${sha} -- ${REL}`];
+    const [look, fix] = [`git status --short -- ${REL}`, `git restore --staged -- ${REL}`];
     const reason = `git made commit ${sha} and then failed. Whether the index matches that commit could not be read (${detail}) for one or more of ${REL}: it may still hold the state from before the commit, `
-      + `and a plain git commit would then undo the commit for them. Look first, in ${root}: ${look}. If nothing was staged there on purpose: ${fix}`;
+      + `and a plain git commit would then undo the commit for them. Look first, in ${root}: ${look}. If nothing was staged there on purpose, this puts the entries in step with HEAD: ${fix}`;
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [REL], note: failedAfter(FAILED), index: { unknown: [REL], reason, fix, look } }]);
     expect(report.lines.at(-1)).toBe(`Git: ${reason}`);
   });
@@ -752,13 +919,50 @@ describe("git's record of the branch says what the commit command did", () => {
     const { root } = await makeProjectRepo();
     installHook(root, "pre-commit", NO_LOCK);
     const report = await writeAndCommit({ [join(root, REL)]: "" });
-    const fix = `git restore --staged --source=${headSha(root)} -- ${REL}`;
+    const fix = `git restore --staged -- ${REL}`;
     expect(git(root, "ls-tree", "HEAD", "--", REL)).toContain(EMPTY_BLOB);
     expect(porcelain(root, REL)).toEqual([`DA ${REL}`]);
     expect(report.gitCommit![0]).toMatchObject({ outcome: "committed", sha: headSha(root), index: { notInStep: [REL], fix } });
     expect(report.lines).not.toContain(CLEAN);
     execSync(fix, { cwd: root });
     expect(porcelain(root, REL)).toEqual([]);
+  });
+
+  describe("git makes the commit and fails after it, and HEAD moves on", () => {
+    /** Another writer commits newer content at the same file, as anybody does. */
+    const newer = (root: string) => {
+      installHook(root, "pre-commit", "exit 0");
+      commitFile(root, REL, "newer\n");
+    };
+    const right = (theirs: () => void) => { stubs.meanwhile = [{ command: "diff-index --cached --quiet", before: theirs }]; };
+
+    onEveryGit(() => {
+      it.each<readonly [string, (root: string) => void, (root: string) => string]>([
+        ["another writer commits right before the index is compared", (root) => right(() => newer(root)), (root) => `HEAD is now ${headSha(root)} and no longer this call's commit`],
+        ["another writer deletes the branch right before that", (root) => right(() => void git(root, "update-ref", "-d", "refs/heads/main")), () => "HEAD names no commit now"],
+        ["HEAD cannot be read after that", () => { stubs.list = [{ command: AGAIN, code: 128, stderr: "fatal: bad object HEAD\n", skip: 1 }]; }, () => "HEAD could not be read (fatal: bad object HEAD)"],
+      ])("%s: whether the index is in step is not known, and no command is offered", async (_, step, head) => {
+        const { root } = await makeProjectRepo();
+        installHook(root, "pre-commit", NO_LOCK);
+        step(root);
+        const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+        const { sha } = report.gitCommit![0]!;
+        expect(git(root, "show", `${sha}:${REL}`), "it is our commit").toBe("one\n");
+        const look = `git status --short -- ${REL}`;
+        const reason = `git made commit ${sha} and then failed. ${head(root)}, so whether the index is in step for ${REL} is not known. To look, in ${root} run: ${look}`;
+        expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha, paths: [REL], note: failedAfter(FAILED), index: { unknown: [REL], reason, look } }]);
+        expect(report.lines.at(-1)).toBe(`Git: ${reason}`);
+      });
+
+      it("another writer commits after the reply: the printed command puts the index in step with HEAD as it is then, and stages nothing of the older commit", async () => {
+        const { root } = await makeProjectRepo();
+        installHook(root, "pre-commit", NO_LOCK);
+        const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+        newer(root);
+        runPrinted(root, report.lines);
+        expect([staged(root), git(root, "show", `:${REL}`)]).toEqual([[], "newer\n"]);
+      });
+    });
   });
 
   describe("git makes the commit and fails after it, and the branch may not hold it", () => {
@@ -787,6 +991,9 @@ describe("the branch's record cannot be used", () => {
   const foreign = (real: string) => `${real.split("\0")[0]!.replace(/commit \(storybloq [0-9a-f]+\)/, "commit")}\0`;
   /** The same commits, from another time: no entry is the one from before the command. */
   const otherTime = (real: string) => real.replace(/@\{\d+/g, "@{1");
+  /** Entries that do not say when they were written: none of them can be found again by its record. */
+  const noPlace = (real: string) => real.replace(/\x1f[^\x1f]*\x1f/g, "\x1f\x1f");
+  const byNumber = (real: string) => real.replace(/@\{[^}]*\}/g, "@{0}");
 
   it.each<readonly [string, Omit<GitStub, "command">]>([
     ["fails", { code: 128, stderr: "fatal: no\n" }],
@@ -794,6 +1001,8 @@ describe("the branch's record cannot be used", () => {
     ["is cut in a record", { stdout: (real) => real.slice(0, -20) }],
     ["is empty", {}],
     ["has only an entry of somebody else", { stdout: foreign }],
+    ["names no place for its entries", { stdout: noPlace }],
+    ["names its entries by number", { stdout: byNumber }],
   ])("git reported the commit, and the read of the record %s: HEAD holds exactly what was written, so committed, and the note says where that is from", async (_, stub) => {
     const { root } = await makeProjectRepo();
     stubs.list = [{ command: RECORD_AFTER, ...stub }];
@@ -808,13 +1017,13 @@ describe("the branch's record cannot be used", () => {
   it.each<readonly [string, (root: string) => void, string]>([
     ["holds other content", (root) => installHook(root, "pre-commit", `echo hook > ${REL}\ngit add ${REL}`), `the commit holds other content than this call recorded at ${REL}`],
     ["follows on another writer's commit", (root) => { stubs.meanwhile = [{ command: COMMIT, before: () => void commitTheirs(root, OTHER, "theirs\n") }]; }, "its first parent is not the commit that was there before"],
-    ["is another writer's commit", (root) => { stubs.meanwhile = [{ command: COMMIT, after: () => void commitTheirs(root, OTHER, "theirs\n") }]; }, `its first parent is not the commit that was there before, HEAD changed ${OTHER}`],
+    ["is another writer's commit", (root) => { stubs.meanwhile = [{ command: COMMIT, after: () => void commitTheirs(root, OTHER, "theirs\n") }]; }, `its first parent is not the commit that was there before, commit <sha> changed ${OTHER}`],
   ])("git reported the commit, and HEAD %s: not verified, and no commit is called this call's", async (_, step, why) => {
     const { root } = await makeProjectRepo();
     step(root);
     stubs.list = [NO_RECORD];
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
-    const reason = `git reported a commit, and it was not seen: the branch's record could not be used, and HEAD, now ${headSha(root)}, is not seen to be it (${why})`;
+    const reason = `git reported a commit, and it was not seen: the branch's record could not be used, and HEAD, now ${headSha(root)}, is not seen to be it (${why.replace("<sha>", headSha(root))})`;
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL] }]);
   });
 
@@ -830,13 +1039,13 @@ describe("the branch's record cannot be used", () => {
     expect(verbs()).toEqual(["add", "commit"]);
   });
 
-  it.each([false, true])("the read of the record before the commit fails (git refuses, and another writer moved the branch: %s): a commit is known by its label, and its absence proves nothing", async (refused) => {
+  it.each([false, true])("the read of the record before the commit fails (git refuses, and another writer moved the branch: %s): a commit is known by its label, what hooks did is not known, and the absence of a label proves nothing", async (refused) => {
     const { root } = await makeProjectRepo();
     if (refused) installHook(root, "pre-commit", `(${theirCommit("theirs.txt")})\n${REFUSE}`);
     stubs.list = [{ command: "reflog show -n 1 ", code: 128, stderr: "fatal: no\n" }];
     const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
     if (refused) expect(report.gitCommit![0]!.outcome).toBe("verification_failed");
-    else expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL] }]);
+    else expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL], note: HOOKS_UNKNOWN }]);
   });
 
   it("a branch without an entry before the call, and as many as are read after it: its start was not seen, so nothing is called skipped", async () => {
@@ -862,6 +1071,27 @@ describe("the branch's record cannot be used", () => {
     const unclear = (root: string, failed: string) =>
       `whether git made a commit is not known: git commit failed (${failed}), the branch's record could not be used, and HEAD is now ${headSha(root)}`;
     const index = (root: string) => besideMark(root, "whether git made a commit is not known", `git restore --staged -- ${REL}`);
+
+    it("another writer marked the file right before this call did, git refused, and they moved the branch: a mark is named, and nobody is said to have set it", async () => {
+      const { root } = await makeProjectRepo();
+      installHook(root, "pre-commit", `(${theirCommit("theirs.txt")})\n${REFUSE}`);
+      stubs.meanwhile = [{ command: "add -N", before: () => void git(root, "add", "-N", REL) }];
+      stubs.list = [NO_RECORD];
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason: unclear(root, "no"), paths: [REL], index: index(root) }]);
+      expect(report.lines.join("\n")).not.toContain("this call's mark");
+    });
+
+    it.each<readonly [string, (real: string) => string]>([
+      ["names no place for the entries", noPlace],
+      ["names the entries by number", byNumber],
+    ])("git refused, another writer moved the branch, and git %s in both reads: none can be found again by that, so it is not called skipped", async (_, stdout) => {
+      const { root } = await makeProjectRepo();
+      installHook(root, "pre-commit", `(${theirCommit("theirs.txt")})\n${REFUSE}`);
+      stubs.list = [{ command: "reflog show -n 1 ", stdout }, { command: RECORD_AFTER, stdout }];
+      const report = await writeAndCommit({ [join(root, REL)]: "one\n" });
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason: unclear(root, "no"), paths: [REL], index: index(root) }]);
+    });
 
     it.each<readonly [string, GitStub]>([
       ["it cannot be read", NO_RECORD],
@@ -901,7 +1131,7 @@ describe("the branch's record cannot be used", () => {
       expect(git(root, "show", `HEAD:${REL}`)).toBe("one\n");
       const reason = unclear(root, FAILED);
       expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL], index: index(root) }]);
-      expect(report.lines).toEqual([`Git: ${REL} marked for adding`, `Git: commit verification failed (${reason})`, `Git: ${index(root).reason}`]);
+      expect(report.lines).toEqual([`Git: ${REL} staged deletion, marked for adding`, `Git: commit verification failed (${reason})`, `Git: ${index(root).reason}`]);
       runPrinted(root, report.lines);
       expect(entry(root, REL)).toBe(`100644 ${blob(root, "one\n")} 0\t${REL}\n`);
       expect(porcelain(root, REL)).toEqual([]);
@@ -1009,7 +1239,7 @@ describe("the branch's record cannot be used", () => {
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL], note: FALLBACK }]);
   });
 
-  it("the time for all reads after the commit is over: no further one starts, and the reply claims nothing about the index", async () => {
+  it("the ten seconds for the reads that judge the commit and the index are over: no further one of them starts, and the reply claims nothing about the index", async () => {
     const { root } = await makeProjectRepo();
     const now = Date.now.bind(Date);
     vi.spyOn(Date, "now").mockImplementation(() => now() + (stubs.log.some((command) => command.startsWith(RECORD_AFTER)) ? 10_000 : 0));
@@ -1017,7 +1247,8 @@ describe("the branch's record cannot be used", () => {
     const [sha, look] = [headSha(root), `git status --short -- ${REL}`];
     const [reason, unread] = [`what commit ${sha} holds could not be read (timed out)`, "the index could not be read (timed out)"];
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason, paths: [REL], index: { unknown: [REL], reason: unread, look } }]);
-    expect(stubs.log.filter((command) => /^(rev-list|diff-tree|diff-files) /.test(command))).toEqual([]);
+    const from = stubs.log.findIndex((command) => command.startsWith(RECORD_AFTER));
+    expect(stubs.log.slice(from + 1), "the report's own last look is not one of them, and has its own limit").toEqual([`${FIRST_LOOK} -- ${REL}`, `cat-file -e HEAD:${REL}`]);
     expect(report.lines).not.toContain(CLEAN);
   });
 });
@@ -1081,7 +1312,7 @@ describe("what the commit holds", () => {
     const [note, missing] = [failedAfter(FAILED), "docs/proof.txt (ignored) not committed"];
     const { index, ...outcome } = report.gitCommit![0]!;
     expect(outcome).toEqual({ repo: root, outcome: "incomplete", sha, reason: missing, paths: [REL], note });
-    expect(index).toMatchObject({ notInStep: [REL], fix: `git restore --staged --source=${sha} -- ${REL}` });
+    expect(index).toMatchObject({ notInStep: [REL], fix: `git restore --staged -- ${REL}` });
     expect(report.lines.slice(2)).toEqual([`Git: committed ${sha}`, `Git: ${note}`, `Git: ${index!.reason}`, `Git: commit incomplete (${missing})`]);
   });
 

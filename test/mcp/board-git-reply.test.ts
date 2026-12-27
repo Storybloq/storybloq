@@ -273,7 +273,7 @@ describe("board write git state (ISS-1107)", () => {
     expect(headFiles(root)).toEqual([".story/issues/ISS-001.json", "extra.txt"]);
     expect(gitLines(reply.text)).toEqual([
       "Git: .story/issues/ISS-001.json committed",
-      "Git: commit verification failed (HEAD changed .story/issues/ISS-001.json, extra.txt)",
+      `Git: commit verification failed (commit ${headSha(root)} changed .story/issues/ISS-001.json, extra.txt)`,
     ]);
   });
 

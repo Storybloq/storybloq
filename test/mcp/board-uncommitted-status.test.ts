@@ -108,6 +108,14 @@ describe("board not committed in status and recap (ISS-1107)", () => {
     expect((await statusJson(root)).boardUncommitted).toMatchObject({ untracked: { count: 1, ids: ["ISS-001"] }, modified: { count: 0 } });
   });
 
+  it("a file that is marked for adding and that HEAD holds is a change, not a new file (ISS-1560)", async () => {
+    const { root } = await makeProjectRepo();
+    await captureTools(root).call("storybloq_issue_create", { ...ISSUE, commit: true });
+    git(root, "rm", "-q", "--cached", ".story/issues/ISS-001.json");
+    git(root, "add", "-N", ".story/issues/ISS-001.json");
+    expect((await statusJson(root)).boardUncommitted).toMatchObject({ untracked: { count: 0 }, modified: { count: 1, ids: ["ISS-001"] } });
+  });
+
   it("a deleted file and a marked one that is nearly the same are two files, never a rename (ISS-1560)", async () => {
     const { root } = await makeProjectRepo();
     const first = join(root, ".story", "issues", "ISS-001.json");

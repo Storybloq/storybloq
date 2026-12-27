@@ -66,7 +66,7 @@ describe("board git state module (ISS-1107)", () => {
     writeFileSync(join(dir, "marked.txt"), "marked\n");
     git(dir, "add", "-N", "marked.txt", "conflict.txt");
     expect(await rowState(dir, "marked.txt")).toBe("marked for adding");
-    expect(await rowState(dir, "conflict.txt")).toBe("marked for adding");
+    expect(await rowState(dir, "conflict.txt")).toBe("staged deletion, marked for adding");
     git(dir, "restore", "--staged", "marked.txt", "conflict.txt");
 
     // A real merge conflict.

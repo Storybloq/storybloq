@@ -59,7 +59,7 @@ function pctText(p: number | null): string {
   return p === null ? "n/a" : `${(p * 100).toFixed(1)}%`;
 }
 
-const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : more}`;
+const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : more}`;
 
 /** ISS-1541: why the forecast is not this session's own measurement, from the counts of the ledger it was made from. */
 function notMeasuredLine(r: SessionIntelResult): string | null {
@@ -83,7 +83,7 @@ function notMeasuredLine(r: SessionIntelResult): string | null {
 }
 
 const MIB = 1024 * 1024;
-const sizeText = (bytes: number) => (bytes < MIB ? many(bytes, "byte") : `${Number((bytes / MIB).toFixed(1)).toLocaleString()} MiB`);
+const sizeText = (bytes: number) => (bytes < MIB ? many(bytes, "byte") : `${Number((bytes / MIB).toFixed(1)).toLocaleString("en-US")} MiB`);
 
 /** What the observed compactions were counted in, from the scan itself: its budget is not always the default one. */
 function observedIn(r: SessionIntelResult): string {
@@ -103,16 +103,16 @@ export function formatSessionIntelMd(r: SessionIntelResult, root: string | null 
     // ISS-1541: unknown because every forecast is disproven, not for want of one.
     if (p && r.unusableReason === p.reason && p.ceiling.disproven !== null) {
       lines.push(`- Basis: ${p.ceiling.basis}`);
-      lines.push(`- Jump allowance ${p.jumpAllowance!.toLocaleString()} (${p.jumpAllowanceBasis})`);
+      lines.push(`- Jump allowance ${p.jumpAllowance!.toLocaleString("en-US")} (${p.jumpAllowanceBasis})`);
     }
   } else {
     const c = p.ceiling;
     lines.push(`Token pressure: ${p.state.toUpperCase()}${p.suppressedBy === "rule" ? " (held by this session's handover rule)" : p.suppressedBy === "handover" ? " (a handover covers this compaction)" : ""}`);
-    lines.push(`- Context in use: ${p.contextTokens?.toLocaleString() ?? "n/a"} tokens (${pctText(p.pct)} of the expected auto-compact point)`);
-    lines.push(`- Expected auto-compact at: ${c.ceiling === null ? "unknown" : Math.round(c.ceiling).toLocaleString()} tokens, source ${c.source}${c.confidence ? ` (${c.confidence} confidence)` : ""}`);
+    lines.push(`- Context in use: ${p.contextTokens?.toLocaleString("en-US") ?? "n/a"} tokens (${pctText(p.pct)} of the expected auto-compact point)`);
+    lines.push(`- Expected auto-compact at: ${c.ceiling === null ? "unknown" : Math.round(c.ceiling).toLocaleString("en-US")} tokens, source ${c.source}${c.confidence ? ` (${c.confidence} confidence)` : ""}`);
     lines.push(`- Basis: ${c.basis}`);
     if (c.conflict) lines.push(`- Conflict: ${c.conflict}`);
-    lines.push(`- Headroom: ${p.headroom?.toLocaleString() ?? "n/a"} tokens; jump allowance ${p.jumpAllowance?.toLocaleString() ?? "n/a"} (${p.jumpAllowanceBasis})`);
+    lines.push(`- Headroom: ${p.headroom?.toLocaleString("en-US") ?? "n/a"} tokens; jump allowance ${p.jumpAllowance?.toLocaleString("en-US") ?? "n/a"} (${p.jumpAllowanceBasis})`);
     if (p.reason) lines.push(`- Why: ${p.reason}`);
     // ISS-1428: this is a read the agent asked for, so it reports the numbers
     // and words no notice; the notice itself is shown once per band per
@@ -124,7 +124,7 @@ export function formatSessionIntelMd(r: SessionIntelResult, root: string | null 
   // stamped -- this surface is the diagnostic, not the push.
   if (p?.usageAdvisory) lines.push("", `Usage advisory: ${renderUsageAdvisory(p.usageAdvisory)}`);
   lines.push("");
-  lines.push(`Session ${r.sessionId ?? "unknown"}: ${r.binding} (${r.bindingReason}); coverage ${r.coverage}, ${r.scannedBytes.toLocaleString()} bytes scanned${r.truncationReason ? `; ${r.truncationReason}` : ""}`);
+  lines.push(`Session ${r.sessionId ?? "unknown"}: ${r.binding} (${r.bindingReason}); coverage ${r.coverage}, ${r.scannedBytes.toLocaleString("en-US")} bytes scanned${r.truncationReason ? `; ${r.truncationReason}` : ""}`);
   if (r.transcriptPath) lines.push(`Transcript: ${r.transcriptPath}`);
   const s = r.session;
   if (s) {

@@ -3,7 +3,7 @@
  * forecast compares this session with boundaries of the model its context was
  * counted under, and says which boundaries it used.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ import { sampleSession } from "../../src/core/session-intel/query.js";
 import { scanTail } from "../../src/core/session-intel/transcript-scan.js";
 import { applyPresenceEnrichment, LIFECYCLE_LOCK_BUDGET_MS } from "../../src/core/presence-enrichment.js";
 import { emptySessionIntel } from "../../src/presence/session-intel-fields.js";
-import { SID, assistantRecord, bareStoryInit, boundaryRecord, localCommandRecord, makeWorktreePair, provenProcess, userRecord, writeTranscript } from "./session-intel-fixtures.js";
+import { SID, assistantRecord, bareStoryInit, boundaryRecord, inLanguage, localCommandRecord, makeWorktreePair, provenProcess, userRecord, writeTranscript } from "./session-intel-fixtures.js";
 
 const A = "claude-model-a";
 const B = "claude-model-b";
@@ -505,20 +505,46 @@ describe("ISS-1541 A7: session intel says why the forecast is not a measurement"
     });
   });
 
-  it("a scan over its budget says how much it read, whatever the budget is, and counts what it saw there", () => {
+  it.each(["en-US", "de-DE"])("a scan over its budget says how much it read, whatever the budget is, and counts what it saw there: the same text in a process whose language is %s", (language) => {
     withFixture((f) => {
       bind(f.root);
-      const first = boundaryRecord({ ts: at(1), pre: 210_000 }), seen = [boundaryRecord({ ts: at(2), pre: 220_000 }), NOW_B];
+      transcript(f, [boundaryRecord({ ts: at(1), pre: 210_000 }), userRecord({ ts: at(1), text: "x".repeat(2 ** 21) }), boundaryRecord({ ts: at(2), pre: 220_000 }), NOW_B]);
       const partial = (minute: number, budget: number) => {
         const r = query(f, minute, true, budget);
         expect(r).toMatchObject({ coverage: "partial", scannedBytes: budget });
-        return formatSessionIntelMd(r).split("\n").find((l) => l.startsWith("Compactions observed"));
+        return inLanguage(language, () => formatSessionIntelMd(r)).split("\n").find((l) => l.startsWith("Compactions observed"));
       };
-      const rest = Buffer.byteLength(`\n${seen.join("\n")}\n`);
-      transcript(f, [first, ...seen]);
-      expect(partial(30, rest)).toBe(`Compactions observed in the last ${rest.toLocaleString()} bytes: 1 auto, 0 manual; last ${at(2)}; 0 recorded in the boundary ledger`);
-      transcript(f, [first, userRecord({ ts: at(1), text: "x".repeat(2 ** 20) }), ...seen]);
-      expect(partial(31, 2 ** 20)).toContain("Compactions observed in the last 1 MiB: 1 auto");
+      const inTheLast = (size: string) => `Compactions observed in the last ${size}: 1 auto, 0 manual; last ${at(2)}; 0 recorded in the boundary ledger`;
+      expect(partial(30, 999)).toBe(inTheLast("999 bytes"));
+      expect(partial(31, 1_234)).toBe(inTheLast("1,234 bytes"));
+      expect(partial(32, 1_048_576)).toBe(inTheLast("1 MiB"));
+      expect(partial(33, 1_572_864)).toBe(inTheLast("1.5 MiB"));
     });
+  });
+
+  it("no number of the reply takes the form of the language the process runs in", () => {
+    withFixture((f) => {
+      bind(f.root);
+      transcript(f, [userRecord({ ts: at(19), text: "x".repeat(2_000) }), NOW_B]); // over a thousand bytes to scan
+      const r = query(f);
+      const md = inLanguage("de-DE", () => formatSessionIntelMd(r));
+      expect(md).toBe(inLanguage("en-US", () => formatSessionIntelMd(r)));
+      expect(md).toContain("- Context in use: 50,002 tokens");
+      expect(md).toContain("- Expected auto-compact at: 277,500 tokens");
+    });
+  });
+});
+
+describe("ISS-1541: the proven process of these fixtures", () => {
+  it("is asked for again while there is no answer; an answer that it has ended stands", () => {
+    const check = vi.spyOn(processEra, "revalidate");
+    try {
+      check.mockReturnValueOnce("unverifiable");
+      expect(provenProcess().pid).toBe(process.pid);
+      check.mockReturnValueOnce("ended");
+      expect(() => provenProcess()).toThrow("the process of this test reads as ended");
+    } finally {
+      check.mockRestore();
+    }
   });
 });

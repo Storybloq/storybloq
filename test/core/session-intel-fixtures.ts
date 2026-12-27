@@ -75,14 +75,32 @@ export const SID = "4d99abbf-5dcb-4be3-90d3-2b13e0f50b29";
 /**
  * This process, proven live. The product gives `ps` 200 ms and a loaded
  * machine can need more, so a row about what FOLLOWS from a proven process
- * asks until there is one; the answer then holds for the memo's five seconds.
+ * asks again while there is no answer; the proof then holds for the memo's
+ * five seconds. An answer is taken as it is: a process that reads as ended
+ * means that the fixture is wrong, and asking afresh would hide that. A row
+ * about the proof itself, or about its time limit, does not use this.
  */
 export function provenProcess(): ProcessEra {
   for (let i = 0; i < 20; i++) {
-    if (processEra.revalidate() === "live") return processEra.current()!;
+    const check = processEra.revalidate();
+    if (check === "live") return processEra.current()!;
+    if (check === "ended") throw new Error("the process of this test reads as ended");
     processEra.reset();
   }
   throw new Error("ps did not answer in time, twenty times");
+}
+
+/** Runs `fn` as in a process of another language, whose form a number gets when its text is asked for without naming a language. */
+export function inLanguage<T>(language: string, fn: () => T): T {
+  const own = Number.prototype.toLocaleString;
+  Number.prototype.toLocaleString = function (this: number, locales?: Intl.LocalesArgument, options?: Intl.NumberFormatOptions) {
+    return own.call(this, locales ?? language, options);
+  };
+  try {
+    return fn();
+  } finally {
+    Number.prototype.toLocaleString = own;
+  }
 }
 
 export interface AssistantOpts {

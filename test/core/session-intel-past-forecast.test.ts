@@ -34,7 +34,7 @@ import { readCoarseTokenPressureForSession } from "../../src/core/session-intel/
 import { scanTail } from "../../src/core/session-intel/transcript-scan.js";
 import type { TokenPressureSample } from "../../src/core/session-intel/types.js";
 import { emptySessionIntel, type SessionIntelPresence } from "../../src/presence/session-intel-fields.js";
-import { SID, assistantRecord, boundaryRecord, localCommandRecord, provenProcess, writeTranscript } from "./session-intel-fixtures.js";
+import { SID, assistantRecord, boundaryRecord, inLanguage, localCommandRecord, provenProcess, writeTranscript } from "./session-intel-fixtures.js";
 
 const A = "claude-model-a";
 const B = "claude-model-b";
@@ -725,7 +725,8 @@ describe("ISS-1541: every surface says the same, and none names a point", () => 
 
   it("session intel prints the count, the reason, the basis and the allowance; session alert an unknown point and what is owed", async () => {
     const s = await start();
-    const md = formatSessionIntelMd(turn(s, 347_079).result!);
+    const r = turn(s, 347_079).result!;
+    const md = inLanguage("de-DE", () => formatSessionIntelMd(r));
     expect(md).toContain("Token pressure: unknown (347,079 tokens in use; this session has passed every auto-compaction forecast (highest 277,500), so where compaction fires is not known)");
     expect(md).toContain("- Basis: every auto-compaction forecast is disproven by this session's own count: setting 277500");
     expect(md).toContain("- Jump allowance 25,000");

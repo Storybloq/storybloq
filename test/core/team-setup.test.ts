@@ -356,23 +356,26 @@ describe("ISS-1561: an attributes file that git would not read", () => {
       expect(execFileSync("git", ["check-attr", "merge", "--", ".story/tickets/x"], { cwd: join(storyDir, ".."), encoding: "utf-8", stdio: "pipe" })).toBe(`.story/tickets/x: merge: ${merge}\n`);
     }, 60_000);
 
-    it("a file that passes it only with the block is refused, and stays as it is; one that just reaches it is not", async () => {
+    it("a file that passes it only with the block is refused, and stays as it is; one that just reaches it is written, and git reads the block's rules", async () => {
       await writeCheckpointGitattributes(storyDir);
       const block = lstatSync(at).size;
       // It ends with a line, so that nothing but the block is added, and has one character of two bytes.
       const sized = (size: number) => { writeFileSync(at, ""); truncateSync(at, size - 3); appendFileSync(at, "\u00e9\n"); };
       let accepted = 0;
-      const stopped = () => { accepted += 1; return Promise.reject(new Error("the size was accepted")); };
+      const counted = () => { accepted += 1; return Promise.resolve(); };
       sized(LARGEST - block + 1);
       const { ino, mtimeMs } = lstatSync(at);
-      await expect(writeCheckpointGitattributes(storyDir, stopped)).rejects.toThrow(
+      await expect(writeCheckpointGitattributes(storyDir, counted)).rejects.toThrow(
         `Stopped before the merge rules were written: .story/.gitattributes would have ${LARGEST + 1} bytes with them, and git reads no attributes file of more than ${LARGEST} bytes. Make it smaller, then run this command again: it finishes what this run has begun.`,
       );
       expect(accepted).toBe(0);
       expect(lstatSync(at)).toMatchObject({ ino, mtimeMs, size: LARGEST - block + 1 });
       expect(readdirSync(storyDir)).toEqual([".gitattributes"]);
       sized(LARGEST - block);
-      await expect(writeCheckpointGitattributes(storyDir, stopped)).rejects.toThrow("the size was accepted");
+      await writeCheckpointGitattributes(storyDir, counted);
+      expect(accepted).toBe(1);
+      expect(lstatSync(at).size).toBe(LARGEST);
+      expect(execFileSync("git", ["check-attr", "merge", "--", ".story/tickets/x.json"], { cwd: join(storyDir, ".."), encoding: "utf-8", stdio: "pipe" })).toBe(".story/tickets/x.json: merge: unset\n");
     }, 60_000);
   });
 

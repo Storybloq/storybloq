@@ -43,8 +43,9 @@ export function commitFile(root: string, rel: string, text: string): void {
 
 /**
  * The limit of one git command (the commit's own two minutes, or `limit`) is
- * over as soon as the hook hangs, once. Until then a timer of that length still
- * has its own end, and after it the real timers are back.
+ * over as soon as the hook hangs, once: of the timers of that length that run
+ * then, the first is over, and each other one has its own end. So has every
+ * timer before that, and after it the real timers are back.
  */
 export function limitWhenHookHangs(root: string, limit = 120_000, marker = join(root, ".git", "ran")): void {
   const real = globalThis.setTimeout;
@@ -53,8 +54,9 @@ export function limitWhenHookHangs(root: string, limit = 120_000, marker = join(
     if (ms !== limit || over) return real(fn, ms);
     const end = performance.now() + limit;
     const poll = setInterval(() => {
-      over = existsSync(marker);
-      if (!over && performance.now() < end) return;
+      const first = !over && existsSync(marker);
+      if (!first && performance.now() < end) return;
+      over ||= first;
       clearInterval(poll);
       fn();
     }, 20);

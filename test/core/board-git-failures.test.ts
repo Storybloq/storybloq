@@ -8,15 +8,35 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync, execSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type * as FileSystem from "node:fs";
 
 vi.mock("node:child_process", async (actual) => (await import("../helpers/git-stub.js")).withGitStubs(await actual()));
+/** While `path` is set, a file with that name is opened for real, and the read of what was opened then fails. */
+const reads = vi.hoisted(() => ({ path: null as string | null, fd: null as number | null, failed: 0 }));
+vi.mock("node:fs", async (actual) => {
+  const real = await actual<typeof FileSystem>();
+  const fails = {
+    ...real,
+    openSync: (...args: Parameters<typeof real.openSync>) => {
+      const fd = real.openSync(...args);
+      if (args[0] === reads.path) reads.fd = fd;
+      return fd;
+    },
+    readFileSync: (...args: Parameters<typeof real.readFileSync>) => {
+      if (args[0] !== reads.fd) return real.readFileSync(...args);
+      [reads.path, reads.fd, reads.failed] = [null, null, reads.failed + 1];
+      throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+    },
+  };
+  return { ...fails, default: fails };
+});
 
 import { expectStubsUsed, resetGitStubs, shortLimits, stubs, writingCommands, type GitStub } from "../helpers/git-stub.js";
-import { limitWhenHookHangs, marked } from "../helpers/board-commit.js";
+import { CLEAN, limitWhenHookHangs, marked } from "../helpers/board-commit.js";
 import { onEveryGit } from "../helpers/git-versions.js";
 import { boardUncommitted, filesNotInHead, renderBoardUncommitted, reportBoardWrite, runGitRaw } from "../../src/core/board-git-state.js";
 import { recordBoardTarget, recordCommittedTogether, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
-import { cleanupTempDirs, git, headSha, installHook, isolateGit, makeProjectRepo, porcelain, tempDir } from "../mcp/board-git-fixtures.js";
+import { cleanupTempDirs, git, headSha, indexEntries, installHook, isolateGit, makeProjectRepo, porcelain, tempDir } from "../mcp/board-git-fixtures.js";
 
 let restoreGit: () => void;
 beforeEach(() => {
@@ -24,6 +44,7 @@ beforeEach(() => {
   // These rows pin what git says, so git says it in one language.
   vi.stubEnv("LC_ALL", "C");
   resetGitStubs();
+  [reads.path, reads.fd, reads.failed] = [null, null, 0];
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -381,8 +402,22 @@ describe("the helpers of the rows on the commit option (ISS-1560)", () => {
     expect(stubs.failed).toEqual([expect.stringMatching(/^git cat-file -e no-such-object: .*no-such-object/)]);
     expect(expectStubsUsed).toThrow("real commands that failed beneath a stub");
     stubs.failed = [];
-    stubs.list = [{ command: "cat-file", stdout: (real) => real, code: 128, reallyFails: true }];
+    stubs.list = [{ command: "cat-file", stdout: (real) => real, code: 128, reallyFails: 128 }];
     expect((await ask()).code).toBe(128);
+  });
+
+  it("that a real command is to fail with a status excuses that status alone: not another one, not a signal, not a git that did not start", async () => {
+    const { root } = await makeProjectRepo();
+    stubs.list = [{ command: "", stdout: (real) => real, code: 1, reallyFails: 1 }];
+    await runGitRaw(root, ["cat-file", "-e", "no-such-object"]);
+    await runGitRaw(root, ["-c", "alias.end=!kill -9 $PPID", "end"]);
+    await runGitRaw(root, ["version"]);
+    await runGitRaw(join(root, "gone"), ["version"]);
+    expect(stubs.failed).toEqual([
+      expect.stringMatching(/^git cat-file .*no-such-object/), expect.stringMatching(/ended with SIGKILL$/),
+      "git version: ended with 0", expect.stringMatching(/^git version: .*ENOENT/),
+    ]);
+    stubs.failed = [];
   });
 
   it("the limit of a command whose hook hangs is over once: before that a timer has its own end, and after it every timer has", async () => {
@@ -392,13 +427,24 @@ describe("the helpers of the rows on the commit option (ISS-1560)", () => {
     /** When a timer of that length comes. */
     const comes = () => new Promise<string>((done) => {
       const start = performance.now();
-      setTimeout(() => done(performance.now() - start < limit / 2 ? "at once" : "at its own end"), limit);
-      real(() => done("never"), 10 * limit);
+      const never = real(() => { clearTimeout(own); done("never"); }, 10 * limit);
+      const own = setTimeout(() => { clearTimeout(never); done(performance.now() - start < limit / 2 ? "at once" : "at its own end"); }, limit);
     });
     expect(await comes(), "no hook hangs").toBe("at its own end");
     writeFileSync(join(root, ".git", "ran"), "");
     expect([await comes(), await comes()], "the hook hangs, and the next command").toEqual(["at once", "at its own end"]);
   }, 30_000);
+
+  it("two such timers run when the hook hangs: the limit of one is over, and the other has its own end", async () => {
+    const { root } = await makeProjectRepo();
+    const limit = 1000;
+    limitWhenHookHangs(root, limit);
+    const start = performance.now();
+    const comes = () => new Promise<string>((done) => { setTimeout(() => done(performance.now() - start < limit / 2 ? "at once" : "at its own end"), limit); });
+    const both = Promise.all([comes(), comes()]);
+    writeFileSync(join(root, ".git", "ran"), "");
+    expect(await both).toEqual(["at once", "at its own end"]);
+  });
 });
 
 describe("files that are only right together, when git fails or a file changes on the way (ISS-1561)", () => {
@@ -435,6 +481,24 @@ describe("files that are only right together, when git fails or a file changes o
     const reason = `${ATTRIBUTES} could not be compared with HEAD (fatal: no), though git reports no change (a file marked assume-unchanged or skip-worktree reads so)`;
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "incomplete", reason, paths: [CONFIG, ATTRIBUTES] }]);
     expect(report.lines.at(-1)).toBe(`Git: commit incomplete (${reason}; nothing committed)`);
+  });
+
+  it("a new file is opened to record it, and its read fails: no commit starts, and the marks are taken back", async () => {
+    const { root } = await makeProjectRepo();
+    const before = [headSha(root), indexEntries(root)];
+    const { context } = await runWithBoardWriteContext("checkpoint enable", true, async () => {
+      for (const rel of [REL, ATTRIBUTES]) writeFileSync(join(root, rel), "one\n");
+      recordCommittedTogether([REL, ATTRIBUTES].map((rel) => join(root, rel)));
+    });
+    // The last git command before the files are read.
+    stubs.meanwhile = [{ command: "reflog show -n 1 ", before: () => { expect(marked(root)).toHaveLength(2); reads.path = join(root, ATTRIBUTES); } }];
+    const report = await reportBoardWrite(context);
+    expect(reads.failed, "reads that failed after the file was opened").toBe(1);
+    const reason = `what is to be committed could not be recorded (${ATTRIBUTES}: EIO: i/o error, read)`;
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason, paths: expect.arrayContaining([REL, ATTRIBUTES]) }]);
+    expect(report.lines.slice(-2)).toEqual([`Git: commit skipped (${reason})`, CLEAN]);
+    expect(writingCommands().map((command) => command.split(" ")[0])).toEqual(["add", "apply"]);
+    expect([headSha(root), indexEntries(root)]).toEqual(before);
   });
 
   it("a file is deleted after it was looked at: the commit holds the deletion, and the reply does not call it committed", async () => {

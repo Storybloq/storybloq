@@ -25,8 +25,8 @@ export interface GitStub {
   readonly hang?: "until asked" | "until killed" | "for good";
   /** Does the real work before it answers or hangs. */
   readonly really?: boolean;
-  /** The real command beneath ends with an error, and the row wants it so. Else that error fails the row. */
-  readonly reallyFails?: boolean;
+  /** The status, not 0, that the real command beneath ends with, because the row wants it so. Every other end fails the row, and so do a signal and a git that did not start. */
+  readonly reallyFails?: number;
   /** How many of these commands run for real first. */
   readonly skip?: number;
   /** How many are answered; the ones after that run for real. */
@@ -99,7 +99,7 @@ export function shortLimits(endWait: number, command: string): void {
 }
 
 /** The child process of a command that the row answers. `given` collects what the code under test writes to it. */
-function answer(stub: GitStub, command: string, given: Buffer[], run: (mayFail?: boolean) => string): EventEmitter {
+function answer(stub: GitStub, command: string, given: Buffer[], run: (wanted?: number) => string): EventEmitter {
   const { hang } = stub;
   const stdin = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
@@ -152,9 +152,9 @@ export function withGitStubs(actual: typeof ChildProcess): typeof ChildProcess {
       const [, words, options] = args as unknown as [string, string[], ChildProcess.SpawnOptions];
       const command = words.filter((a) => a !== "--literal-pathspecs").join(" ");
       const given: Buffer[] = [];
-      const run = (mayFail = false): string => {
+      const run = (wanted = 0): string => {
         const { error, status, signal, stdout, stderr } = actual.spawnSync("git", words, { cwd: options.cwd, env: options.env, input: Buffer.concat(given), encoding: "utf-8" });
-        if (!mayFail && (error !== undefined || status !== 0)) throw new Error(`git ${command}: ${error?.message ?? (stderr.trim() || `ended with ${status ?? signal}`)}`);
+        if (error !== undefined || status !== wanted) throw new Error(`git ${command}: ${error?.message ?? (stderr.trim() || `ended with ${status ?? signal}`)}`);
         return stdout;
       };
       stubs.calls.push({ command, env: options.env ?? {}, late: () => void run() });

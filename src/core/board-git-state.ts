@@ -74,7 +74,11 @@ export const BOARD_GIT_TEXT = {
   indexUnread: (detail: string) => `the index could not be read (${detail})`,
   indexNotCompared: (detail: string) => `the index could not be compared with HEAD (${detail})`,
   markedFileGone: "the file is gone, and a tracked empty file that was deleted reads the same",
-  folderNow: "the path is a folder now, entries under it are marked for adding, and whose they are is not known",
+  /** `marked`: entries under it are marks. `gone`: entries under it without content whose files are gone. One of the two is there. */
+  folderNow: (marked: boolean, gone: readonly string[]) => [
+    `the path is a folder now${marked ? ", entries under it are marked for adding, and whose they are is not known" : ""}`,
+    ...(gone.length === 0 ? [] : [`${gone[0]!}${gone.length === 1 ? " is" : ` and ${gone.length - 1} more are`} gone from the disk, and whether the index holds a mark for adding or a tracked empty file there is not known`]),
+  ].join("; "),
   takeBackFailed: (detail: string) => `taking the mark back failed (${detail})`,
   /** The end of a notice that has a command, or only a look. */
   lookFirst: (repo: string, look: string, command: string | undefined) => `Look first, in ${repo}: ${look}${command === undefined ? "" : `. Then: ${command}`}`,
@@ -82,6 +86,9 @@ export const BOARD_GIT_TEXT = {
     `Git: still marked for adding (git add -N, no content staged): ${files}; ${why}. While a mark is there, git stash fails and git commit -a takes the file. ${look}`,
   marksUnknown: (files: string, why: string, repo: string, command: string) =>
     `Git: whether a mark for adding (git add -N) is still there is not known for ${files}: ${why}. To look, in ${repo} run: ${command}`,
+  /** ISS-1560: seen as a mark, and at the closing comparison with content: that is another writer's staged change, so there is no command for it. */
+  stagedOver: "another writer staged content where a mark for adding (git add -N) was, and it stays as it is",
+  stagedOverLine: (files: string, why: string, repo: string, command: string) => `Git: ${files}: ${why}. To look, in ${repo} run: ${command}`,
   /** ISS-1560: HEAD holds a file of this call that the index holds no content for: another writer committed it by an index of their own. */
   deletionStaged: (sha: string, files: string, look: string) =>
     `HEAD is now ${sha} and holds ${files}. The index holds no content there, so a plain git commit would delete what HEAD holds. ${look}`,
@@ -600,7 +607,7 @@ export interface BoardGitCommitOutcome {
 export interface BoardIndexAfter {
   /** Marked for adding (`git add -N`) at a path of this call and still so; no content is staged. Git does not record who set a mark. */
   readonly marks?: string[];
-  /** Nobody can say: a git command was not seen to end or did not answer, HEAD moved on, or the file is gone or a folder now. */
+  /** Nobody can say: a git command was not seen to end or did not answer, HEAD moved on, the file is gone or a folder now, or another writer staged content where the mark was. */
   readonly unknown?: string[];
   /** Entries that do not match the commit they were compared with, which the reason names: one or more of these. */
   readonly notInStep?: string[];
@@ -935,6 +942,17 @@ async function heldBy(read: GitRead, sha: string, { files, together }: Attempt):
   return { parent, wrong, other };
 }
 
+/** What this commit holds at these paths; or why that was not read. */
+async function entriesIn(read: GitRead, sha: string, paths: readonly string[]): Promise<ReadonlyMap<string, { readonly mode: string; readonly id: string }> | string> {
+  const tree = await read(["ls-tree", "-z", sha, "--", ...paths]);
+  const records = tree.stdout.split("\0");
+  if (!tree.ok || records.pop() !== "") return tree.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(tree);
+  return new Map(records.map((record) => {
+    const [, mode = "", id = "", path = ""] = /^(\d{6}) \w+ ([0-9a-f]+)\t([^]*)$/.exec(record) ?? [];
+    return [path, { mode, id }] as const;
+  }));
+}
+
 /**
  * ISS-1561: what this commit does not hold of the files that are only right
  * together, or null. Read in the commit itself, also for a file that it does
@@ -942,13 +960,8 @@ async function heldBy(read: GitRead, sha: string, { files, together }: Attempt):
  */
 async function notTogetherIn(read: GitRead, sha: string, together: Attempt["together"]): Promise<string | null> {
   if (together.size === 0) return null;
-  const tree = await read(["ls-tree", "-z", sha, "--", ...together.keys()]);
-  const records = tree.stdout.split("\0");
-  if (!tree.ok || records.pop() !== "") return BOARD_GIT_TEXT.holdsUnread(sha, tree.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(tree));
-  const held = new Map(records.map((record) => {
-    const [, mode = "", id = "", path = ""] = /^(\d{6}) \w+ ([0-9a-f]+)\t([^]*)$/.exec(record) ?? [];
-    return [path, { mode, id }] as const;
-  }));
+  const held = await entriesIn(read, sha, [...together.keys()]);
+  if (typeof held === "string") return BOARD_GIT_TEXT.holdsUnread(sha, held);
   const out: string[] = [];
   const other: string[] = [];
   for (const [path, ids] of together) {
@@ -1156,7 +1169,8 @@ interface MarksSeen {
  * HEAD. An entry for an empty file that is gone from the disk can be a mark,
  * or a tracked empty file that somebody deleted, so nobody can say. Marks
  * under one of these paths are there when a folder came to it: `git add -N`
- * takes what is in the folder, and so can another writer.
+ * takes what is in the folder, and so can another writer. That such a file is
+ * gone again does not take its entry out of the index.
  */
 async function marksAt(read: GitRead, paths: readonly string[]): Promise<MarksSeen> {
   if (paths.length === 0) return { marks: [], unsure: [] };
@@ -1165,11 +1179,14 @@ async function marksAt(read: GitRead, paths: readonly string[]): Promise<MarksSe
   if (rows === null) return { marks: [], unsure: [{ paths, reason: BOARD_GIT_TEXT.indexUnread(seen.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(seen)) }] };
   const marked = rows.filter((row) => row.status === "A" && row.oldMode === "000000").map((row) => row.path);
   const gone = rows.filter((row) => row.status === "D" && EMPTY_BLOBS.has(row.oldId)).map((row) => row.path);
+  const under = (entries: readonly string[], path: string) => entries.filter((entry) => entry.startsWith(`${path}/`));
+  const folders = paths.map((path) => ({ path, marked: under(marked, path).length > 0, gone: under(gone, path) }));
   return {
     marks: paths.filter((path) => marked.includes(path)),
     unsure: [
       { paths: paths.filter((path) => gone.includes(path)), reason: BOARD_GIT_TEXT.markedFileGone },
-      { paths: paths.filter((path) => marked.some((entry) => entry.startsWith(`${path}/`))), reason: BOARD_GIT_TEXT.folderNow },
+      { paths: folders.filter((folder) => folder.marked && folder.gone.length === 0).map(({ path }) => path), reason: BOARD_GIT_TEXT.folderNow(true, []) },
+      ...folders.filter((folder) => folder.gone.length > 0).map((folder) => ({ paths: [folder.path], reason: BOARD_GIT_TEXT.folderNow(folder.marked, folder.gone) })),
     ].filter((some) => some.paths.length > 0),
   };
 }
@@ -1191,20 +1208,43 @@ function patchName(path: string): string {
   return quoted;
 }
 
+/** What the closing comparison of a take-back says. */
+interface AgainstHead {
+  /** HEAD holds these and the index holds no content for them, no entry or only a mark: git calls that a staged deletion. */
+  readonly deleted: readonly string[];
+  /** Marks beside no file of HEAD. */
+  readonly marks: readonly string[];
+  /** Marks at the look before, and content now, which another writer staged in between. */
+  readonly staged: readonly string[];
+  /** Why there was no comparison. */
+  readonly unread?: string;
+}
+
 /**
- * Which of these paths HEAD holds while the index holds no content for them:
- * no entry, or only a mark. Git calls that a staged deletion. `marks` are the
- * paths that are marked now.
+ * Compares the index with HEAD at these paths. `seen` are the ones that were
+ * marks at the look before it. Another writer can have staged content there
+ * since, so each is taken for a mark only while the comparison itself shows no
+ * content. It shows no row where both sides are the same: then the mark still
+ * stands only if HEAD's file is empty, because a mark reads as an empty file.
  */
-async function deletedInIndex(read: GitRead, head: Head, paths: readonly string[], marks: readonly string[]): Promise<{ readonly deleted: readonly string[]; readonly unread?: string }> {
-  if ("unread" in head) return { deleted: [], unread: BOARD_GIT_TEXT.headNotRead(head.unread) };
-  if (head.sha === null) return { deleted: [] };
+async function againstHead(read: GitRead, head: Head, paths: readonly string[], seen: readonly string[]): Promise<AgainstHead> {
+  const unread = (why: string): AgainstHead => ({ deleted: [], marks: seen, staged: [], unread: why });
+  if ("unread" in head) return unread(BOARD_GIT_TEXT.headNotRead(head.unread));
+  if (head.sha === null) return { deleted: [], marks: seen, staged: [] };
   const compared = await read(["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", head.sha, "--", ...paths]);
   const rows = compared.ok ? parseRawZ(compared.stdout) : null;
-  if (rows === null) return { deleted: [], unread: BOARD_GIT_TEXT.indexNotCompared(compared.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(compared)) };
-  const status = new Map(rows.map((row) => [row.path, row.status]));
-  // A mark reads as an addition where HEAD does not hold the path, and as no difference at all where the committed file is empty.
-  return { deleted: paths.filter((path) => status.get(path) === "D" || (marks.includes(path) && status.get(path) !== "A")) };
+  if (rows === null) return unread(BOARD_GIT_TEXT.indexNotCompared(compared.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(compared)));
+  const at = new Map(rows.map((row) => [row.path, row]));
+  const same = seen.filter((path) => !at.has(path));
+  const held = same.length === 0 ? new Map<string, never>() : await entriesIn(read, head.sha, same);
+  if (typeof held === "string") return unread(BOARD_GIT_TEXT.indexNotCompared(held));
+  const empty = (id: string | undefined) => id !== undefined && EMPTY_BLOBS.has(id);
+  const marks = seen.filter((path) => empty(at.has(path) ? at.get(path)!.newId : held.get(path)?.id));
+  return {
+    deleted: paths.filter((path) => at.get(path)?.status === "D" || (marks.includes(path) && at.get(path)?.status !== "A")),
+    marks: marks.filter((path) => at.get(path)?.status === "A"),
+    staged: seen.filter((path) => at.has(path) && at.get(path)!.status !== "D" && !marks.includes(path)),
+  };
 }
 
 /**
@@ -1239,11 +1279,14 @@ async function takeBack(top: string, read: GitRead, writes: IndexWrites, marked:
   const sure = marked.filter((path) => !left.unsure.some(({ paths }) => paths.includes(path)));
   if (sure.length === 0) return indexPart(notices, NOTHING_LEFT);
   const head = await readHead(read);
-  const { deleted, unread } = await deletedInIndex(read, head, sure, left.marks);
-  const marks = left.marks.filter((path) => !deleted.includes(path));
+  const { deleted, marks, staged, unread } = await againstHead(read, head, sure, left.marks);
   const rest = sure.filter((path) => !marks.includes(path));
   if (unread !== undefined && rest.length > 0) {
     notices.unshift({ under: "unknown", paths: rest, reason: unread, line: BOARD_GIT_TEXT.deletionUnknown(rest.join(", "), unread, top, lookAt(rest)), undo: null });
+  }
+  if (staged.length > 0) {
+    const reason = BOARD_GIT_TEXT.stagedOver;
+    notices.unshift({ under: "unknown", paths: staged, reason, line: BOARD_GIT_TEXT.stagedOverLine(staged.join(", "), reason, top, lookAt(staged)), undo: null });
   }
   if (marks.length > 0) {
     const [undo, reason] = [undoAt(head, parent), BOARD_GIT_TEXT.takeBackFailed(failed)];
@@ -1371,7 +1414,13 @@ async function recordFiles(top: string, read: GitRead, changed: readonly Target[
   const written = changed.filter((t) => t.kind !== "delete").map((t) => t.rel);
   const bytes = new Map<string, Buffer>();
   for (const rel of written.filter((path) => set.has(path))) {
-    const held = readWholeFile(join(top, rel), SET_FILE_MAX_BYTES);
+    let held: ReturnType<typeof readWholeFile>;
+    try {
+      held = readWholeFile(join(top, rel), SET_FILE_MAX_BYTES);
+    } catch (err) {
+      // It throws what fails once the file is open. The marks are set by now, so this must end as a refusal, which takes them back.
+      return BOARD_GIT_TEXT.notRecorded(`${rel}: ${(err as Error).message}`);
+    }
     if (held.status !== "ok" && held.status !== "empty") return BOARD_GIT_TEXT.notRecorded(`${rel}: ${held.reason}`);
     bytes.set(rel, held.status === "ok" ? held.bytes : Buffer.alloc(0));
   }

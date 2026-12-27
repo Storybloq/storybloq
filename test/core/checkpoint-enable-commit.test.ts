@@ -670,6 +670,8 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
   });
 
   describe("whether HEAD holds the files could not be seen: one line says so and why, and no command", () => {
+    // These rows pin what git says, so git says it in one language.
+    beforeEach(() => { vi.stubEnv("LC_ALL", "C"); });
     /** The second call on a board without a team, which asks git nothing before that. `nested`: the project is in this folder of the repository. */
     async function second(change: (top: string) => void, nested?: string): Promise<{ root: string; md: string; json: Record<string, unknown> }> {
       const { top, root } = await makeProjectRepo(nested === undefined ? {} : { nested });

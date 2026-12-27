@@ -344,7 +344,9 @@ describe("scanBackwardForBoundary", () => {
   it("is null-boundary when none is present and null when unopenable", () => {
     withDir((dir) => {
       const path = writeTranscript(dir, "p", SID, growingSession(2, 1, 1));
-      expect(scanBackwardForBoundary(req(path))).toMatchObject({ boundary: null, scannedBytes: statSync(path).size });
+      const { size, dev, ino } = statSync(path);
+      const sha256 = createHash("sha256").update(readFileSync(path).subarray(-64)).digest("hex");
+      expect(scanBackwardForBoundary(req(path))).toEqual({ boundary: null, scannedBytes: size, place: { offset: size, sha256, incarnation: `${dev}:${ino}` } });
       expect(scanBackwardForBoundary(req(join(dir, "x.jsonl")))).toBeNull();
     });
   });

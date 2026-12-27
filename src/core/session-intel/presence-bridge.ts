@@ -505,7 +505,7 @@ export interface ReconcileInput {
   readonly cfg: SessionIntelConfig;
   /** Boundaries the entry point's own tail scan saw (ascending). */
   readonly tailBoundaries: readonly TranscriptBoundary[];
-  /** ISS-1565: where that scan ended. Without it the tail is taken as given for the record and never offered to the ledger. */
+  /** ISS-1565: where that scan ended. Without it the tail is used nowhere. */
   readonly tailPlace?: TranscriptPlace | null;
   /** Authorized transcript path for the read from the boundary cursor, if any. */
   readonly transcriptPath: string | null;
@@ -665,8 +665,8 @@ export interface OpenBoundaryWork {
   readonly era: string;
   readonly transcriptPath: string;
   readonly look: ForwardScan;
-  /** Of the stretch, then what the tail shows. */
-  readonly boundaries: readonly TranscriptBoundary[];
+  /** What the tail shows, with the place of its own read: the tail can lie behind the end of `look`. */
+  readonly tail: { readonly boundaries: readonly TranscriptBoundary[]; readonly place: TranscriptPlace } | null;
   /** The cursor as the first write left it: the second one only replaces this value. */
   readonly left: SessionIntelBoundaryCursor;
   /** The cursor once the ledger has the stretch. Null when the stretch had no boundary: `left` is at its end. */
@@ -754,11 +754,11 @@ export function reconcileUnderLock(input: ReconcileInput, budgetMs: number): Rec
     locked = resolvePending(root, sessionId, input.now, true);
     // In here, because the lock can take as long as a lifecycle hook waits.
     const [lookHolds, tailHolds, backHolds] = transcriptPath ? placesStillHold(transcriptPath, [look?.end, input.tailPlace, back?.place]) : [];
-    const tail = tailHolds || input.tailPlace == null ? input.tailBoundaries : [];
+    const tail = tailHolds && input.tailBoundaries.length > 0 ? { boundaries: input.tailBoundaries, place: input.tailPlace! } : null;
     const stale: BoundaryRefusal | null = look === null ? "transcript not read"
       : !lookHolds ? "transcript changed during the call"
         : !sameBoundaryCursor(current.boundaryCursor, seen) ? "moved by another caller" : null;
-    const newest = newestOf(stale === null ? [...look!.boundaries, ...tail, backHolds ? back!.boundary : null] : tail);
+    const newest = newestOf([...(tail?.boundaries ?? []), ...(stale === null ? [...look!.boundaries, backHolds ? back!.boundary : null] : [])]);
     const r = reconcileIntel(current, newest, locked.listing, input.cfg, input.now);
     unlink = r.unlink;
     status = r.status;
@@ -776,11 +776,10 @@ export function reconcileUnderLock(input: ReconcileInput, budgetMs: number): Rec
     // The last attempt leaves the cursor behind its boundary, so that even a
     // caller killed in its step ends that boundary's attempts.
     const left = first === null ? settled : last ? { ...first.behind, tries: 0 } : { ...first.at, tries: attempt };
-    const offered = [...boundaries, ...(tailHolds ? tail : [])];
-    if (offered.length > 0) {
+    if (boundaries.length > 0 || tail !== null) {
       open = {
         root, rootIdentity: caller!.rootIdentity ?? null, sessionId, era: caller!.era!, transcriptPath: transcriptPath!,
-        look: look!, boundaries: offered, left, settled: first === null ? null : settled, attempt,
+        look: look!, tail, left, settled: first === null ? null : settled, attempt,
         lastChanceFor: last ? boundaries[0]!.timestamp : null, perSession: input.cfg.boundarySampleCount, now: input.now,
       };
     }

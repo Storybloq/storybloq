@@ -14,7 +14,7 @@ import { MAX_BOUNDARY_ATTEMPTS } from "../../presence/session-intel-fields.js";
 import { LEDGER_GLOBAL_CAP, LEDGER_LOCK_BUDGET_MS, ingestWithReport, ledgerKeyOf, withNames, type IngestOutcome, type LedgerEntry } from "./boundary-ledger.js";
 import { readEra } from "./era-store.js";
 import { boundaryInsideEra, revalidateCandidateIdentity, settleBoundaryCursor, type BoundaryRefusal, type OpenBoundaryWork, type ReconcileOutcome } from "./presence-bridge.js";
-import { forwardStillHolds, type ForwardScan } from "./transcript-scan.js";
+import { placesStillHold, type ForwardScan } from "./transcript-scan.js";
 import type { ScanResult } from "./types.js";
 
 /** Stamp boundaries seen by a BOUND scan with the caller's live era where they fall inside its proven interval. */
@@ -121,9 +121,13 @@ function runStep(work: OpenBoundaryWork, time: BoundaryStepTime | undefined): Bo
   if (left < 0) return failedStep(work, "deferred");
   const rootHolds = () => work.rootIdentity === null || revalidateCandidateIdentity(work.root, work.rootIdentity);
   if (!rootHolds()) return failedStep(work, "failed");
-  if (!forwardStillHolds(work.transcriptPath, work.look)) return failedStep(work, "transcript changed during the call");
+  // Each read answers for its own boundaries. Without the stretch the step fails; the tail alone is left out, as a later call reads up to there.
+  const [lookHolds, tailHolds] = placesStillHold(work.transcriptPath, [work.look.end, work.tail?.place]);
+  if (!lookHolds) return failedStep(work, "transcript changed during the call");
+  const boundaries = [...work.look.boundaries, ...(tailHolds ? work.tail!.boundaries : [])];
+  if (boundaries.length === 0) return reportOf(work.look, "none");
 
-  const ingest = ingestWithReport(work.root, stampBoundaries(work.root, work.sessionId, work.era, work, work.now), work.perSession, LEDGER_GLOBAL_CAP, {
+  const ingest = ingestWithReport(work.root, stampBoundaries(work.root, work.sessionId, work.era, { boundaries }, work.now), work.perSession, LEDGER_GLOBAL_CAP, {
     ...(time ? { deadline: time.startedAt + time.softMs, clock } : {}),
     lockBudgetMs: Math.min(time?.ledgerWaitMs ?? (time ? 0 : LEDGER_LOCK_BUDGET_MS), left),
   });

@@ -81,7 +81,7 @@ import {
 } from "../../src/core/session-intel/presence-bridge.js";
 import { resolveSessionIntelConfig } from "../../src/core/session-intel/config.js";
 import { computeSample } from "../../src/core/session-intel/sampler.js";
-import { scanTail } from "../../src/core/session-intel/transcript-scan.js";
+import { placeOf, scanTail } from "../../src/core/session-intel/transcript-scan.js";
 import { processEra } from "../../src/core/session-intel/process-era.js";
 import { applyPresenceEnrichment, LIFECYCLE_LOCK_BUDGET_MS } from "../../src/core/presence-enrichment.js";
 import { emptySessionIntel, type SessionIntelPresence } from "../../src/presence/session-intel-fields.js";
@@ -303,13 +303,27 @@ describe("pending files and reconcileUnderLock", () => {
     withRoot((root) => {
       seed(root, { era: "1:2" });
       markCompactPending(root, SID, { eventId: "e", era: "1:2", at: at(1) });
-      const b = { timestamp: at(2), trigger: "auto" as const, preTokens: 1, postTokens: 1 };
-      const r = reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [b], transcriptPath: null, now: T0 + 3 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
+      const path = writeTranscript(join(root, "projects"), "p", SID, [boundaryRecord({ ts: at(2), pre: 1 })]);
+      const tail = scanTail({ path, sessionId: SID, era: null, revisionSeen: null, epochSince: null })!;
+      const seen = { root, sessionId: SID, cfg, tailBoundaries: tail.boundaries, tailPlace: placeOf(tail.observation), transcriptPath: path };
+      const r = reconcileUnderLock({ ...seen, now: T0 + 3 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(r.status).toBe("complete");
       const rev = intelOf(root).revision;
       expect(intelOf(root).lastBoundaryAt).toBe(at(2));
-      reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [b], transcriptPath: null, now: T0 + 4 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
+      reconcileUnderLock({ ...seen, now: T0 + 4 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
       expect(intelOf(root).revision).toBe(rev);
+    });
+  });
+
+  it("ISS-1565: a tail that does not say where it was read resets nothing", () => {
+    withRoot((root) => {
+      seed(root, { era: "1:2" });
+      const path = writeTranscript(join(root, "projects"), "p", SID, growingSession(2, 1, 1));
+      const b = { timestamp: at(2), trigger: "auto" as const, preTokens: 1, postTokens: 1 };
+      for (const tailPlace of [undefined, null]) {
+        reconcileUnderLock({ root, sessionId: SID, cfg, tailBoundaries: [b], tailPlace, transcriptPath: path, now: T0 + 3 * 60_000 }, LIFECYCLE_LOCK_BUDGET_MS);
+        expect(intelOf(root).lastBoundaryAt).toBeNull();
+      }
     });
   });
 

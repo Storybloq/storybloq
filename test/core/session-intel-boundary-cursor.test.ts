@@ -754,6 +754,49 @@ describe("a long way behind", () => {
     expect(s.cursor()!.offset).toBe(s.size());
   });
 
+  /** B2 stands in the tail, more than a piece behind the cursor; `B1` in the piece itself, when there is one. */
+  const farTail = (s: Session, inPiece: string[]): number => {
+    s.append(...inPiece, filler(5 * MIB));
+    const from = s.size();
+    s.append(B2, after(6.5));
+    return from;
+  };
+  const gone: Array<[string, (s: Session, from: number) => void]> = [
+    ["cut off", (s, from) => truncateSync(s.transcript, from)],
+    ["overwritten", (s, from) => writeFileSync(s.transcript, Buffer.concat([readFileSync(s.transcript).subarray(0, from), Buffer.from("y".repeat(s.size() - from))]))],
+  ];
+  it.each(gone)("28: the tail's boundary is %s between the first write and the step: the piece's one is recorded, the tail's is not", (_how, change) => {
+    const s = begun();
+    const from = farTail(s, [B1]);
+    let between: SessionIntelPresence | null = null;
+    beforeWrite(2, () => { between = s.intel(); change(s, from); });
+    expect(s.query(7).boundaries).toMatchObject({ status: "written", written: 1, attempt: 1, cursor: "settled" });
+    expect(between).toMatchObject({ lastBoundaryAt: at(6) }); // BETWEEN: it was in the file at the first write
+    expect(times(s)).toEqual([at(5)]);
+    seam.record = null;
+    s.append("", after(7));
+    s.query(8);
+    expect(s.cursor()!.offset).toBe(s.size());
+    expect(times(s)).toEqual([at(5)]);
+  });
+
+  it.each(gone)("28: the tail's boundary is %s, and the piece has none: there is nothing to offer, and no ledger is made", (_how, change) => {
+    const s = begun();
+    const from = farTail(s, []);
+    seam.ledgerWaits = [];
+    beforeWrite(2, () => change(s, from));
+    expect(s.query(7).boundaries).toMatchObject({ status: "none", written: 0, attempt: 0, cursor: null });
+    expect(seam.ledgerWaits).toEqual([]);
+    expect(s.ledgerBytes()).toBeNull();
+  });
+
+  it("28: the tail's boundary is still there: it is offered at once, although the piece ends before it", () => {
+    const s = begun();
+    farTail(s, []);
+    expect(s.query(7).boundaries).toMatchObject({ status: "written", attempt: 0, cursor: null });
+    expect(times(s)).toEqual([at(6)]);
+  });
+
   it("28: a boundary in the first piece and none in the last 4 MiB: the record follows the first", () => {
     const s = begun();
     s.append(B1, filler(9 * MIB), after());
@@ -1112,6 +1155,20 @@ describe("the count of compactions the ledger does not hold yet", () => {
     expect(s.query(7)).toMatchObject({ unrecordedBoundaries: 1, boundaries: { status: "not reconciled" } });
   });
 
+  it("two whose times are one instant in two spellings are two, as in the ledger", () => {
+    const s = begun();
+    const [long, short] = [at(5), at(5).replace(".000Z", "Z")];
+    s.append(boundaryRecord({ ts: long, pre: 417_000 }), boundaryRecord({ ts: short, pre: 416_000 }), after());
+    seam.ledger = () => "busy";
+    expect(s.query(7).unrecordedBoundaries).toBe(2);
+    seam.ledger = null;
+    ingestBoundaries(s.root, [{ sessionId: SID, era: null, captureKind: null, timestamp: long, trigger: "auto", preTokens: 417_000, postTokens: 1, autoCompactWindowAtStart: null }], 20);
+    expect(times(s)).toEqual([long]); // BETWEEN
+    expect(s.query(8).unrecordedBoundaries).toBe(1);
+    expect([...times(s)].sort()).toEqual([long, short].sort());
+    expect(s.query(9).unrecordedBoundaries).toBe(0);
+  });
+
   it("one that is no longer in the file is not counted", () => {
     const s = begun();
     const from = s.size();
@@ -1142,6 +1199,15 @@ describe("33: several callers at once", () => {
     seam.record = null;
     s.query(8);
     expect(times(s)).toEqual([at(5)]);
+  });
+
+  it("a: the late caller's own tail still resets the record, and is offered nowhere", () => {
+    const s = begun();
+    s.append(B1, after());
+    beforeWrite(1, () => replace(s, (c) => ({ ...c, tries: 1 })));
+    expect(s.query(7).boundaries!.status).toBe("moved by another caller");
+    expect(s.intel().lastBoundaryAt).toBe(at(5));
+    expect(s.ledger()).toEqual([]);
   });
 
   it("a: a caller that looked from far ahead does not win over a smaller offset", () => {

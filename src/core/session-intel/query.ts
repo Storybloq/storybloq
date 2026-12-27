@@ -19,7 +19,7 @@ import { currentStorybloqClient } from "../../autonomous/client-profile.js";
 import { isPresenceEnabled } from "../../presence/handler.js";
 import { readAutoCompactWindow } from "../claude-settings.js";
 import { readSessionIntelConfig, resolveSessionIntelConfig, type SessionIntelConfig } from "./config.js";
-import { readLedger, type IngestOutcome } from "./boundary-ledger.js";
+import { ledgerKeyOf, readLedger, type IngestOutcome } from "./boundary-ledger.js";
 import { BoundaryWork, ingestOutcomeOf, type BoundaryReport } from "./boundary-step.js";
 import { resolveCeiling } from "./ceiling-resolver.js";
 import { countEvidence, disproofStanding } from "./disproof.js";
@@ -275,11 +275,11 @@ export function sampleSession(opts: SampleSessionOptions): SessionIntelResult {
   // ISS-1541: a count is judged by the record it came from. Without a count
   // there is nothing to judge, and the forecast shown is the latest model's.
   const counted = scan.contextTokens !== null;
-  const recordedAt = new Set(ledger.filter((e) => e.sessionId === sessionId).map((e) => Date.parse(e.timestamp)));
+  const recorded = new Set(ledger.map(ledgerKeyOf));
   // By the scan the answer comes from and by the forward read, whether or not that one left work for the ledger.
   const forward = look !== null && look.boundaries.length > 0 && forwardStillHolds(transcriptPath, look) ? look.boundaries : [];
-  const seen = new Set([...scan.boundaries, ...forward].map((b) => Date.parse(b.timestamp)));
-  const unrecordedBoundaries = [...seen].filter((at) => !recordedAt.has(at)).length;
+  const seen = new Set([...scan.boundaries, ...forward].map((b) => ledgerKeyOf({ sessionId, timestamp: b.timestamp })));
+  const unrecordedBoundaries = [...seen].filter((key) => !recorded.has(key)).length;
   const jump = jumpAllowanceFor(scan.deltas, cfg);
   const sampledAt = new Date(now).toISOString();
   const resolve = (rec: typeof recordNow): SampleResolution => {

@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
-import { basename, dirname, extname, join, relative, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isBoardPath, type BoardTargetKind, type BoardWriteContext } from "./board-write-recorder.js";
 import { OutputEnd } from "./output-end.js";
@@ -20,7 +21,7 @@ import { OutputEnd } from "./output-end.js";
 
 /** The one wording of the commit option, shared by the MCP param, the CLI flag and the reference. */
 export const COMMIT_PARAM_DESCRIPTION =
-  "Commit exactly the board file(s) this call wrote: path-scoped add and `git commit --only`, refused if any of those files already has a staged change, and verified to contain only those files. Default false. Leave it false in a worker seat: the pen commits ledger files (N-109), and with one pen per repo the pen decides when. A git hook in the repository can refuse the commit: the file stays written and uncommitted, and the reply gives the last lines of the hook's output. A writer in another process between this write and the commit is not serialized.";
+  "Commit exactly the board file(s) this call wrote, with `git commit --only`: refused if any of those files already has a staged change, and verified to contain only those files. Nothing is staged for it; a new file is only marked (`git add -N`), and the mark is taken back when there is no commit. The branch's reflog names such a commit `commit (storybloq <id>): <subject>`. Needs git 2.34 or newer. Default false. Leave it false in a worker seat: the pen commits ledger files (N-109), and with one pen per repo the pen decides when. A git hook in the repository can refuse the commit: the file stays written and uncommitted, and the reply gives the last lines of the hook's output. A writer in another process between this write and the commit is not serialized.";
 
 /**
  * The MCP schema's short form: it repeats on every board write tool, so it
@@ -56,24 +57,62 @@ export const BOARD_GIT_TEXT = {
       : `, ${last} (${omitted === null ? "earlier output" : `${omitted} earlier`} left out):`;
     return `${files} written and NOT committed; git's output${which}`;
   },
-  /** ISS-1560: the index after an add or a commit that failed. Paths are relative to the repository named. */
+  /** ISS-1560: what a refusal says about the way to it. Every command in a reply is for the repository named beside it. */
+  gitTooOld: (version: string) => `git 2.34 or newer is needed for the commit option; this is ${version}`,
+  gitVersionUnread: (line: string) => `the version of git could not be read (${line})`,
+  pathIs: (path: string, what: string) => `${path} is ${what}`,
+  changedMeanwhile: (path: string, row: string) => `${path} changed while the commit was prepared (git status shows "${row}")`,
+  notRecorded: (detail: string) => `what is to be committed could not be recorded (${detail})`,
+  outputCut: "its output was cut",
+  notWhole: "its answer is not whole",
+  /** ISS-1560: the index after a commit that did not happen. */
   nothingLeftStaged: "Git: this call left nothing staged",
-  leftStaged: (detail: string, repo: string, command: string) =>
-    `Git: could not unstage what this call staged (${detail}); nothing was forced. In ${repo} run: ${command}`,
-  /** No failure: what is staged may be another writer's, so it stays. */
-  leftAlone: (why: string, repo: string, command: string) => `Git: nothing was unstaged: ${why}. To unstage by hand, in ${repo} run: ${command}`,
-  stagedByWhom: (command: string, files: string) => `${command} failed, so this call cannot tell who staged ${files}`,
-  stillRunning: (command: string) => `${command} did not end after it was killed, so what is staged is uncertain`,
+  addNotEnded: "git add -N has not ended, a mark may still appear",
+  takeBackNotEnded: "the take-back has not ended",
+  commitNotEnded: "git commit has not ended",
+  indexUnread: (detail: string) => `the index could not be read (${detail})`,
+  markedFileGone: "the file is gone, and a tracked empty file that was deleted reads the same",
+  takeBackFailed: (detail: string) => `taking the mark back failed (${detail})`,
+  marksLeft: (files: string, why: string, repo: string, command: string) =>
+    `Git: still marked for adding (git add -N, no content staged): ${files}; ${why}. While a mark is there, git stash fails and git commit -a takes the file. In ${repo} run: ${command}`,
+  marksUnknown: (files: string, why: string, repo: string, command: string) =>
+    `Git: whether a mark for adding (git add -N) is still there is not known for ${files}: ${why}. To look, in ${repo} run: ${command}`,
+  /** ISS-1560: the index after a commit that git made, or may have made. */
+  notInStep: (sha: string, { failed, unread }: { readonly failed: boolean; readonly unread?: string }, files: string, repo: string, look: string, command: string) =>
+    `git made commit ${sha}${failed ? " and then failed" : ""}. ${unread === undefined ? "Its index does not match that commit" : `Whether the index matches that commit could not be read (${unread})`} for one or more of ${files}: `
+    + `it may still hold the state from before the commit, and a plain git commit would then undo the commit for them. Look first, in ${repo}: ${look}. If nothing was staged there on purpose: ${command}`,
+  commitUnknown: "whether git made a commit is not known",
+  commitNotHeld: "the branch does not hold a commit of this call",
+  commitHeldUnknown: "whether the branch holds this call's commit is not known",
+  markBesideUnknown: (known: string, files: string, repo: string, look: string, command: string | undefined) =>
+    `${known}, and the index still holds this call's mark (git add -N, no content staged) at ${files}. Look first, in ${repo}: ${look}${command === undefined ? "" : `. Then: ${command}`}`,
+  lockLeft: (lock: string, repo: string) =>
+    `Git: an index lock is there: ${lock}. Git commands that write the index fail until it is gone. Before you remove it, make sure that no git process still runs in ${repo} and that it is not another writer's`,
+  lockInUse: (lock: string) => `Git: an index lock is there: ${lock}. A git command of this call may still run and hold it, so do not remove it now`,
+  lockUnread: (detail: string) => `Git: whether an index lock was left behind could not be read (${detail})`,
   /** ISS-1560: git made the commit and failed after it. */
   failedAfterCommit: (detail: string) =>
     `the commit is there, but the git command failed (${detail}); a hook that runs after a commit may not have run to its end`,
+  notEnded: "git has not ended",
+  hooksMoved: (times: number) => `hooks of this repository moved the branch ${times} more time${times === 1 ? "" : "s"} during the commit`,
+  otherContent: (files: string) => `the commit holds other content than this call recorded at ${files}`,
+  branchEndedAt: (sha: string, why: string) => `the branch ended at ${sha}${why}`,
+  notOnBranch: (sha: string) => `git's record names commit ${sha} for this call, and the branch does not hold it`,
+  onBranchUnread: (sha: string, detail: string) => `git's record names commit ${sha} for this call, and whether the branch holds it could not be read (${detail})`,
+  holdsUnread: (sha: string, detail: string) => `what commit ${sha} holds could not be read (${detail})`,
+  /** ISS-1560: no word of this call in the branch's record, or no record. */
+  notInRecord: "git reported a commit, and the branch's record shows none of this call",
+  mayYetCommit: (failed: string) => `whether a commit comes is not known: git commit did not end after it was killed (${failed})`,
+  headTaken: "the branch's record could not be used; HEAD was taken as this call's commit",
   headUnread: (failed: string, detail: string) =>
     `git commit failed (${failed}), and whether it made the commit is not known: HEAD could not be read (${detail})`,
-  headHoldsOther: (files: string) => `HEAD moved, and was not seen to hold what this call staged in ${files}`,
+  headMoved: (failed: string, head: string) =>
+    `whether git made a commit is not known: git commit failed (${failed}), the branch's record could not be used, and HEAD is now ${head}`,
+  commitNotSeen: (why: string) => `git reported a commit, and it was not seen: the branch's record could not be used, and ${why}`,
+  headNotRead: (detail: string) => `HEAD could not be read (${detail})`,
+  headIsOther: (sha: string, why: string) => `HEAD, now ${sha}, is not seen to be it (${why})`,
   commitOutputNote: (note: string) => `Git: ${note}`,
   commitOutputLine: (line: string) => `Git:   ${line}`,
-  verificationFailed: (list: string) => `Git: commit verification failed (HEAD changed ${list})`,
-  shaLookupFailed: (detail: string) => `commit created; SHA lookup failed: ${detail}`,
   verificationFailedReason: (reason: string) => `Git: commit verification failed (${reason})`,
   committed: (sha: string) => `Git: committed ${sha}`,
   /** ISS-1427 C1: named when a write left its file uncommitted and the caller did not ask for a commit. */
@@ -164,7 +203,7 @@ export const COMMIT_VERBS: Readonly<Record<string, string>> = {
 const LAND_HINT_TIMEOUT_MS = 1000;
 
 /** ISS-1427 C1: a written file in one of these states is one `commit: true` would have committed. */
-const UNCOMMITTED_STATES: ReadonlySet<string> = new Set(["untracked", "modified"]);
+const UNCOMMITTED_STATES: ReadonlySet<string> = new Set(["untracked", "marked for adding", "modified"]);
 
 /** Tools that never commit, whatever `commit` says. */
 export const COMMIT_INELIGIBLE_TOOLS: readonly string[] = ["storybloq_snapshot", "snapshot"];
@@ -435,7 +474,7 @@ function refusedCommitOutput(result: GitRawResult): { reason: string; output: Co
 function failureDetail(result: GitRawResult): string {
   if (result.timedOut) return BOARD_GIT_TEXT.timedOut;
   if (result.spawnError) return BOARD_GIT_TEXT.gitUnavailable;
-  return firstLine(result.stderr);
+  return result.truncated ? BOARD_GIT_TEXT.outputCut : firstLine(result.stderr);
 }
 
 // --- Porcelain parsing and the state table ---
@@ -495,6 +534,8 @@ export function stateOf(xy: string): string {
   const y = xy[1] ?? " ";
   if (xy === "??") return "untracked";
   if (xy === "!!") return "ignored";
+  // ISS-1560: `git add -N`: the index knows the path and holds no content for it. With "D" a commit holds the file, so git calls that a staged deletion.
+  if (xy === " A" || xy === "DA") return "marked for adding";
   if (x === "U" || y === "U" || xy === "AA" || xy === "DD") return "conflict";
   if (x === "D" || y === "D") return "deleted";
   if (x === "T" || y === "T") return "modified";
@@ -517,16 +558,31 @@ export interface BoardGitCommitOutcome {
   readonly sha?: string;
   readonly reason?: string;
   readonly paths: string[];
-  /** ISS-1544: git refused the commit with more than one line of output (a hook's report). ISS-1560: or it made the commit and failed after it. */
+  /** ISS-1544: git refused the commit with more than one line of output (a hook's report). ISS-1560: or what there is to say about a commit that was made. */
   readonly note?: string;
   readonly output?: CommitOutputExcerpt;
-  /** ISS-1560: set only when paths of this call are, or may be, still staged after a git command that failed: why, and what unstages them. */
-  readonly leftStaged?: LeftStaged;
+  /** ISS-1560: the files that the commit holds with other content than this call recorded right before it: a hook rewrote them, or somebody else did. */
+  readonly differs?: string[];
+  /** ISS-1560: set only when there is something to say about the index. */
+  readonly index?: BoardIndexAfter;
 }
 
-interface LeftStaged {
-  readonly reason: string;
-  readonly command: string;
+/** ISS-1560: what a commit that failed, or was not seen, leaves in the index. The commands are for the folder `repo` and hold only the paths named here. */
+export interface BoardIndexAfter {
+  /** Marked for adding (`git add -N`) by this call and still so; no content is staged. */
+  readonly marks?: string[];
+  /** Nobody can say: a git command has not ended, or did not answer, or the file is gone. */
+  readonly unknown?: string[];
+  /** Entries that do not match the commit git made, or may have made: one or more of these. */
+  readonly notInStep?: string[];
+  /** Why, in words; with `notInStep` it is all there is to know before `fix` is run. */
+  readonly reason?: string;
+  /** Takes the marks away, or puts the entries in step with the commit. Absent while a git command of this call may still run. */
+  readonly fix?: string;
+  /** Shows what git sees at these paths; it only reads. */
+  readonly look: string;
+  /** An index lock that was there after a git command of this call was ended by force. */
+  readonly lock?: string;
 }
 
 interface CommitResult {
@@ -589,7 +645,7 @@ function noGitReason(result: GitRawResult): string | null {
 
 async function readStates(top: string, targets: Target[]): Promise<Map<string, string>> {
   const states = new Map<string, string>();
-  const status = await runGitRaw(top, ["status", "--porcelain=v1", "-z", "-uall", "--ignored=matching", "--", ...targets.map((t) => t.rel)]);
+  const status = await runGitRaw(top, ["status", "--porcelain=v1", "-z", "-uall", "--no-renames", "--ignored=matching", "--", ...targets.map((t) => t.rel)]);
   const rows = new Map<string, string>();
   if (status.ok) {
     for (const entry of parseStatusZ(status.stdout, status.truncated).entries) rows.set(entry.path, entry.xy);
@@ -600,7 +656,7 @@ async function readStates(top: string, targets: Target[]): Promise<Map<string, s
   for (const target of targets) {
     const xy = rows.get(target.rel) ?? dirRows.find(([dir]) => target.rel.startsWith(dir))?.[1];
     if (!status.ok) {
-      states.set(target.rel, `unknown (${firstLine(status.stderr)})`);
+      states.set(target.rel, `unknown (${failureDetail(status)})`);
     } else if (xy !== undefined) {
       states.set(target.rel, stateOf(xy));
     } else if ((await runGitRaw(top, ["cat-file", "-e", `HEAD:${target.rel}`])).ok) {
@@ -663,137 +719,513 @@ function forShell(paths: readonly string[]): { readonly git: string; readonly wo
   return { git: paths.some((path) => /[*?[\\]|^:/.test(path)) ? "git --literal-pathspecs" : "git", words: paths.map(shellWord).join(" ") };
 }
 
+/** A git command that only reads, run in the repository's top folder. */
+type GitRead = (args: readonly string[]) => Promise<GitRawResult>;
+
+/** What a read gets when its time is used up before it starts. */
+const NO_ANSWER_IN_TIME: GitRawResult = { ok: false, code: null, stdout: "", stderr: "", timedOut: true, spawnError: null, truncated: false };
+
+/** Reads that share one deadline: each gets what is left of it. */
+function readsWithin(top: string, ms: number): GitRead {
+  const budget = new Budget(ms);
+  return (args) => (budget.expired() ? Promise.resolve(NO_ANSWER_IN_TIME) : runGitRaw(top, args, { timeoutMs: Math.min(DEFAULT_TIMEOUT_MS, budget.remaining()) }));
+}
+
 /** HEAD's commit, null in a repository without a first one, or why git could not say. */
-async function readHead(top: string): Promise<{ readonly sha: string | null } | { readonly unread: string }> {
-  const ref = await runGitRaw(top, ["rev-parse", "--verify", "-q", "HEAD"]);
+async function readHead(read: GitRead): Promise<{ readonly sha: string | null } | { readonly unread: string }> {
+  const ref = await read(["rev-parse", "--verify", "-q", "HEAD"]);
   if (ref.ok) return { sha: ref.stdout.trim() };
   // No first commit only on the quiet "no such ref" exit; any other failure is not one.
   return ref.code === 1 ? { sha: null } : { unread: failureDetail(ref) };
 }
 
-/**
- * ISS-1560: those of these paths that are staged. When git cannot answer for
- * all of them it is asked one by one, and a path it cannot answer for counts:
- * nothing is called unstaged that was not seen to be.
- */
-async function stagedOf(top: string, paths: readonly string[]): Promise<string[]> {
-  const all = await runGitRaw(top, ["diff", "--cached", "--name-only", "-z", "--no-renames", "--", ...paths]);
-  if (all.ok) return parseNamesZ(all.stdout, false).names;
-  const staged: string[] = [];
-  for (const path of paths) {
-    if ((await runGitRaw(top, ["diff", "--cached", "--quiet", "--", path])).code !== 0) staged.push(path);
+// --- ISS-1560: the commit option: nothing is staged for it, and git's own record says what became of it ---
+
+/** The lowest git the commit option runs on is 2.34. */
+const LOWEST_GIT_MINOR = 34;
+/** All reads after the commit command together. */
+const AFTER_COMMIT_MS = 10_000;
+/** How many entries of the branch's record are read after the commit command. */
+const RECORDS_READ = 512;
+/** An object id in full, SHA-1 or SHA-256. */
+const FULL_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** The empty file, SHA-1 and SHA-256: what an entry without content names. */
+const EMPTY_BLOBS: ReadonlySet<string> = new Set([
+  "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+]);
+
+/** Why the commit option cannot use this git, or null. Asked at every write, because the next one can find another git on its PATH. */
+async function gitRefused(read: GitRead): Promise<string | null> {
+  const answer = await read(["version"]);
+  const version = /^git version ((\d+)\.(\d+)\S*)/.exec(answer.stdout);
+  if (!answer.ok || !version) return BOARD_GIT_TEXT.gitVersionUnread(answer.ok ? firstLine(answer.stdout) : failureDetail(answer));
+  const [major, minor] = [Number(version[2]), Number(version[3])];
+  return major > 2 || (major === 2 && minor >= LOWEST_GIT_MINOR) ? null : BOARD_GIT_TEXT.gitTooOld(version[1]!);
+}
+
+/** One record of `--raw --no-abbrev -z`: an entry before and after, as modes and object ids. */
+interface RawRow {
+  readonly oldMode: string;
+  readonly newMode: string;
+  readonly oldId: string;
+  readonly newId: string;
+  readonly status: string;
+  readonly path: string;
+}
+
+/** Those records, or null when one of them is not whole: a cut answer must not read as "nothing there". */
+function parseRawZ(stdout: string): RawRow[] | null {
+  const fields = stdout.split("\0");
+  if (fields.pop() !== "" || fields.length % 2 !== 0) return null;
+  const rows: RawRow[] = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [, oldMode, newMode, oldId, newId, status] = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])$/.exec(fields[i]!) ?? [];
+    const path = fields[i + 1]!;
+    if (!oldMode || !newMode || !oldId || !newId || !status || !path || !FULL_ID.test(oldId) || !FULL_ID.test(newId)) return null;
+    rows.push({ oldMode, newMode, oldId, newId, status, path });
   }
-  return staged;
+  return rows;
+}
+
+/** One entry of a branch's reflog. */
+interface ReflogEntry {
+  /** All of it, to find the same entry again. */
+  readonly record: string;
+  readonly id: string;
+  readonly message: string;
+}
+
+/** The newest entries of the branch's reflog, newest first, or null when they were not read whole. */
+async function branchRecord(read: GitRead, branch: string, count: number): Promise<ReflogEntry[] | null> {
+  // `--no-show-signature`: with `log.showSignature` git prints other text between the records.
+  const log = await read(["reflog", "show", "-n", String(count), "-z", "--no-show-signature", "--date=raw", "--format=%H%x1f%gd%x1f%gs", branch, "--"]);
+  if (!log.ok) return null;
+  const records = log.stdout.split("\0");
+  if (records.pop() !== "") return null;
+  const entries: ReflogEntry[] = [];
+  for (const record of records) {
+    const [id = "", at, ...message] = record.split("\x1f");
+    if (!FULL_ID.test(id) || at === undefined || message.length === 0) return null;
+    entries.push({ record, id, message: message.join("\x1f") });
+  }
+  return entries;
+}
+
+/** What is known when the commit command starts, and what became of it is judged by. */
+interface Attempt {
+  /** The branch HEAD names, in full. */
+  readonly branch: string;
+  /** HEAD before the command; null without a first commit. */
+  readonly parent: string | null;
+  /** What git writes in front of the subject in the branch's record, for this command and for what its hooks do to the branch. */
+  readonly label: string;
+  /** The newest entry of that record before the command. */
+  readonly before: ReflogEntry | "none" | "unread";
+  /** Each file of this call with its blob id right before the command, or null when the call deleted it. */
+  readonly files: ReadonlyMap<string, string | null>;
 }
 
 /**
- * The command that unstages these paths by hand. `restore`, because agents are
- * told not to run `reset` in a checkout they share; it needs a first commit.
+ * What the branch's record says about the command with this label: the commit
+ * its newest entry names and how many entries there are, that it made none, or
+ * nothing certain. "None" needs the entry from before the command among those
+ * that were read, or a record that was empty then and was read to its start.
  */
-async function unstageCommand(top: string, paths: readonly string[]): Promise<string> {
-  const head = await readHead(top);
-  const verb = "sha" in head && head.sha === null ? "reset -q" : "restore --staged";
+function evidenceIn(entries: readonly ReflogEntry[] | null, { label, before }: Attempt): { readonly sha: string; readonly count: number } | "none" | "unknown" {
+  if (entries === null) return "unknown";
+  // Without the colon: a rebase that a hook runs writes "<label> (finish): ...".
+  const ours = entries.filter((e) => e.message.startsWith(label));
+  if (ours.length > 0) return { sha: ours[0]!.id, count: ours.length };
+  if (before === "unread") return "unknown";
+  if (before === "none") return entries.length > 0 && entries.length < RECORDS_READ ? "none" : "unknown";
+  return entries.some((e) => e.record === before.record) ? "none" : "unknown";
+}
+
+/** Whether HEAD names this branch. A detached HEAD and one that cannot be read do not. */
+async function headIsOn(read: GitRead, branch: string): Promise<boolean> {
+  const ref = await read(["symbolic-ref", "-q", "HEAD"]);
+  return ref.ok && ref.stdout.trim() === branch;
+}
+
+/** What a commit holds of what the call recorded before it. */
+interface Held {
+  /** Its first parent; null for a root. */
+  readonly parent: string | null;
+  /** What is not so in it: another set of files, a file missing, a link. */
+  readonly wrong: readonly string[];
+  /** The written files that it holds with other content. */
+  readonly other: readonly string[];
+}
+
+/**
+ * Compares a commit with the files the call recorded. The execute bit is not
+ * looked at (git decides it by `core.fileMode`); a link is never right,
+ * because it has the blob id of a file with its target as text.
+ */
+async function heldBy(read: GitRead, sha: string, files: ReadonlyMap<string, string | null>): Promise<Held | { readonly unread: string }> {
+  const unread = (result: GitRawResult) => ({ unread: result.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(result) });
+  const line = await read(["rev-list", "--parents", "-n", "1", sha]);
+  const ids = line.stdout.trim().split(" ");
+  if (!line.ok || ids[0] !== sha || !ids.every((id) => FULL_ID.test(id))) return unread(line);
+  const parent = ids[1] ?? null;
+  if (ids.length > 2) return { parent, wrong: ["the commit is a merge"], other: [] };
+  const tree = await read(["diff-tree", "--raw", "--no-abbrev", "-r", "-z", "--no-renames", ...(parent === null ? ["--root", "--no-commit-id", sha] : [parent, sha])]);
+  const rows = tree.ok ? parseRawZ(tree.stdout) : null;
+  if (rows === null) return unread(tree);
+  const wrong: string[] = [];
+  const other: string[] = [];
+  const expected = [...files.keys()].sort();
+  const actual = rows.map((row) => row.path).sort();
+  if (expected.length !== actual.length || expected.some((path, i) => path !== actual[i])) wrong.push(`HEAD changed ${actual.join(", ") || "no file"}`);
+  for (const { path, status, newMode, newId } of rows) {
+    const id = files.get(path);
+    if (id === undefined) continue;
+    if (id === null) {
+      if (status !== "D") wrong.push(`${path} is still there`);
+    } else if (status === "D") wrong.push(`${path} is deleted there`);
+    else if (newMode !== "100644" && newMode !== "100755") wrong.push(`${path} is not a regular file there`);
+    else if (newId !== id) other.push(path);
+  }
+  return { parent, wrong, other };
+}
+
+/** Every difference in words; none when the commit holds exactly what the call recorded. */
+function differencesOf(held: Held): string[] {
+  return [...held.wrong, ...(held.other.length > 0 ? [BOARD_GIT_TEXT.otherContent(held.other.join(", "))] : [])];
+}
+
+/**
+ * What an entry of the index that is not right is held against: the commit
+ * that git's record names for this call and the branch holds, or what is known
+ * without one, and the git command that then undoes a mark (null: only a look
+ * can tell).
+ */
+type Standing =
+  | { readonly commit: string }
+  | { readonly known: string; readonly undo: "restore --staged" | "rm --cached -q" | null };
+
+/** What became of the commit command. */
+type Verdict =
+  | { readonly outcome: "skipped" }
+  | { readonly outcome: "committed"; readonly sha: string; readonly notes: readonly string[]; readonly differs?: readonly string[]; readonly standing?: Standing }
+  | { readonly outcome: "verification_failed"; readonly reason: string; readonly sha?: string; readonly notes?: readonly string[]; readonly standing: Standing };
+
+/**
+ * The outcome after the commit command, whatever its end was. Git's record of
+ * the branch decides: the command writes its label there together with the ref
+ * update, so an entry with it says what this call did, and its absence that it
+ * did nothing, as long as HEAD still names that branch: `git switch -c` needs
+ * no lock, so another writer can take HEAD elsewhere while a hook of the
+ * commit runs, and the commit goes with it. Only without that record is HEAD
+ * asked, and then a HEAD that moved is never called this call's work, nor
+ * "skipped", unless git reported the commit and it holds exactly what the call
+ * recorded.
+ */
+async function judge(read: GitRead, attempt: Attempt, commit: GitRawResult, failed: string): Promise<Verdict> {
+  const evidence = evidenceIn(await branchRecord(read, attempt.branch, RECORDS_READ), attempt);
+  if (typeof evidence === "object") return judgeRecorded(read, attempt, commit, failed, evidence);
+  // `git restore` needs a first commit. There is one when there was one before the call, or when HEAD says so now.
+  const unclear = (reason: string, first: boolean | "unread" = true, known: string = BOARD_GIT_TEXT.commitUnknown): Verdict =>
+    ({ outcome: "verification_failed", reason, standing: { known, undo: first === "unread" ? null : first ? "restore --staged" : "rm --cached -q" } });
+  if (commit.mayStillRun) return unclear(BOARD_GIT_TEXT.mayYetCommit(failed), "unread");
+  if (evidence === "none" && (await headIsOn(read, attempt.branch))) return commit.ok ? unclear(BOARD_GIT_TEXT.notInRecord, true, BOARD_GIT_TEXT.commitNotHeld) : { outcome: "skipped" };
+
+  const head = await readHead(read);
+  const first = "unread" in head ? (attempt.parent === null ? "unread" : true) : head.sha !== null;
+  if (!commit.ok) {
+    if ("unread" in head) return unclear(BOARD_GIT_TEXT.headUnread(failed, head.unread), first);
+    return head.sha === attempt.parent ? { outcome: "skipped" } : unclear(BOARD_GIT_TEXT.headMoved(failed, head.sha ?? "gone"), first);
+  }
+  if ("unread" in head) return unclear(BOARD_GIT_TEXT.commitNotSeen(BOARD_GIT_TEXT.headNotRead(head.unread)), first);
+  if (head.sha === null) return unclear(BOARD_GIT_TEXT.commitNotSeen("HEAD names no commit"), first);
+  const held = await heldBy(read, head.sha, attempt.files);
+  if ("unread" in held) return unclear(BOARD_GIT_TEXT.commitNotSeen(BOARD_GIT_TEXT.holdsUnread(head.sha, held.unread)));
+  const why = [...(held.parent === attempt.parent ? [] : ["its first parent is not the commit that was there before"]), ...differencesOf(held)];
+  if (why.length > 0) return unclear(BOARD_GIT_TEXT.commitNotSeen(BOARD_GIT_TEXT.headIsOther(head.sha, why.join(", "))));
+  return { outcome: "committed", sha: head.sha, notes: [BOARD_GIT_TEXT.headTaken] };
+}
+
+/** The outcome when the branch's record names a commit of this call's command, or of a hook that it ran. */
+async function judgeRecorded(read: GitRead, attempt: Attempt, commit: GitRawResult, failed: string, { sha, count }: { readonly sha: string; readonly count: number }): Promise<Verdict> {
+  const still = commit.mayStillRun ? [BOARD_GIT_TEXT.notEnded] : [];
+  if (!commit.ok) {
+    const onBranch = await read(["merge-base", "--is-ancestor", sha, attempt.branch]);
+    if (!onBranch.ok) {
+      const [reason, known] = onBranch.code === 1
+        ? [BOARD_GIT_TEXT.notOnBranch(sha), BOARD_GIT_TEXT.commitNotHeld]
+        : [BOARD_GIT_TEXT.onBranchUnread(sha, failureDetail(onBranch)), BOARD_GIT_TEXT.commitHeldUnknown];
+      return { outcome: "verification_failed", reason, notes: still, standing: { known, undo: "restore --staged" } };
+    }
+  }
+  // A hook moved the branch back: what the commit from before this call holds says nothing about the call.
+  if (count > 1 && sha === attempt.parent) {
+    const reason = BOARD_GIT_TEXT.branchEndedAt(sha, ", where it was before this call");
+    return { outcome: "verification_failed", sha, reason, notes: still, standing: { known: BOARD_GIT_TEXT.commitNotHeld, undo: "restore --staged" } };
+  }
+  const standing: Standing = { commit: sha };
+  const held = await heldBy(read, sha, attempt.files);
+  if ("unread" in held) return { outcome: "verification_failed", sha, reason: BOARD_GIT_TEXT.holdsUnread(sha, held.unread), notes: still, standing };
+  const why = differencesOf(held).join(", ");
+  // One commit with other content is still this call's: a formatting hook makes it so at every write. After a hook that moved the branch on, nothing but the exact files is.
+  if (count > 1 && why !== "") return { outcome: "verification_failed", sha, reason: BOARD_GIT_TEXT.branchEndedAt(sha, `: ${why}`), notes: still, standing };
+  if (held.wrong.length > 0) return { outcome: "verification_failed", sha, reason: why, notes: still, standing };
+  const notes = [...(commit.ok ? [] : [BOARD_GIT_TEXT.failedAfterCommit(failed)]), ...still, ...(count > 1 ? [BOARD_GIT_TEXT.hooksMoved(count - 1)] : [])];
+  return { outcome: "committed", sha, notes, standing, ...(held.other.length > 0 ? { differs: held.other } : {}) };
+}
+
+/** The index-writing commands of one call in one repository, and how they ended. */
+class IndexWrites {
+  /** One was ended by force, so it can have left a lock. */
+  forced = false;
+  /** One was not seen to end, in words. Then nothing more is written, and no command that writes is offered. */
+  unended: string | null = null;
+  constructor(private readonly top: string) {}
+
+  async run(args: readonly string[], notEnded: string, opts: GitRawOptions = {}): Promise<GitRawResult> {
+    const result = await runGitRaw(this.top, args, { ...opts, releaseLocks: true });
+    if (result.code === null && result.spawnError === null) this.forced = true;
+    if (result.mayStillRun) this.unended = notEnded;
+    return result;
+  }
+}
+
+/** What a reply says about the index: the field, when there is something to say, and its lines. */
+interface IndexPart {
+  readonly index?: BoardIndexAfter;
+  readonly lines: readonly string[];
+}
+
+const NOTHING_LEFT: IndexPart = { lines: [BOARD_GIT_TEXT.nothingLeftStaged] };
+const NOTHING_TO_SAY: IndexPart = { lines: [] };
+
+/** What stands in the index at the paths this call marked for adding. */
+interface MarksSeen {
+  /** Entries without content, for files that are there. */
+  readonly marks: readonly string[];
+  /** Nobody can say, and why. */
+  readonly unknown: readonly string[];
+  readonly reason: string;
+}
+
+/**
+ * Looks for marks (`git add -N`) by the index and the files alone, not by
+ * HEAD. An entry for an empty file that is gone from the disk can be a mark,
+ * or a tracked empty file that somebody deleted, so it counts as unknown.
+ */
+async function marksAt(read: GitRead, paths: readonly string[]): Promise<MarksSeen> {
+  if (paths.length === 0) return { marks: [], unknown: [], reason: "" };
+  const seen = await read(["diff-files", "--raw", "--no-abbrev", "-z", "--no-renames", "--", ...paths]);
+  const rows = seen.ok ? parseRawZ(seen.stdout) : null;
+  if (rows === null) return { marks: [], unknown: paths, reason: BOARD_GIT_TEXT.indexUnread(seen.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(seen)) };
+  const own = rows.filter((row) => paths.includes(row.path));
+  return {
+    marks: own.filter((row) => row.status === "A" && row.oldMode === "000000").map((row) => row.path),
+    unknown: own.filter((row) => row.status === "D" && EMPTY_BLOBS.has(row.oldId)).map((row) => row.path),
+    reason: BOARD_GIT_TEXT.markedFileGone,
+  };
+}
+
+/** The command that shows what git sees at these paths. It only reads. */
+function lookAt(paths: readonly string[]): string {
   const { git, words } = forShell(paths);
-  return `${git} ${verb} -- ${words}`;
+  return `${git} status --short -- ${words}`;
 }
 
-/** What the reply says about the index after an add or a commit that failed. */
-interface IndexAfter {
-  readonly line: string;
-  readonly leftStaged?: LeftStaged;
+/** The reply for paths where nobody can say whether they are still marked. */
+function marksUnseen(top: string, { unknown, reason }: Pick<MarksSeen, "unknown" | "reason">): IndexPart {
+  if (unknown.length === 0) return NOTHING_TO_SAY;
+  const look = lookAt(unknown);
+  return { index: { unknown: [...unknown], reason, look }, lines: [BOARD_GIT_TEXT.marksUnknown(unknown.join(", "), reason, top, look)] };
 }
 
-const NOTHING_LEFT: IndexAfter = { line: BOARD_GIT_TEXT.nothingLeftStaged };
-
-function withIndex(result: CommitResult, index: IndexAfter): CommitResult {
-  return { outcome: { ...result.outcome, ...(index.leftStaged ? { leftStaged: index.leftStaged } : {}) }, lines: [...result.lines, index.line] };
+/** Two parts in one: both reasons, and one look at all the paths they name. */
+function bothParts(first: IndexPart, second: IndexPart): IndexPart {
+  const [a, b] = [first.index, second.index];
+  if (!a || !b) return a ? first : second;
+  const paths = [a, b].flatMap((index) => [...(index.marks ?? []), ...(index.notInStep ?? []), ...(index.unknown ?? [])]);
+  return { index: { ...a, ...b, reason: `${a.reason}; ${b.reason}`, look: lookAt(paths) }, lines: [...first.lines, ...second.lines] };
 }
 
-/**
- * ISS-1560: `failed` may have left paths of this call staged, and nothing more
- * is tried: the reply names them, why they stay, and the command that unstages
- * them. After a failed `git reset` they are this call's own. After an add or a
- * commit that is not certain: they may be another writer's change, so this is
- * no failure of ours.
- */
-async function leaveIndex(top: string, paths: readonly string[], command: "git add" | "git commit" | "git reset", failed: GitRawResult): Promise<IndexAfter> {
-  const staged = await stagedOf(top, paths);
-  if (staged.length === 0 && !failed.mayStillRun) return NOTHING_LEFT;
-  const own = command === "git reset";
-  const reason = failed.mayStillRun ? BOARD_GIT_TEXT.stillRunning(command)
-    : own ? failureDetail(failed) : BOARD_GIT_TEXT.stagedByWhom(command, staged.join(", "));
-  const byHand = await unstageCommand(top, staged.length > 0 ? staged : paths);
-  return { line: (own ? BOARD_GIT_TEXT.leftStaged : BOARD_GIT_TEXT.leftAlone)(reason, top, byHand), leftStaged: { reason, command: byHand } };
-}
-
-/**
- * ISS-1560: after a commit that did not happen, takes this call's paths out of
- * the index again. They were seen to be unstaged before the add, so "not
- * staged" is the state they had; the files on disk and every other staged
- * change are left alone.
- */
-async function unstage(top: string, paths: readonly string[]): Promise<IndexAfter> {
-  // `reset` reads HEAD itself, so it is right with and without a first commit, and it passes over a path that is out already.
-  const undone = await runGitRaw(top, ["reset", "-q", "--", ...paths], { releaseLocks: true });
-  return undone.ok ? NOTHING_LEFT : leaveIndex(top, paths, "git reset", undone);
+/** The reply for marks that stay although there is no commit of this call: `git rm --cached` takes them away. */
+function marksLeft(top: string, seen: MarksSeen, failed: string): IndexPart {
+  if (seen.marks.length === 0) return marksUnseen(top, seen);
+  const { git, words } = forShell(seen.marks);
+  const [reason, fix] = [BOARD_GIT_TEXT.takeBackFailed(failed), `${git} rm --cached -q -- ${words}`];
+  const marks: IndexPart = {
+    index: { marks: [...seen.marks], reason, fix, look: lookAt(seen.marks) },
+    lines: [BOARD_GIT_TEXT.marksLeft(seen.marks.join(", "), reason, top, fix)],
+  };
+  return bothParts(marks, marksUnseen(top, seen));
 }
 
 /**
- * ISS-1560: a commit command that failed can have made the commit: a hook that
- * runs after it hangs, or the index cannot be written back. Null when it did
- * not: status 1 is git's refusal, which comes before the commit; else HEAD
- * tells. With another status git gave up by itself, so a HEAD that moved is
- * this call's commit when it holds the files, as they were staged or as a hook
- * rewrote them on disk; else it is another writer's. Without a status it is
- * this call's only when it changed exactly these files and nothing of them is
- * staged against it, because nobody else writes the index while git commits.
+ * The reply for entries that do not match this call's commit, or may not. No
+ * `git rm --cached` here while there is, or can be, a commit that holds the
+ * path: it would stage a deletion. `git restore` puts the entry in step, and
+ * takes a mark away where the commit does not hold the path.
  */
-async function commitAfterAll(top: string, paths: string[], parent: string | null, failed: GitRawResult): Promise<CommitResult | null> {
-  if (failed.code === 1) return null;
-  const exited = failed.code !== null;
-  const head = await readHead(top);
-  if ("unread" in head) return unverified(top, paths, BOARD_GIT_TEXT.headUnread(failureDetail(failed), head.unread));
-  if (head.sha === parent) return null;
-  const staged = await stagedOf(top, paths);
-  if (exited && staged.length > 0 && !(await runGitRaw(top, ["diff", "--quiet", "HEAD", "--", ...paths])).ok) return null;
-  const found = await verifyCommit(top, paths, parent);
-  if (exited || staged.length === 0 || found.outcome.outcome !== "committed") return found;
-  return unverified(top, paths, BOARD_GIT_TEXT.headHoldsOther(staged.join(", ")));
+function outOfStep(top: string, paths: readonly string[], standing: Standing, compared: { readonly failed: boolean; readonly unread?: string }): IndexPart {
+  const { git, words } = forShell(paths);
+  const look = lookAt(paths);
+  const verb = "commit" in standing ? `restore --staged --source=${standing.commit}` : standing.undo;
+  const fix = verb === null ? undefined : `${git} ${verb} -- ${words}`;
+  const files = paths.join(", ");
+  const reason = "commit" in standing
+    ? BOARD_GIT_TEXT.notInStep(standing.commit, compared, files, top, look, fix!)
+    : BOARD_GIT_TEXT.markBesideUnknown(standing.known, files, top, look, fix);
+  return {
+    index: { ...(compared.unread === undefined ? { notInStep: [...paths] } : { unknown: [...paths] }), reason, ...(fix === undefined ? {} : { fix }), look },
+    lines: [BOARD_GIT_TEXT.commitOutputNote(reason)],
+  };
 }
 
-/** The outcome when a commit exists, or may, and is not seen to be exactly this call's: never "skipped". */
-function unverified(repo: string, paths: string[], reason: string): CommitResult {
-  return { outcome: { repo, outcome: "verification_failed", reason, paths }, lines: [BOARD_GIT_TEXT.verificationFailedReason(reason)] };
-}
-
-/** Whether what came after `parent` (null: there was no commit) changed exactly these files. */
-async function verifyCommit(top: string, paths: string[], parent: string | null): Promise<CommitResult> {
-  const repo = top;
-  const verify = parent === null
-    ? await runGitRaw(top, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-z", "--no-renames", "-r", "HEAD"])
-    : await runGitRaw(top, ["diff", "--name-only", "-z", "--no-renames", parent, "HEAD"]);
-  // C-v4.1 commit 7: the full sha, in the outcome and in the "Git: committed" line (CLI and MCP).
-  const shortRef = await runGitRaw(top, ["rev-parse", "--verify", "HEAD^{commit}"]);
-  const sha = shortRef.stdout.trim();
-  // A commit exists by now, so a failed lookup is never "skipped"; without a
-  // sha there is no committed outcome either.
-  const shaKnown = shortRef.ok && sha.length > 0;
-  const inHead = parseNamesZ(verify.stdout, verify.truncated).names;
-  const expected = [...paths].sort();
-  const actual = [...inHead].sort();
-  if (!verify.ok || expected.length !== actual.length || expected.some((p, i) => p !== actual[i])) {
-    return {
-      outcome: { repo, outcome: "verification_failed", ...(shaKnown ? { sha } : {}), reason: `HEAD changed ${actual.join(", ")}`, paths },
-      lines: [BOARD_GIT_TEXT.verificationFailed(actual.join(", "))],
-    };
+/** A name in a patch, always quoted, in the C style that git reads back. */
+function patchName(path: string): string {
+  let quoted = "";
+  for (const byte of Buffer.from(path, "utf-8")) {
+    if (byte === 0x22 || byte === 0x5c) quoted += `\\${String.fromCharCode(byte)}`;
+    else if (byte < 0x20 || byte > 0x7e) quoted += `\\${byte.toString(8).padStart(3, "0")}`;
+    else quoted += String.fromCharCode(byte);
   }
-  if (!shaKnown) return unverified(repo, paths, BOARD_GIT_TEXT.shaLookupFailed(shortRef.ok ? "empty output" : failureDetail(shortRef)));
-  return { outcome: { repo, outcome: "committed", sha, paths }, lines: [BOARD_GIT_TEXT.committed(sha)] };
+  return quoted;
 }
 
+/**
+ * After a commit that did not happen: takes this call's marks out of the index
+ * again, in one command. It is a patch that deletes files without content, so
+ * git refuses it, under its own lock, for every entry that holds content,
+ * whoever staged it; then nothing is taken out, and what is still a mark is
+ * named with the command for it. An entry without content has no owner that
+ * git records: a mark that another writer set at the same path goes too.
+ */
+async function takeBack(top: string, read: GitRead, writes: IndexWrites, marked: readonly string[]): Promise<IndexPart> {
+  if (writes.unended !== null) return marksUnseen(top, { unknown: marked, reason: writes.unended });
+  const seen = await marksAt(read, marked);
+  let left = seen;
+  let failed = "";
+  if (seen.marks.length > 0) {
+    const patch = seen.marks.map((path) => `diff --git "a/${patchName(path)}" "b/${patchName(path)}"\ndeleted file mode 100644\n`).join("");
+    const applied = await writes.run(["apply", "--cached", "-p1", "-"], BOARD_GIT_TEXT.takeBackNotEnded, { input: patch });
+    if (applied.mayStillRun) return marksUnseen(top, { unknown: [...seen.marks, ...seen.unknown], reason: BOARD_GIT_TEXT.takeBackNotEnded });
+    if (applied.ok) left = { ...seen, marks: [] };
+    else {
+      failed = failureDetail(applied);
+      left = await marksAt(read, marked);
+    }
+  }
+  return left.marks.length + left.unknown.length === 0 ? NOTHING_LEFT : marksLeft(top, left, failed);
+}
+
+/** Marks after a commit command whose commit is there, or may be: they are told, and nothing is written. */
+async function marksBeside(top: string, read: GitRead, marked: readonly string[], standing: Standing, failed: boolean): Promise<IndexPart> {
+  const seen = await marksAt(read, marked);
+  return bothParts(seen.marks.length === 0 ? NOTHING_TO_SAY : outOfStep(top, seen.marks, standing, { failed }), marksUnseen(top, seen));
+}
+
+/**
+ * After a commit that git made and then failed: its index can still be the one
+ * from before the commit. One comparison, one notice, and nothing is written:
+ * an entry that holds the earlier state cannot be told from one that somebody
+ * staged on purpose.
+ */
+async function indexAgainst(top: string, read: GitRead, standing: { readonly commit: string }, paths: readonly string[], marked: readonly string[]): Promise<IndexPart> {
+  const compared = await read(["diff-index", "--cached", "--quiet", standing.commit, "--", ...paths]);
+  if (!compared.ok) return outOfStep(top, paths, standing, { failed: true, ...(compared.code === 1 ? {} : { unread: failureDetail(compared) }) });
+  // The comparison does not see a mark at a path whose committed file is empty.
+  const beside = await marksBeside(top, read, marked, standing, true);
+  return beside.index ? beside : NOTHING_LEFT;
+}
+
+/** Adds the index part to a result, and a lock that is there after a git of this call was ended by force. The call never removes one. */
+async function withIndex(top: string, read: GitRead, writes: IndexWrites, result: CommitResult, part: IndexPart): Promise<CommitResult> {
+  let index = part.index;
+  const lines = [...result.lines, ...part.lines];
+  if (writes.forced) {
+    const at = await read(["rev-parse", "--git-path", "index"]);
+    const lock = at.ok ? `${resolve(top, at.stdout.replace(/\n$/, ""))}.lock` : null;
+    if (lock === null) lines.push(BOARD_GIT_TEXT.lockUnread(failureDetail(at)));
+    else if (lexists(lock)) {
+      index = { look: lookAt(result.outcome.paths), ...index, lock };
+      lines.push(writes.unended === null ? BOARD_GIT_TEXT.lockLeft(lock, top) : BOARD_GIT_TEXT.lockInUse(lock));
+    }
+  }
+  return { outcome: { ...result.outcome, ...(index ? { index } : {}) }, lines };
+}
+
+/** Why one of these is not what the call left: a written path that is no regular file, or a deleted one that is there; else null. */
+function wrongKind(top: string, changed: readonly Target[]): string | null {
+  for (const { rel, kind } of changed) {
+    const other = notRegularFile(join(top, rel));
+    if (kind === "delete" ? other !== "missing" : other !== null) return BOARD_GIT_TEXT.pathIs(rel, kind === "delete" ? "still there" : other!);
+  }
+  return null;
+}
+
+/** The last look before the commit: why one of these files is not as the call left it, or null. `isNew` are the ones git did not know. */
+async function changedMeanwhile(read: GitRead, changed: readonly Target[], isNew: (target: Target) => boolean): Promise<string | null> {
+  const status = await read(["status", "--porcelain=v1", "-z", "-uall", "--no-renames", "--", ...changed.map((t) => t.rel)]);
+  if (!status.ok) return BOARD_GIT_TEXT.commitFailed(failureDetail(status));
+  const { entries, incomplete } = parseStatusZ(status.stdout, true);
+  if (incomplete) return BOARD_GIT_TEXT.commitFailed(`git status: ${BOARD_GIT_TEXT.notWhole}`);
+  for (const target of changed) {
+    const { rel, kind } = target;
+    const rows = entries.filter((entry) => entry.path === rel).map((entry) => entry.xy);
+    const wanted = kind === "delete" ? [" D"] : isNew(target) ? [" A"] : [" M", " T"];
+    if (rows.length === 1 && wanted.includes(rows[0]!)) continue;
+    if (rows.some((xy) => xy !== "??" && xy[0] !== " ")) return BOARD_GIT_TEXT.alreadyStaged(rel);
+    if (rows.length === 0) return `${rel} no longer differs from HEAD`;
+    if (rows.includes("??")) return `${rel} could not be marked`;
+    if (kind !== "delete" && rows.includes(" D")) return BOARD_GIT_TEXT.pathIs(rel, "gone");
+    return BOARD_GIT_TEXT.changedMeanwhile(rel, rows.join(", "));
+  }
+  return null;
+}
+
+/** What the commit is to hold: the blob id of each written file, null for a deleted one; or why that cannot be said. */
+async function recordFiles(top: string, read: GitRead, changed: readonly Target[]): Promise<Map<string, string | null> | string> {
+  const wrong = wrongKind(top, changed);
+  if (wrong !== null) return wrong;
+  const files = new Map<string, string | null>(changed.map((t) => [t.rel, null]));
+  const written = changed.filter((t) => t.kind !== "delete").map((t) => t.rel);
+  if (written.length === 0) return files;
+  const hashed = await read(["hash-object", "--", ...written]);
+  const ids = hashed.stdout.split("\n");
+  if (!hashed.ok || ids.pop() !== "" || ids.length !== written.length || !ids.every((id) => FULL_ID.test(id))) {
+    return BOARD_GIT_TEXT.notRecorded(hashed.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(hashed));
+  }
+  written.forEach((rel, i) => files.set(rel, ids[i]!));
+  return files;
+}
+
+/**
+ * Commits the files of this call in one repository.
+ *
+ * ISS-1560: no content is staged for it. `git commit --only` takes the files
+ * from the disk, and a refused commit leaves the index as it was; a file that
+ * git does not know yet gets a mark (`git add -N`), which holds no content,
+ * and the mark is taken back when there is no commit. What became of the
+ * command is read in the branch's reflog, where git writes this call's label
+ * together with the ref update.
+ *
+ * What this cannot do:
+ * - content that another writer stages at one of these paths after the last
+ *   look is replaced by what the commit takes from the disk; git has no commit
+ *   that depends on the index;
+ * - where a repository keeps no reflog (`core.logAllRefUpdates=false`) HEAD is
+ *   asked instead, and after a commit command that failed this call's commit
+ *   cannot be told from another writer's;
+ * - a file can be named under `differs` though it is right: a clean filter
+ *   that does not give the same result twice, and line-ending conversion of a
+ *   file whose committed version holds carriage returns;
+ * - what a hook started can outlive a git that was killed;
+ * - git 2.34 is the lowest version by git's release notes; 2.45.1 and 2.54.0
+ *   were run.
+ */
 async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>, primaryDeclared: boolean): Promise<CommitResult> {
   const { top } = group;
   const repo = top;
+  const read: GitRead = (args) => runGitRaw(top, args);
   const skip = (reason: string, paths: string[]): CommitResult => ({
     outcome: { repo, outcome: "skipped", reason, paths },
     lines: [BOARD_GIT_TEXT.commitSkipped(reason)],
@@ -805,14 +1237,20 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
       return state !== "ignored" && state !== "removed (was untracked)";
     });
   if (eligible.length === 0) return skip(BOARD_GIT_TEXT.nothingToCommit, []);
+  const all = eligible.map((t) => t.rel);
+  // A state that was not read says nothing: a new file would be left out of the commit without a word.
+  const unread = eligible.find((t) => (states.get(t.rel) ?? "unknown").startsWith("unknown"));
+  if (unread) return skip(BOARD_GIT_TEXT.pathIs(unread.rel, states.get(unread.rel) ?? "unknown"), all);
+  const unusable = await gitRefused(read);
+  if (unusable !== null) return skip(unusable, all);
 
   const symbolic = await runGitRaw(top, ["symbolic-ref", "-q", "HEAD"]);
   if (!symbolic.ok) {
-    return skip(symbolic.code === 1 ? BOARD_GIT_TEXT.detachedHead : BOARD_GIT_TEXT.commitFailed(firstLine(symbolic.stderr)), eligible.map((t) => t.rel));
+    return skip(symbolic.code === 1 ? BOARD_GIT_TEXT.detachedHead : BOARD_GIT_TEXT.commitFailed(firstLine(symbolic.stderr)), all);
   }
   // A HEAD that cannot be read is not a reason to commit as a root commit.
-  const head = await readHead(top);
-  if ("unread" in head) return skip(BOARD_GIT_TEXT.commitFailed(head.unread), eligible.map((t) => t.rel));
+  const head = await readHead(read);
+  if ("unread" in head) return skip(BOARD_GIT_TEXT.commitFailed(head.unread), all);
   const unborn = head.sha === null;
 
   // Step 0: only files that differ from HEAD commit; a byte-identical rewrite is already committed.
@@ -823,7 +1261,7 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
     if (state === "untracked") { changed.push(target); continue; }
     const diff = await runGitRaw(top, ["diff", "--quiet", "HEAD", "--", target.rel]);
     if (diff.code === 1) changed.push(target);
-    else if (diff.code !== 0) return skip(BOARD_GIT_TEXT.commitFailed(firstLine(diff.stderr)), eligible.map((t) => t.rel));
+    else if (diff.code !== 0) return skip(BOARD_GIT_TEXT.commitFailed(firstLine(diff.stderr)), all);
   }
   if (changed.length === 0) return skip(BOARD_GIT_TEXT.nothingToCommit, []);
   const paths = changed.map((t) => t.rel);
@@ -841,31 +1279,61 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
     if (!parentRef.ok || !parentRef.stdout.trim()) return skip(BOARD_GIT_TEXT.commitFailed(failureDetail(parentRef)), paths);
     parent = parentRef.stdout.trim();
   }
-  const message = await commitSubject(top, tool, changed, primaryDeclared);
-  const add = await runGitRaw(top, ["add", "--", ...paths], { releaseLocks: true });
-  if (!add.ok) {
-    // ISS-1560: git writes a new index whole or not at all, but it can write one and then fail, so its failure does not say whose the staged files are.
-    return withIndex(skip(BOARD_GIT_TEXT.commitFailed(failureDetail(add)), paths), await leaveIndex(top, paths, "git add", add));
+  const subject = await commitSubject(top, tool, changed, primaryDeclared);
+  const wrong = wrongKind(top, changed);
+  if (wrong !== null) return skip(wrong, paths);
+
+  // From the mark on, a refusal takes the marks back and says what is left.
+  const writes = new IndexWrites(top);
+  const fresh = changed.filter((t) => states.get(t.rel) === "untracked").map((t) => t.rel);
+  const refuse = async (reason: string, marked = fresh): Promise<CommitResult> =>
+    withIndex(top, read, writes, skip(reason, paths), await takeBack(top, read, writes, marked));
+  if (fresh.length > 0) {
+    const mark = await writes.run(["add", "-N", "--", ...fresh], BOARD_GIT_TEXT.addNotEnded);
+    // A git that did not start has marked nothing.
+    if (!mark.ok) return refuse(BOARD_GIT_TEXT.commitFailed(failureDetail(mark)), mark.spawnError === null ? fresh : []);
   }
-  const commit = await runGitRaw(top, ["commit", "--only", "-m", message, "--", ...paths], { timeoutMs: 120_000, keepStderrEnd: true, releaseLocks: true });
-  if (commit.ok) return verifyCommit(top, paths, parent);
+  const moved = await changedMeanwhile(read, changed, (t) => ["untracked", "marked for adding"].includes(states.get(t.rel) ?? ""));
+  if (moved !== null) return refuse(moved);
+  const branch = symbolic.stdout.trim();
+  const newest = unborn ? [] : await branchRecord(read, branch, 1);
+  // The last step before the commit, so that what it holds can be compared.
+  const files = await recordFiles(top, read, changed);
+  if (typeof files === "string") return refuse(files);
+
+  const label = `commit (storybloq ${randomBytes(8).toString("hex")})`;
+  const commit = await writes.run(["commit", "--only", "-m", subject, "--", ...paths], BOARD_GIT_TEXT.commitNotEnded, {
+    timeoutMs: 120_000, keepStderrEnd: true, env: { ...(reportGitEnv.getStore() ?? process.env), GIT_REFLOG_ACTION: label },
+  });
+  if (commit.spawnError !== null) return refuse(BOARD_GIT_TEXT.commitFailed(BOARD_GIT_TEXT.gitUnavailable));
 
   // ISS-1544: only the caller sees the excerpt (a scanner may print what it matched); it is never stored.
   const { reason, output, blankEnd } = commit.timedOut ? { reason: BOARD_GIT_TEXT.timedOut, output: null, blankEnd: false } : refusedCommitOutput(commit);
-  const found = await commitAfterAll(top, paths, parent, commit);
-  // While git commits nobody else writes the index, so what is staged at these paths is this call's: as long as git
-  // ended by itself, or was ended and left HEAD where it was. Else nobody knows, and nothing is unstaged.
-  const ours = commit.code !== null || (!found && !commit.mayStillRun);
-  const index = ours ? await unstage(top, paths) : await leaveIndex(top, paths, "git commit", commit);
-  if (found) {
-    if (found.outcome.outcome !== "committed") return withIndex(found, index);
-    const note = BOARD_GIT_TEXT.failedAfterCommit(reason);
-    return withIndex({ outcome: { ...found.outcome, note }, lines: [...found.lines, BOARD_GIT_TEXT.commitOutputNote(note)] }, index);
+  const after = readsWithin(top, AFTER_COMMIT_MS);
+  const verdict = await judge(after, { branch, parent, label, before: newest === null ? "unread" : newest[0] ?? "none", files }, commit, reason);
+  if (verdict.outcome !== "skipped") {
+    const { sha, standing, notes = [] } = verdict;
+    const differs = verdict.outcome === "committed" ? verdict.differs : undefined;
+    const part = writes.unended !== null ? marksUnseen(top, { unknown: fresh, reason: writes.unended })
+      : !commit.ok && standing && "commit" in standing ? await indexAgainst(top, after, standing, paths, fresh)
+      : verdict.outcome === "committed" ? NOTHING_TO_SAY
+      : await marksBeside(top, after, fresh, verdict.standing, !commit.ok);
+    return withIndex(top, after, writes, {
+      outcome: {
+        repo, outcome: verdict.outcome, ...(sha === undefined ? {} : { sha }), ...(verdict.outcome === "committed" ? {} : { reason: verdict.reason }), paths,
+        ...(notes.length > 0 ? { note: notes.join("; ") } : {}), ...(differs ? { differs: [...differs] } : {}),
+      },
+      lines: [
+        verdict.outcome === "committed" ? BOARD_GIT_TEXT.committed(verdict.sha) : BOARD_GIT_TEXT.verificationFailedReason(verdict.reason),
+        ...notes.map(BOARD_GIT_TEXT.commitOutputNote),
+        ...(differs ? [BOARD_GIT_TEXT.commitOutputNote(BOARD_GIT_TEXT.otherContent(differs.join(", ")))] : []),
+      ],
+    }, part);
   }
-  const refused = withIndex(skip(BOARD_GIT_TEXT.commitFailed(reason), paths), index);
+  const refused = await withIndex(top, after, writes, skip(BOARD_GIT_TEXT.commitFailed(reason), paths), await takeBack(top, after, writes, fresh));
   if (!output) return refused;
-  const files = paths.length === 1 ? paths[0]! : `${paths[0]!} and ${paths.length - 1} more`;
-  const note = BOARD_GIT_TEXT.writtenNotCommitted(files, output.lines.length, output.omittedLines, blankEnd);
+  const named = paths.length === 1 ? paths[0]! : `${paths[0]!} and ${paths.length - 1} more`;
+  const note = BOARD_GIT_TEXT.writtenNotCommitted(named, output.lines.length, output.omittedLines, blankEnd);
   return {
     outcome: { ...refused.outcome, note, output },
     lines: [...refused.lines, BOARD_GIT_TEXT.commitOutputNote(note), ...output.lines.map(BOARD_GIT_TEXT.commitOutputLine)],
@@ -1088,7 +1556,7 @@ async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardW
       } else if (missing.length > 0 && whole) {
         const list = missing.join(", ");
         result = {
-          outcome: { repo: result.outcome.repo, outcome: "incomplete", ...(result.outcome.sha ? { sha: result.outcome.sha } : {}), reason: `${list} not committed`, paths: result.outcome.paths },
+          outcome: { ...result.outcome, outcome: "incomplete", reason: `${list} not committed` },
           lines: [...(result.outcome.outcome === "committed" ? result.lines : []), BOARD_GIT_TEXT.incomplete(list)],
         };
       }
@@ -1249,7 +1717,7 @@ export async function boardUncommitted(root: string, opts: BoardUncommittedOptio
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
   const git = (cwd: string, args: readonly string[], input?: string) =>
     budget.expired()
-      ? Promise.resolve<GitRawResult>({ ok: false, code: null, stdout: "", stderr: "", timedOut: true, spawnError: null, truncated: false })
+      ? Promise.resolve(NO_ANSWER_IN_TIME)
       : runGitRaw(cwd, args, { timeoutMs: budget.remaining(), maxBytes, input });
 
   const where = await git(root, ["rev-parse", "--show-toplevel", "--show-prefix"]);
@@ -1264,15 +1732,17 @@ export async function boardUncommitted(root: string, opts: BoardUncommittedOptio
   const storySpec = `${prefixLine}.story/`;
   const partial: string[] = [];
 
-  const status = await git(top, ["status", "--porcelain=v1", "-z", "-uall", "--", storySpec]);
+  const status = await git(top, ["status", "--porcelain=v1", "-z", "-uall", "--no-renames", "--", storySpec]);
   if (!status.ok && !status.truncated) {
     if (status.timedOut) return { available: false, reason: "timed out" };
     return { available: false, reason: `status failed: ${firstLine(status.stderr)}` };
   }
   const parsed = parseStatusZ(status.stdout, status.truncated);
   if (parsed.incomplete || status.truncated) partial.push("local");
-  const untrackedPaths = parsed.entries.filter((e) => e.xy === "??").map((e) => e.path).sort();
-  const modifiedEntries = parsed.entries.filter((e) => e.xy !== "??" && e.xy !== "!!");
+  // A file that is only marked for adding (ISS-1560) has no version in git yet, like an untracked one.
+  const isNew = (xy: string) => xy === "??" || xy === " A";
+  const untrackedPaths = parsed.entries.filter((e) => isNew(e.xy)).map((e) => e.path).sort();
+  const modifiedEntries = parsed.entries.filter((e) => !isNew(e.xy) && e.xy !== "!!");
   const modifiedPaths = modifiedEntries.map((e) => e.path).sort();
 
   let branch: BoardBranchState;

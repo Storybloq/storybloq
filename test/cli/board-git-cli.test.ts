@@ -178,9 +178,9 @@ describe("board write git state on the CLI (ISS-1107)", () => {
       }]);
     });
 
-    it("a git add that hangs, in a hook that leaves a job with git's output behind: the command answers and ends (ISS-1560)", async () => {
+    it("a git add -N that hangs, in a hook that leaves a job with git's output behind: the command answers and ends (ISS-1560)", async () => {
       const { root } = await makeProjectRepo();
-      // Runs when git has written the index, so what was added is staged.
+      // Runs when git has written the index: after the mark was set, and again after it was taken back.
       installHook(root, "post-index-change", "sleep 60 &\necho $! >> .git/jobs\necho $$ >> .git/jobs\nexec sleep 60");
       let run: Run;
       try {
@@ -191,14 +191,11 @@ describe("board write git state on the CLI (ISS-1107)", () => {
       }
       expect({ status: run.status, signal: run.signal }).toEqual({ status: 0, signal: null });
       const path = ".story/issues/ISS-001.json";
-      const command = `git restore --staged -- ${path}`;
       expect(gitLines(run.stdout)).toEqual([
-        `Git: ${path} staged`,
+        `Git: ${path} untracked`,
         "Git: commit skipped (commit failed: timed out)",
-        `Git: nothing was unstaged: git add failed, so this call cannot tell who staged ${path}. To unstage by hand, in ${root} run: ${command}`,
+        "Git: this call left nothing staged",
       ]);
-      expect(porcelain(root)).toEqual([`A  ${path}`]);
-      expect(spawnSync("sh", ["-c", command], { cwd: root }).status).toBe(0);
       expect(porcelain(root)).toEqual([`?? ${path}`]);
     }, 60_000);
 

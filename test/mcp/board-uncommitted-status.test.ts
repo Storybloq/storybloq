@@ -101,6 +101,23 @@ describe("board not committed in status and recap (ISS-1107)", () => {
     });
   });
 
+  it("a file that is only marked for adding (git add -N) is listed with the untracked ones (ISS-1560)", async () => {
+    const { root } = await makeProjectRepo();
+    await captureTools(root).call("storybloq_issue_create", ISSUE);
+    git(root, "add", "-N", ".story/issues/ISS-001.json");
+    expect((await statusJson(root)).boardUncommitted).toMatchObject({ untracked: { count: 1, ids: ["ISS-001"] }, modified: { count: 0 } });
+  });
+
+  it("a deleted file and a marked one that is nearly the same are two files, never a rename (ISS-1560)", async () => {
+    const { root } = await makeProjectRepo();
+    const first = join(root, ".story", "issues", "ISS-001.json");
+    await captureTools(root).call("storybloq_issue_create", { ...ISSUE, commit: true });
+    writeFileSync(join(root, ".story", "issues", "ISS-002.json"), readFileSync(first, "utf-8").replace("ISS-001", "ISS-002"));
+    git(root, "add", "-N", ".story/issues/ISS-002.json");
+    rmSync(first);
+    expect((await statusJson(root)).boardUncommitted).toMatchObject({ untracked: { ids: ["ISS-002"] }, modified: { ids: ["ISS-001"] } });
+  });
+
   it("S3: compact status JSON is byte-identical to the pre-ISS-1107 capture", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-03T12:00:00Z"));

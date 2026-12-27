@@ -1,83 +1,18 @@
 /**
  * ISS-1107 round 1: git failures that real repositories rarely produce on
  * demand. A spawn stub answers the named git command with a chosen exit code
- * and stderr; every other git call runs for real against a real repository.
+ * and output; every other git call runs for real against a real repository.
  * ISS-1560: another writer can act right before or right after a real one.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EventEmitter } from "node:events";
 import { execFileSync, execSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { PassThrough } from "node:stream";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-interface Stub {
-  readonly command: string;
-  readonly code: number;
-  readonly stderr: string;
-  /** Prints, then runs on: until it is asked to end, until it is killed (and a while longer), or for good, because it cannot be signalled. */
-  readonly hang?: "until asked" | "until killed" | "for good";
-  /** How many of these commands run for real first. */
-  readonly skip?: number;
-}
-/** What another writer does right before a real git command that starts like this, or right after it has ended. */
-interface Meanwhile { readonly command: string; readonly before?: () => void; readonly after?: () => void }
-const stubs = vi.hoisted(() => ({ list: [] as Stub[], hits: [] as string[], meanwhile: [] as Meanwhile[], log: [] as string[] }));
+vi.mock("node:child_process", async (actual) => (await import("../helpers/git-stub.js")).withGitStubs(await actual()));
 
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  const fake = ({ command, code, stderr, hang }: Stub) => {
-    const child = Object.assign(new EventEmitter(), {
-      stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(),
-      exitCode: null as number | null, signalCode: null as string | null,
-      unref: () => {},
-      kill: (signal: string): boolean => {
-        if (hang === "for good") {
-          child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" }));
-          return false;
-        }
-        if (hang === "until killed" && signal !== "SIGKILL") return true;
-        setTimeout(() => {
-          stubs.log.push(`end of ${command}`);
-          child.signalCode = signal;
-          child.emit("exit", null, signal);
-          child.emit("close", null, signal);
-        }, hang === "until killed" ? 100 : 0);
-        return true;
-      },
-    });
-    setImmediate(() => {
-      if (hang) { child.stderr.write(stderr); return; }
-      child.stdout.end();
-      child.stderr.end(stderr);
-      setTimeout(() => child.emit("close", code), 5);
-    });
-    return child;
-  };
-  return {
-    ...actual,
-    spawn: ((...args: Parameters<typeof actual.spawn>) => {
-      if (args[0] === "git") {
-        const command = (args[1] as string[]).filter((a) => a !== "--literal-pathspecs").join(" ");
-        const stub = stubs.list.find((s) => s.command === command);
-        const ran = stubs.log.filter((c) => c === command).length;
-        stubs.log.push(command);
-        if (stub && ran >= (stub.skip ?? 0)) {
-          stubs.hits.push(command);
-          return fake(stub) as unknown as ReturnType<typeof actual.spawn>;
-        }
-        const theirs = stubs.meanwhile.find((m) => command.startsWith(m.command));
-        theirs?.before?.();
-        const child = actual.spawn(...args);
-        // The first listener, so the code under test hears of the end after this.
-        if (theirs?.after) child.once("exit", theirs.after);
-        return child;
-      }
-      return actual.spawn(...args);
-    }) as typeof actual.spawn,
-  };
-});
-
+import { expectStubsUsed, resetGitStubs, shortLimits, stubs, writingCommands, type GitStub } from "../helpers/git-stub.js";
+import { onEveryGit } from "../helpers/git-versions.js";
 import { boardUncommitted, renderBoardUncommitted, reportBoardWrite } from "../../src/core/board-git-state.js";
 import { recordBoardTarget, recordCommittedTogether, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
 import { cleanupTempDirs, git, headSha, installHook, isolateGit, makeProjectRepo, porcelain } from "../mcp/board-git-fixtures.js";
@@ -85,24 +20,19 @@ import { cleanupTempDirs, git, headSha, installHook, isolateGit, makeProjectRepo
 let restoreGit: () => void;
 beforeEach(() => {
   restoreGit = isolateGit();
-  stubs.list = [];
-  stubs.hits = [];
-  stubs.meanwhile = [];
-  stubs.log = [];
+  resetGitStubs();
 });
-afterEach(() => { stubs.list = []; stubs.meanwhile = []; vi.restoreAllMocks(); restoreGit(); cleanupTempDirs(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  restoreGit();
+  cleanupTempDirs();
+  expectStubsUsed();
+});
 
 const REL = ".story/notes/N-001.json";
 
 /** The one commit command of these rows. */
-const COMMIT = `commit --only -m docs(story): N-001 created -- ${REL}`;
-
-/** Shortens the waits for git's end, and the limit of one command, which is set right after that command was started. Nothing else. */
-function shortLimits(endWait: number, command = COMMIT): void {
-  const real = globalThis.setTimeout;
-  vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) =>
-    real(fn, ms === 2000 ? endWait : ms !== undefined && ms >= 5000 && stubs.log.at(-1) === command ? 50 : ms)) as typeof setTimeout);
-}
+const COMMIT = "commit --only";
 
 /** Writes a note and reports it, with `commit` as given. */
 async function writeAndReport(root: string, commit: boolean) {
@@ -162,36 +92,42 @@ describe("board git failures (ISS-1107 round 1)", () => {
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: fatal: unable to read HEAD", paths: [REL] }]);
   });
 
-  describe("F2: a SHA lookup failing after the commit is a verification failure, never skipped", () => {
-    for (const [label, stub, detail] of [
-      ["a failed lookup", { code: 128, stderr: "fatal: short lookup failed\n" }, "fatal: short lookup failed"],
-      ["an empty lookup", { code: 0, stderr: "" }, "empty output"],
-    ] as const) {
-      it(label, async () => {
-        const { root } = await makeProjectRepo();
-        const before = headSha(root);
-        stubs.list = [{ command: "rev-parse --verify HEAD^{commit}", ...stub }];
-        const report = await writeAndReport(root, true);
-        expect(stubs.hits).toContain("rev-parse --verify HEAD^{commit}");
-        // The commit happened: HEAD advanced by one and took exactly the note.
-        expect(git(root, "rev-parse", "HEAD~1").trim()).toBe(before);
-        expect(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").trim()).toBe(REL);
-        const reason = `commit created; SHA lookup failed: ${detail}`;
-        expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL] }]);
-        expect(report.gitCommit?.[0]).not.toHaveProperty("sha");
-        expect(report.lines).toEqual([`Git: ${REL} committed`, `Git: commit verification failed (${reason})`]);
-        const text = report.lines.join("\n");
-        expect(text).not.toContain("skipped");
-        expect(text).not.toContain("commit failed");
-      });
-    }
+  describe("F2: git cannot say what the commit holds: a verification failure, never skipped (ISS-1560)", () => {
+    const NOT_WHOLE = "its answer is not whole";
+    const failures: ReadonlyArray<readonly [string, Omit<GitStub, "command">, string]> = [
+      ["fails", { code: 128, stderr: "fatal: short lookup failed\n" }, "fatal: short lookup failed"],
+      ["times out", { hang: "until asked" }, "timed out"],
+      ["is cut", { stdout: (real) => real.slice(0, 30) }, NOT_WHOLE],
+    ];
+    it.each([
+      ...failures.map((row) => ["rev-list --parents", ...row] as const),
+      ["rev-list --parents", "is empty", {}, NOT_WHOLE] as const,
+      ...failures.map((row) => ["diff-tree", ...row] as const),
+      ["diff-tree", "is empty", {}, null] as const,
+    ])("%s %s", async (command, _, stub, detail) => {
+      const { root } = await makeProjectRepo();
+      const before = headSha(root);
+      stubs.list = [{ command, ...stub }];
+      shortLimits(2000, command);
+      const report = await writeAndReport(root, true);
+      // The commit happened: HEAD advanced by one and took exactly the note.
+      const sha = headSha(root);
+      expect(git(root, "rev-parse", "HEAD~1").trim()).toBe(before);
+      expect(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").trim()).toBe(REL);
+      const reason = detail === null ? "HEAD changed no file" : `what commit ${sha} holds could not be read (${detail})`;
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason, paths: [REL] }]);
+      expect(report.lines).toEqual([`Git: ${REL} committed`, `Git: commit verification failed (${reason})`]);
+      const text = report.lines.join("\n");
+      expect(text).not.toContain("skipped");
+      expect(text).not.toContain("commit failed");
+    });
   });
 
   it("a commit that times out says so, whatever its hook had printed by then (ISS-1544)", async () => {
     const { root } = await makeProjectRepo();
     const before = headSha(root);
-    stubs.list = [{ command: COMMIT, code: 1, stderr: "scanning\nstill scanning\n", hang: "until asked" }];
-    shortLimits(2000);
+    stubs.list = [{ command: COMMIT, stderr: "scanning\nstill scanning\n", hang: "until asked" }];
+    shortLimits(2000, COMMIT);
     const report = await writeAndReport(root, true);
     expect(stubs.hits).toHaveLength(1);
     expect(headSha(root)).toBe(before);
@@ -205,78 +141,107 @@ describe("board git failures (ISS-1107 round 1)", () => {
     const entry = (root: string, rel: string) => git(root, "ls-files", "-s", "--", rel);
     const staged = (root: string) => git(root, "diff", "--cached", "--name-only").split("\n").filter(Boolean);
 
+    const look = `git status --short -- ${REL}`;
+
     it("git that had to be killed: the next git command waits until it has ended", async () => {
       const { root } = await makeProjectRepo();
-      stubs.list = [{ command: COMMIT, code: 1, stderr: "", hang: "until killed" }];
-      shortLimits(500);
+      stubs.list = [{ command: COMMIT, hang: "until killed" }];
+      shortLimits(500, COMMIT);
       const report = await writeAndReport(root, true);
-      const from = stubs.log.indexOf(COMMIT);
-      expect(stubs.log[from + 1]).toBe(`end of ${COMMIT}`);
+      const from = stubs.log.findIndex((c) => c.startsWith(COMMIT));
+      expect(stubs.log[from + 1]).toBe(`end of ${stubs.log[from]}`);
       expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: timed out)", CLEAN]);
       expect(staged(root)).toEqual([]);
     });
 
-    it.each([
-      ["git add", `add -- ${REL}`, "timed out"],
-      ["git commit", COMMIT, "timed out"],
-      ["git reset", `reset -q -- ${REL}`, "no"],
-    ])("%s cannot be ended: the reply says that the index is uncertain, and only reading commands follow", async (name, stuck, why) => {
-      const { root } = await makeProjectRepo();
-      installHook(root, "pre-commit", REFUSE);
-      stubs.list = [{ command: stuck, code: 1, stderr: "", hang: "for good" }];
-      shortLimits(50, stuck);
-      const report = await writeAndReport(root, true);
-      const reason = `${name} did not end after it was killed, so what is staged is uncertain`;
-      const command = `git restore --staged -- ${REL}`;
-      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: `commit failed: ${why}`, paths: [REL], leftStaged: { reason, command } }]);
-      expect(report.lines.at(-1)).toBe(name === "git reset"
-        ? `Git: could not unstage what this call staged (${reason}); nothing was forced. In ${root} run: ${command}`
-        : `Git: nothing was unstaged: ${reason}. To unstage by hand, in ${root} run: ${command}`);
-      const verbs = stubs.log.slice(stubs.log.indexOf(stuck) + 1).map((c) => c.split(" ")[0]!);
-      expect(verbs.filter((verb) => !["rev-parse", "diff", "status"].includes(verb))).toEqual([]);
-      // What the reply warns of: the add that nobody could end does its work after all.
-      if (name === "git add") git(root, "add", REL);
-      expect(staged(root)).toEqual([REL]);
-      execSync(command, { cwd: root });
-      expect(staged(root)).toEqual([]);
+    describe("a git command that writes the index cannot be ended: only reading commands follow, and what it then does late makes nothing false", () => {
+      /** The reply says that nobody can know whether the mark is there, and has a command that only looks. */
+      const unknown = (root: string, reason: string) => ({
+        index: { unknown: [REL], reason, look },
+        line: `Git: whether a mark for adding (git add -N) is still there is not known for ${REL}: ${reason}. To look, in ${root} run: ${look}`,
+      });
+      const late = (command: string) => stubs.calls.find((c) => c.command.startsWith(command))!.late();
+      const seen = (root: string) => execSync(look, { cwd: root, encoding: "utf-8" });
+
+      it("git add -N: the mark appears after the reply", async () => {
+        const { root } = await makeProjectRepo();
+        stubs.list = [{ command: "add -N", hang: "for good" }];
+        shortLimits(50, "add -N");
+        const report = await writeAndReport(root, true);
+        const { index, line } = unknown(root, "git add -N has not ended, a mark may still appear");
+        expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: timed out", paths: [REL], index }]);
+        expect(report.lines).toEqual([`Git: ${REL} untracked`, "Git: commit skipped (commit failed: timed out)", line]);
+        expect(writingCommands()).toEqual([`add -N -- ${REL}`]);
+        expect(seen(root)).toBe(`?? ${REL}\n`);
+        late("add -N");
+        expect(seen(root)).toBe(` A ${REL}\n`);
+      });
+
+      it("the take-back: the mark goes after the reply", async () => {
+        const { root } = await makeProjectRepo();
+        installHook(root, "pre-commit", REFUSE);
+        stubs.list = [{ command: "apply --cached", hang: "for good" }];
+        shortLimits(50, "apply --cached");
+        const report = await writeAndReport(root, true);
+        const { index, line } = unknown(root, "the take-back has not ended");
+        expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL], index }]);
+        expect(report.lines).toEqual([`Git: ${REL} marked for adding`, "Git: commit skipped (commit failed: no)", line]);
+        expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit", "apply"]);
+        expect(seen(root)).toBe(` A ${REL}\n`);
+        late("apply --cached");
+        expect(seen(root)).toBe(`?? ${REL}\n`);
+      });
+
+      it("git commit, without a word of it in the branch's record: not called skipped, and the commit lands after the reply", async () => {
+        const { root } = await makeProjectRepo();
+        const before = headSha(root);
+        stubs.list = [{ command: COMMIT, hang: "for good" }];
+        shortLimits(50, COMMIT);
+        const report = await writeAndReport(root, true);
+        const { index, line } = unknown(root, "git commit has not ended");
+        const reason = "whether a commit comes is not known: git commit did not end after it was killed (timed out)";
+        expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL], index }]);
+        expect(report.lines).toEqual([`Git: ${REL} marked for adding`, `Git: commit verification failed (${reason})`, line]);
+        expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit"]);
+        expect(headSha(root)).toBe(before);
+        late(COMMIT);
+        expect(git(root, "rev-parse", "HEAD~1").trim()).toBe(before);
+        expect(seen(root)).toBe("");
+      });
     });
 
-    describe("HEAD cannot be read after a commit that may have been made: the reply does not say that it was skipped", () => {
+    describe("neither the branch's record nor HEAD can be read after a commit that may have been made: the reply does not say that it was skipped", () => {
       const why = (failed: string) => `git commit failed (${failed}), and whether it made the commit is not known: HEAD could not be read (fatal: bad object HEAD)`;
-      const unreadable = { command: "rev-parse --verify -q HEAD", code: 128, stderr: "fatal: bad object HEAD\n", skip: 1 };
-
-      it("the commit timed out: nothing is unstaged", async () => {
+      const FATAL = "fatal: repository has been updated, but unable to write";
+      it.each<readonly [string, Omit<GitStub, "command">, string]>([
+        ["timed out", { hang: "until asked" }, "timed out"],
+        ["ended with an error of its own", { code: 128, stderr: `${FATAL}\n` }, FATAL],
+      ])("the commit %s: the mark is told, with the command for it, and nothing is written", async (_, stub, failed) => {
         const { root } = await makeProjectRepo();
-        stubs.list = [{ command: COMMIT, code: 1, stderr: "", hang: "until asked" }, unreadable];
-        shortLimits(2000);
+        stubs.list = [
+          { command: COMMIT, ...stub },
+          { command: "reflog show -n 512", code: 128, stderr: "fatal: no\n" },
+          { command: "rev-parse --verify -q HEAD", code: 128, stderr: "fatal: bad object HEAD\n", skip: 1 },
+        ];
+        shortLimits(2000, COMMIT);
         const report = await writeAndReport(root, true);
-        const reason = why("timed out");
-        const leftStaged = { reason: `git commit failed, so this call cannot tell who staged ${REL}`, command: `git restore --staged -- ${REL}` };
-        expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL], leftStaged }]);
-        expect(report.lines[1]).toBe(`Git: commit verification failed (${reason})`);
-        expect(staged(root)).toEqual([REL]);
-        execSync(leftStaged.command, { cwd: root });
-        expect(staged(root)).toEqual([]);
-      });
-
-      it("the commit ended with an error of its own: what this call staged is unstaged", async () => {
-        const { root } = await makeProjectRepo();
-        const fatal = "fatal: repository has been updated, but unable to write";
-        stubs.list = [{ command: COMMIT, code: 128, stderr: `${fatal}\n` }, unreadable];
-        const report = await writeAndReport(root, true);
-        const reason = why(fatal);
-        expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL] }]);
-        expect(report.lines.slice(1)).toEqual([`Git: commit verification failed (${reason})`, CLEAN]);
-        expect(staged(root)).toEqual([]);
+        const reason = why(failed);
+        const fix = `git restore --staged -- ${REL}`;
+        const mark = `whether git made a commit is not known, and the index still holds this call's mark (git add -N, no content staged) at ${REL}. Look first, in ${root}: ${look}. Then: ${fix}`;
+        expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", reason, paths: [REL], index: { notInStep: [REL], reason: mark, fix, look } }]);
+        expect(report.lines).toEqual([`Git: ${REL} marked for adding`, `Git: commit verification failed (${reason})`, `Git: ${mark}`]);
+        expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit"]);
+        execSync(fix, { cwd: root });
+        expect(porcelain(root, REL)).toEqual([`?? ${REL}`]);
       });
     });
 
-    it("another writer stages the same file, and our add fails on the lock: their entry stays, byte for byte", async () => {
+    it("another writer stages the same file, and our mark fails on the lock: their entry stays, byte for byte, and nothing is taken back", async () => {
       const { root } = await makeProjectRepo();
       const lock = join(root, ".git", "index.lock");
       let theirs = "";
       stubs.meanwhile = [{
-        command: `add -- ${REL}`,
+        command: "add -N",
         before: () => {
           writeFileSync(join(root, REL), "theirs\n");
           git(root, "add", REL);
@@ -288,12 +253,9 @@ describe("board git failures (ISS-1107 round 1)", () => {
       const report = await writeAndReport(root, true);
       expect(theirs).toContain(REL);
       expect(entry(root, REL)).toBe(theirs);
-      const reason = `git add failed, so this call cannot tell who staged ${REL}`;
-      const command = `git restore --staged -- ${REL}`;
-      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: `commit failed: fatal: Unable to create '${lock}': File exists.`, paths: [REL], leftStaged: { reason, command } }]);
-      expect(report.lines.at(-1)).toBe(`Git: nothing was unstaged: ${reason}. To unstage by hand, in ${root} run: ${command}`);
-      execSync(command, { cwd: root });
-      expect(staged(root)).toEqual([]);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: `commit failed: fatal: Unable to create '${lock}': File exists.`, paths: [REL] }]);
+      expect(report.lines.at(-1)).toBe(CLEAN);
+      expect(writingCommands()).toEqual([`add -N -- ${REL}`]);
     });
 
     it("another writer stages another file before the clean-up: their entry stays, byte for byte", async () => {
@@ -314,19 +276,13 @@ describe("board git failures (ISS-1107 round 1)", () => {
       expect(entry(root, "theirs.txt")).toBe(theirs);
     });
 
-    describe("git cannot say for all files at once which are staged: one is tracked, one is new and out of the index by then", () => {
-      const TRACKED = ".story/notes/N-000.json";
+    describe("two new files, and the hook refuses", () => {
+      const SECOND = ".story/notes/N-002.json";
 
-      /** Both are written, the hook refuses, and another hand takes the new one out before the clean-up. */
-      async function refusedHalfOut(root: string, meanwhile: () => void = () => {}) {
-        writeFileSync(join(root, TRACKED), "old\n");
-        git(root, "add", TRACKED);
-        git(root, "commit", "-q", "-m", "a tracked note");
+      async function refusedForTwo(root: string) {
         installHook(root, "pre-commit", REFUSE);
-        stubs.list = [{ command: `diff --cached --name-only -z --no-renames -- ${TRACKED} ${REL}`, code: 128, stderr: "fatal: unable to read tree\n" }];
-        stubs.meanwhile = [{ command: "commit --only", after: () => { git(root, "rm", "--cached", "-q", REL); meanwhile(); } }];
         const { context } = await runWithBoardWriteContext("storybloq_note_update", true, async () => {
-          for (const rel of [TRACKED, REL]) {
+          for (const rel of [REL, SECOND]) {
             writeFileSync(join(root, rel), "new\n");
             recordBoardTarget(join(root, rel), "write");
           }
@@ -334,26 +290,39 @@ describe("board git failures (ISS-1107 round 1)", () => {
         return reportBoardWrite(context);
       }
 
-      it("the clean-up works for both", async () => {
+      it.each<readonly [string, Omit<GitStub, "command">, string]>([
+        ["fails", { code: 128, stderr: "fatal: index file corrupt\n" }, "fatal: index file corrupt"],
+        ["is cut", { stdout: (real) => real.slice(0, -1) }, "its answer is not whole"],
+      ])("git cannot say what is marked (diff-files %s): nothing is written, and both are named as not known", async (_, stub, detail) => {
         const { root } = await makeProjectRepo();
-        const report = await refusedHalfOut(root);
-        expect(report.lines.at(-1)).toBe(CLEAN);
-        expect(porcelain(root, TRACKED, REL)).toEqual([` M ${TRACKED}`, `?? ${REL}`]);
+        stubs.list = [{ command: "diff-files", ...stub }];
+        const report = await refusedForTwo(root);
+        const reason = `the index could not be read (${detail})`;
+        const lookAtBoth = `git status --short -- ${REL} ${SECOND}`;
+        expect(report.gitCommit).toEqual([{ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL, SECOND], index: { unknown: [REL, SECOND], reason, look: lookAtBoth } }]);
+        expect(report.lines.at(-1)).toBe(`Git: whether a mark for adding (git add -N) is still there is not known for ${REL}, ${SECOND}: ${reason}. To look, in ${root} run: ${lookAtBoth}`);
+        expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit"]);
       });
 
-      it("the clean-up fails: the command names the file that still needs it, and works", async () => {
-        const { root } = await makeProjectRepo();
-        const lock = join(root, ".git", "index.lock");
-        const report = await refusedHalfOut(root, () => writeFileSync(lock, ""));
-        rmSync(lock);
-        expect(stubs.hits).toHaveLength(1);
-        expect(staged(root)).toEqual([TRACKED]);
-        const { reason, command } = report.gitCommit![0]!.leftStaged!;
-        expect(command).toBe(`git restore --staged -- ${TRACKED}`);
-        expect(report.lines.at(-1)).toBe(`Git: could not unstage what this call staged (${reason}); nothing was forced. In ${root} run: ${command}`);
-        execSync(command, { cwd: root });
-        expect(porcelain(root, TRACKED, REL)).toEqual([` M ${TRACKED}`, `?? ${REL}`]);
-        expect(readFileSync(join(root, TRACKED), "utf-8")).toBe("new\n");
+      onEveryGit(() => {
+        it("another writer stages one of them right before the take-back: git refuses it whole, their entry stays, and the command takes away the other mark", async () => {
+          const { root } = await makeProjectRepo();
+          let theirs = "";
+          stubs.meanwhile = [{ command: "apply --cached", before: () => { git(root, "add", REL); theirs = entry(root, REL); } }];
+          const report = await refusedForTwo(root);
+          const { index, ...outcome } = report.gitCommit![0]!;
+          expect(outcome).toEqual({ repo: root, outcome: "skipped", reason: "commit failed: no", paths: [REL, SECOND] });
+          expect(index).toEqual({
+            marks: [SECOND], reason: expect.stringMatching(/^taking the mark back failed \(error: /), fix: `git rm --cached -q -- ${SECOND}`, look: `git status --short -- ${SECOND}`,
+          });
+          expect(report.lines.at(-1)).toBe(
+            `Git: still marked for adding (git add -N, no content staged): ${SECOND}; ${index!.reason}. While a mark is there, git stash fails and git commit -a takes the file. In ${root} run: ${index!.fix}`);
+          expect(writingCommands().map((c) => c.split(" ")[0])).toEqual(["add", "commit", "apply"]);
+          expect(porcelain(root, REL, SECOND)).toEqual([`A  ${REL}`, ` A ${SECOND}`]);
+          execSync(index!.fix!, { cwd: root });
+          expect(porcelain(root, REL, SECOND)).toEqual([`A  ${REL}`, `?? ${SECOND}`]);
+          expect(entry(root, REL)).toBe(theirs);
+        });
       });
     });
   });
@@ -429,11 +398,11 @@ describe("files that are only right together, when git fails or a file changes o
 
   it("a file is deleted after it was looked at: the commit holds the deletion, and the reply does not call it committed", async () => {
     const { root, before, context } = await writeTogether({ [ATTRIBUTES]: "new rules\n" });
-    stubs.meanwhile = [{ command: "add --", before: () => rmSync(join(root, ATTRIBUTES)) }];
+    stubs.meanwhile = [{ command: COMMIT, before: () => rmSync(join(root, ATTRIBUTES)) }];
     const report = await reportBoardWrite(context);
     expect(git(root, "rev-parse", "HEAD^").trim()).toBe(before);
     expect(git(root, "ls-tree", "--name-only", "HEAD", "--", ATTRIBUTES)).toBe("");
-    expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason: `${ATTRIBUTES} is missing`, paths: [CONFIG, ATTRIBUTES] }]);
-    expect(report.lines.at(-1)).toBe(`Git: commit verification failed (${ATTRIBUTES} is missing)`);
+    expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason: `${ATTRIBUTES} is deleted there`, paths: [CONFIG, ATTRIBUTES] }]);
+    expect(report.lines.at(-1)).toBe(`Git: commit verification failed (${ATTRIBUTES} is deleted there)`);
   });
 });

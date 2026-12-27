@@ -61,6 +61,14 @@ describe("board git state module (ISS-1107)", () => {
     expect(await rowState(dir, "type.txt")).toBe("modified");
     expect(await rowState(dir, "conflict.txt")).toBe("no row");
 
+    // ISS-1560: a path that git knows without content, and one that HEAD holds besides.
+    git(dir, "rm", "-q", "--cached", "conflict.txt");
+    writeFileSync(join(dir, "marked.txt"), "marked\n");
+    git(dir, "add", "-N", "marked.txt", "conflict.txt");
+    expect(await rowState(dir, "marked.txt")).toBe("marked for adding");
+    expect(await rowState(dir, "conflict.txt")).toBe("marked for adding");
+    git(dir, "restore", "--staged", "marked.txt", "conflict.txt");
+
     // A real merge conflict.
     git(dir, "checkout", "-q", "-b", "other");
     git(dir, "stash", "-q", "-u");

@@ -42,6 +42,14 @@ describe("ISS-1427 C1: the write reply names the commit option", () => {
     expect(gitLines(reply.text)).toEqual(["Git: .story/issues/ISS-001.json modified", HINT]);
   });
 
+  it("a write to a file that is only marked for adding (git add -N) carries it (ISS-1560)", async () => {
+    const { root } = await makeProjectRepo();
+    await captureTools(root).call("storybloq_issue_create", ISSUE);
+    git(root, "add", "-N", ".story/issues/ISS-001.json");
+    const reply = await captureTools(root).call("storybloq_issue_update", { id: "ISS-001", impact: "changed" });
+    expect(gitLines(reply.text)).toEqual(["Git: .story/issues/ISS-001.json marked for adding", HINT]);
+  });
+
   it("commit: true never carries it, and does not use up the once", async () => {
     const { root } = await makeProjectRepo();
     const tools = captureTools(root);

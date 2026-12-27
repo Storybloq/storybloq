@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { cleanupTempDirs, git, headFiles, headSha, installHook, isolateGit, makeProjectRepo, porcelain, tempDir } from "../mcp/board-git-fixtures.js";
 import { runBoardWrite } from "../../src/cli/run.js";
@@ -15,6 +15,7 @@ import { handleCheckpointEnable } from "../../src/cli/commands/checkpoint.js";
 import { mergeDriverCapabilities } from "../../src/cli/commands/merge-driver.js";
 import { reportBoardWrite } from "../../src/core/board-git-state.js";
 import { recordCommittedTogether, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
+import { defaultEnableDeps, enableCheckpoints } from "../../src/core/checkpoint-enable.js";
 import { initProject } from "../../src/core/init.js";
 import { hasCheckpointGitattributes, teamSetup } from "../../src/core/team-setup.js";
 
@@ -62,6 +63,14 @@ const enable = (root: string, opts: { commit?: boolean; format?: "md" | "json"; 
     return result;
   });
 
+/** From now on git cannot read the config as it would store it: a filter that it must run fails. */
+function failingFilter(root: string): void {
+  git(root, "config", "filter.x.clean", "false");
+  git(root, "config", "filter.x.required", "true");
+  mkdirSync(join(root, ".git", "info"), { recursive: true });
+  appendFileSync(join(root, ".git", "info", "attributes"), `/${CONFIG} filter=x\n`);
+}
+
 /** Writes these files in a call that records them as only right together, and gives its report. */
 async function writeTogether(files: Record<string, string>) {
   const { context } = await runWithBoardWriteContext("checkpoint enable", true, async () => {
@@ -71,11 +80,16 @@ async function writeTogether(files: Record<string, string>) {
   return reportBoardWrite(context);
 }
 
-/** The line of a call that wrote nothing, for what an earlier one left out of HEAD. */
-const notCommitted = (root: string, files: string, paths: string) =>
-  `Git: not committed: ${files}. This call commits only what it wrote. To commit by hand, in ${root} run: git add -f -- ${paths} && git commit -m 'docs(story): config enabled' -- ${paths}`;
 const BOTH = `${CONFIG} ${ATTRIBUTES}`;
-const byHand = (root: string, output: string) => execSync(output.slice(output.indexOf(" run: ") + 6).split("\n")[0]!, { cwd: root });
+const COMMIT = (paths: string) => `git commit -m 'docs(story): config enabled' -- ${paths}`;
+/** The line of a call that wrote nothing, for what an earlier one left out of HEAD. */
+const notCommitted = (root: string, files: string, command: string, ignored = "") =>
+  `Git: not committed: ${files}. This call commits only what it wrote.${ignored && ` Left out by the ignore rules, and added by the command all the same (add -f): ${ignored}.`} To commit by hand, in ${root} run: ${command}`;
+/** The same line where no command would be safe. */
+const noCommand = (root: string, files: string, blocked: string, inspect: string) =>
+  `Git: not committed: ${files}. This call commits only what it wrote, and gives no command to commit by hand: ${blocked}. To look, in ${root} run: ${inspect}`;
+const commandIn = (output: string) => output.slice(output.indexOf(" run: ") + 6).split("\n")[0]!;
+const byHand = (root: string, output: string) => execSync(commandIn(output), { cwd: root, encoding: "utf-8" });
 
 describe("checkpoint enable --commit", () => {
   it("commits the config and the attributes block in one commit, and leaves the board clean", async () => {
@@ -154,7 +168,7 @@ describe("checkpoint enable --commit", () => {
     writeFileSync(join(root, CONFIG), read(root, CONFIG) + "\n");
     const { output } = await enable(root);
     expect(headSha(root)).toBe(before);
-    expect(output).toBe(`Owner checkpoints are already enabled.\n\n${notCommitted(root, `${CONFIG} differs from HEAD`, BOTH)}`);
+    expect(output).toBe(`Owner checkpoints are already enabled.\n\n${notCommitted(root, `${CONFIG} differs from HEAD`, COMMIT(BOTH))}`);
     expect(porcelain(root, ".story")).toEqual([` M ${CONFIG}`]);
   });
 
@@ -252,15 +266,33 @@ describe("both or neither is seen in the files and in HEAD, not in the words git
     expect(inHead(root, ATTRIBUTES)).toBe(read(root, ATTRIBUTES));
   });
 
-  it("a hook changes the attributes file after it was staged: the commit is there, and the reply does not call it whole", async () => {
+  it("a hook changes the attributes file on disk, and not what is committed: the commit holds what enable wrote, and the reply says that the file is modified", async () => {
     const root = await teamBoard();
     const before = headSha(root);
-    installHook(root, "pre-commit", `echo '# late' >> ${ATTRIBUTES}`);
+    installHook(root, "pre-commit", `cp ${ATTRIBUTES} .git/written\necho '# late' >> ${ATTRIBUTES}`);
+    const { output } = await enable(root);
+    expect(git(root, "rev-parse", "HEAD^").trim()).toBe(before);
+    expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+    expect(inHead(root, ATTRIBUTES)).toBe(read(root, ".git/written"));
+    expect(read(root, ATTRIBUTES)).toBe(`${inHead(root, ATTRIBUTES)}# late\n`);
+    expect(output.split("\n").filter((line) => line.startsWith("Git: "))).toEqual([`Git: ${CONFIG} committed`, `Git: ${ATTRIBUTES} modified`, `Git: committed ${headSha(root)}`]);
+  });
+
+  it("a hook takes the block out of what is committed and leaves an edit of its own there: the commit is there, and the reply does not call it whole", async () => {
+    const root = await teamBoard();
+    const before = headSha(root);
+    // The file as HEAD has it, without the block, and a line of the hook's own: the commit still changes both files.
+    installHook(root, "pre-commit", `git show HEAD:${ATTRIBUTES} > .git/old\ncp .git/old ${ATTRIBUTES}\necho '# theirs' >> ${ATTRIBUTES}\ngit add -- ${ATTRIBUTES}`);
     const { output } = await enable(root, { format: "json" });
     const { data } = JSON.parse(output) as { data: { gitCommit: unknown[] } };
     expect(git(root, "rev-parse", "HEAD^").trim()).toBe(before);
-    expect(inHead(root, ATTRIBUTES)).not.toBe(read(root, ATTRIBUTES));
-    expect(data.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason: `${ATTRIBUTES} differs from HEAD`, paths: [CONFIG, ATTRIBUTES] }]);
+    expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+    expect(inHead(root, ATTRIBUTES)).toBe(`${git(root, "show", `HEAD^:${ATTRIBUTES}`)}# theirs\n`);
+    expect(JSON.parse(inHead(root, CONFIG)).checkpointEnable.step).toBe("complete");
+    expect(data.gitCommit).toEqual([{
+      repo: root, outcome: "verification_failed", sha: headSha(root),
+      reason: `the commit holds other content than this call recorded at ${ATTRIBUTES}`, paths: [CONFIG, ATTRIBUTES],
+    }]);
   });
 
   it.each([
@@ -276,6 +308,10 @@ describe("both or neither is seen in the files and in HEAD, not in the words git
     const report = await writeTogether({ [join(root, CONFIG)]: "{}\n", [join(root, ATTRIBUTES)]: "a\r\nb\r\n" });
     expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [CONFIG] }]);
     expect(inHead(root, CONFIG)).toBe("{}\n");
+    // The same file with one more line: git converts it only where HEAD's version has no carriage return, and either way it is what was written.
+    const more = await writeTogether({ [join(root, CONFIG)]: "[]\n", [join(root, ATTRIBUTES)]: "a\r\nb\r\nc\r\n" });
+    expect(inHead(root, ATTRIBUTES)).toBe(first ? "a\nb\nc\n" : "a\r\nb\r\nc\r\n");
+    expect(more.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [CONFIG, ATTRIBUTES] }]);
   });
 });
 
@@ -323,6 +359,53 @@ describe("an attributes file that is not a regular file: enable refuses and writ
   });
 });
 
+describe("the attributes file is published under its name, never written through it", () => {
+  /** Enable, with another hand that acts after the new text is made and right before it is published. */
+  const enableWith = (root: string, beforeAttributes: () => void) =>
+    runBoardWrite({ _: ["checkpoint", "enable"], commit: true }, "md", async () => {
+      const result = await enableCheckpoints(root, { ...defaultEnableDeps, beforeAttributes: async () => beforeAttributes() });
+      return { output: result.status };
+    });
+  const STOPPED = "Stopped before the merge rules were written: .story/.gitattributes is a link, and git needs the merge rules in a regular file. Put one there, then run this command again: it finishes what this run has begun.";
+
+  it.each(["a first enable", "the repair of a finished one"])("a link takes the name in the meantime, %s: what it points to is unchanged, and the enable is not called complete", async (when) => {
+    const root = await teamBoard();
+    const at = join(root, ATTRIBUTES);
+    if (when !== "a first enable") {
+      await enable(root);
+      writeFileSync(at, read(root, ATTRIBUTES).split("\n").filter((l) => !l.endsWith(" -merge")).join("\n"));
+    }
+    const elsewhere = join(tempDir("elsewhere"), "attributes");
+    copyFileSync(at, elsewhere);
+    const theirs = readFileSync(elsewhere, "utf-8");
+    const before = { head: headSha(root), schemaVersion: stored(root).schemaVersion };
+    const reply = await enableWith(root, () => { rmSync(at); symlinkSync(elsewhere, at); }).then(({ output }) => output, (err: Error) => err.message);
+    expect(readFileSync(elsewhere, "utf-8")).toBe(theirs);
+    expect(lstatSync(at).isSymbolicLink()).toBe(true);
+    expect(reply).toBe(STOPPED);
+    expect({ head: headSha(root), schemaVersion: stored(root).schemaVersion }).toEqual(before);
+    expect(stored(root).checkpointEnable?.step).toBe(when === "a first enable" ? "attributes" : "complete");
+    // A regular file there again: the next enable finishes it.
+    rmSync(at);
+    copyFileSync(elsewhere, at);
+    await enable(root);
+    expect(hasCheckpointGitattributes(join(root, ".story"))).toBe(true);
+    expect(stored(root).checkpointEnable?.step).toBe("complete");
+    expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+    expect(porcelain(root, ".story")).toEqual([]);
+  });
+
+  it("another name for the same file keeps its content", async () => {
+    const root = await teamBoard();
+    const elsewhere = join(root, "attributes-of-another");
+    linkSync(join(root, ATTRIBUTES), elsewhere);
+    const theirs = readFileSync(elsewhere, "utf-8");
+    await enable(root);
+    expect(hasCheckpointGitattributes(join(root, ".story"))).toBe(true);
+    expect(readFileSync(elsewhere, "utf-8")).toBe(theirs);
+  });
+});
+
 describe("enable --commit finds checkpoints on, and HEAD does not hold what turned them on", () => {
   it("git refused the commit of the first call: the second says so, and its command commits both files", async () => {
     const root = await teamBoard();
@@ -330,7 +413,7 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
     installHook(root, "pre-commit", "exit 1");
     expect((await enable(root)).output).toContain("Git: commit skipped (commit failed: ");
     const { output } = await enable(root);
-    expect(output).toBe(`Owner checkpoints are already enabled.\n\n${notCommitted(root, `${CONFIG} differs from HEAD, ${ATTRIBUTES} differs from HEAD`, BOTH)}`);
+    expect(output).toBe(`Owner checkpoints are already enabled.\n\n${notCommitted(root, `${CONFIG} differs from HEAD, ${ATTRIBUTES} differs from HEAD`, COMMIT(BOTH))}`);
     expect(headSha(root)).toBe(before);
     expect(staged(root)).toBe("");
     installHook(root, "pre-commit", "exit 0");
@@ -352,23 +435,11 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
       notCommitted: {
         repo: root,
         files: [{ path: CONFIG, reason: "differs from HEAD" }, { path: ATTRIBUTES, reason: "differs from HEAD" }],
-        command: `git add -f -- ${BOTH} && git commit -m 'docs(story): config enabled' -- ${BOTH}`,
+        command: COMMIT(BOTH),
       },
     });
     expect(headSha(root)).toBe(before);
     expect(staged(root)).toBe("");
-  });
-
-  it("git ignores the attributes file: the command commits it all the same", async () => {
-    const root = await teamBoard();
-    git(root, "rm", "-q", "--cached", "--", ATTRIBUTES);
-    writeFileSync(join(root, ".gitignore"), `/${ATTRIBUTES}\n`);
-    commitAll(root, "kept local");
-    await enable(root);
-    const { output } = await enable(root);
-    expect(output).toContain(notCommitted(root, `${CONFIG} differs from HEAD, ${ATTRIBUTES} is not in HEAD`, BOTH));
-    byHand(root, output);
-    expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
   });
 
   it("the second call repairs the attributes file and commits it: the line is about the config alone", async () => {
@@ -377,7 +448,7 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
     writeFileSync(join(root, ATTRIBUTES), read(root, ATTRIBUTES).split("\n").filter((l) => !l.endsWith(" -merge")).join("\n"));
     const { output } = await enable(root);
     expect(headFiles(root)).toEqual([ATTRIBUTES]);
-    expect(output).toContain(notCommitted(root, `${CONFIG} differs from HEAD`, BOTH));
+    expect(output).toContain(notCommitted(root, `${CONFIG} differs from HEAD`, COMMIT(BOTH)));
     byHand(root, output);
     expect(headFiles(root)).toEqual([CONFIG]);
     expect(porcelain(root, ".story")).toEqual([]);
@@ -387,7 +458,7 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
     const { root } = await makeProjectRepo();
     await enable(root, { commit: false });
     const { output } = await enable(root);
-    expect(output).toBe(`Owner checkpoints are already enabled.\n\n${notCommitted(root, `${CONFIG} differs from HEAD`, CONFIG)}`);
+    expect(output).toBe(`Owner checkpoints are already enabled.\n\n${notCommitted(root, `${CONFIG} differs from HEAD`, COMMIT(CONFIG))}`);
     byHand(root, output);
     expect(headFiles(root)).toEqual([CONFIG]);
   });
@@ -397,5 +468,184 @@ describe("enable --commit finds checkpoints on, and HEAD does not hold what turn
     await initProject(root, { name: "plain" });
     await enable(root);
     expect((await enable(root)).output).toBe("Owner checkpoints are already enabled.");
+  });
+
+  describe("the command adds only what git does not track yet, and says so of a file the ignore rules leave out", () => {
+    /** A finished enable that is not in HEAD, on a board that does not track `rel`. */
+    async function untracking(rel: string, ignore = ""): Promise<string> {
+      const root = await teamBoard();
+      writeFileSync(join(root, ".gitignore"), ignore);
+      git(root, "add", "--", ".gitignore");
+      git(root, "rm", "-q", "-r", "--cached", "--", rel);
+      git(root, "commit", "-q", "-m", "not tracked");
+      await enable(root, { commit: false });
+      return root;
+    }
+    const files = `${CONFIG} differs from HEAD, ${ATTRIBUTES} is not in HEAD`;
+
+    it("not tracked", async () => {
+      const root = await untracking(ATTRIBUTES);
+      const { output } = await enable(root);
+      expect(output).toContain(notCommitted(root, files, `git add -- ${ATTRIBUTES} && ${COMMIT(BOTH)}`));
+      byHand(root, output);
+      expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+      expect(porcelain(root, ".story")).toEqual([]);
+    });
+
+    it("ignored", async () => {
+      const root = await untracking(ATTRIBUTES, `/${ATTRIBUTES}\n`);
+      const { output } = await enable(root);
+      expect(output).toContain(notCommitted(root, files, `git add -f -- ${ATTRIBUTES} && ${COMMIT(BOTH)}`, ATTRIBUTES));
+      byHand(root, output);
+      expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+      const { data } = JSON.parse((await enable(await untracking(ATTRIBUTES, `/${ATTRIBUTES}\n`), { format: "json" })).output) as { data: { notCommitted: object } };
+      expect(data.notCommitted).toMatchObject({ command: `git add -f -- ${ATTRIBUTES} && ${COMMIT(BOTH)}`, addsIgnored: [ATTRIBUTES] });
+    });
+
+    it("the whole board folder ignored", async () => {
+      const root = await untracking(".story", "/.story/\n");
+      const { output } = await enable(root);
+      expect(output).toContain(notCommitted(root, `${CONFIG} is not in HEAD, ${ATTRIBUTES} is not in HEAD`, `git add -f -- ${BOTH} && ${COMMIT(BOTH)}`, `${CONFIG}, ${ATTRIBUTES}`));
+      byHand(root, output);
+      expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+    });
+
+    it("tracked, and named by an ignore rule all the same", async () => {
+      const root = await teamBoard();
+      writeFileSync(join(root, ".gitignore"), "/.story/\n");
+      commitAll(root, "ignored from now on");
+      await enable(root, { commit: false });
+      const { output } = await enable(root);
+      expect(output).toContain(notCommitted(root, `${CONFIG} differs from HEAD, ${ATTRIBUTES} differs from HEAD`, COMMIT(BOTH)));
+      byHand(root, output);
+      expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+    });
+
+    it("marked for adding, without content", async () => {
+      const root = await untracking(ATTRIBUTES);
+      git(root, "add", "-N", "--", ATTRIBUTES);
+      const { output } = await enable(root);
+      expect(output).toContain(notCommitted(root, files, COMMIT(BOTH)));
+      byHand(root, output);
+      expect(headFiles(root)).toEqual([ATTRIBUTES, CONFIG]);
+    });
+  });
+
+  describe("no command where it could take more than the files hold: the reply says what is in the way, and gives one that only reads", () => {
+    const look = `git status --short -- ${BOTH}`;
+    const isStaged = (rel: string) => `a change of ${rel} is already staged, and such a command would commit the file on disk in its place`;
+    const entry = (root: string) => git(root, "ls-files", "-s", "--", CONFIG, ATTRIBUTES);
+    const differs = (...rels: string[]) => rels.map((rel) => `${rel} differs from HEAD`).join(", ");
+
+    it.each([ATTRIBUTES, CONFIG])("another hand staged %s before the first call: what it staged outlives both calls and the command they give", async (rel) => {
+      const root = await teamBoard();
+      appendFileSync(join(root, rel), "\n");
+      git(root, "add", "--", rel);
+      const theirs = entry(root);
+      const before = headSha(root);
+      expect((await enable(root)).output).toContain(`Git: commit skipped (${rel} already staged by another change)`);
+      expect(entry(root)).toBe(theirs);
+      const { output } = await enable(root);
+      expect(output).toBe(`Owner checkpoints are already enabled.\n\n${noCommand(root, differs(CONFIG, ATTRIBUTES), isStaged(rel), look)}`);
+      expect(byHand(root, output)).toContain(`MM ${rel}`);
+      expect(entry(root)).toBe(theirs);
+      expect(headSha(root)).toBe(before);
+    });
+
+    it("the staged file is one that HEAD holds as it is on disk, so the reply does not list it, but the command would name it", async () => {
+      const root = await teamBoard();
+      await enable(root);
+      const held = read(root, ATTRIBUTES);
+      writeFileSync(join(root, ATTRIBUTES), `${held}notes/*.json text\n`);
+      git(root, "add", "--", ATTRIBUTES);
+      writeFileSync(join(root, ATTRIBUTES), held);
+      appendFileSync(join(root, CONFIG), "\n");
+      const theirs = entry(root);
+      const { data } = JSON.parse((await enable(root, { format: "json" })).output) as { data: Record<string, unknown> };
+      expect(data.notCommitted).toEqual({ repo: root, files: [{ path: CONFIG, reason: "differs from HEAD" }], blocked: isStaged(ATTRIBUTES), inspect: look });
+      expect(entry(root)).toBe(theirs);
+    });
+
+    it("a removal is staged, and the file is there", async () => {
+      const root = await teamBoard();
+      await enable(root, { commit: false });
+      git(root, "rm", "-q", "--cached", "--", ATTRIBUTES);
+      const { output } = await enable(root);
+      expect(output).toContain(noCommand(root, differs(CONFIG, ATTRIBUTES), isStaged(ATTRIBUTES), look));
+    });
+
+    it("the config is a link", async () => {
+      const root = await teamBoard();
+      await enable(root, { commit: false });
+      const elsewhere = join(tempDir("elsewhere"), "config.json");
+      copyFileSync(join(root, CONFIG), elsewhere);
+      rmSync(join(root, CONFIG));
+      symlinkSync(elsewhere, join(root, CONFIG));
+      const { output } = await enable(root);
+      expect(output).toContain(noCommand(root, `${CONFIG} is a link, ${ATTRIBUTES} differs from HEAD`, `${CONFIG} is a link`, look));
+      expect(byHand(root, output)).toContain(` T ${CONFIG}`);
+    });
+
+    it.each([
+      ["--assume-unchanged", "h"],
+      ["--skip-worktree", "S"],
+    ])("git was told to pass over a file (%s): git status is silent about it, so the command shows the mark", async (flag, letter) => {
+      const root = await teamBoard();
+      git(root, "update-index", flag, "--", ATTRIBUTES);
+      await enable(root);
+      const { output } = await enable(root);
+      const why = `${ATTRIBUTES} differs from HEAD, though git reports no change (a file marked assume-unchanged or skip-worktree reads so)`;
+      expect(output).toContain(noCommand(root, differs(CONFIG, ATTRIBUTES), why, `git ls-files -v -- ${BOTH}`));
+      expect(byHand(root, output)).toContain(`${letter} ${ATTRIBUTES}`);
+    });
+
+    it.each([
+      ["git status still answers, because the length differs", false],
+      ["git status cannot answer either", true],
+    ])("git cannot compare one of them with HEAD, and %s", async (_, unanswered) => {
+      const root = await teamBoard();
+      await enable(root, { commit: unanswered });
+      if (unanswered) {
+        writeFileSync(join(root, CONFIG), read(root, CONFIG).replace(/(\d)Z"/, (_z, digit: string) => `${(Number(digit) + 1) % 10}Z"`));
+        writeFileSync(join(root, ATTRIBUTES), `# theirs\n${read(root, ATTRIBUTES)}`);
+      }
+      failingFilter(root);
+      const { output } = await enable(root);
+      const why = "(error: external filter 'false' failed 1)";
+      const compared = `${CONFIG} could not be compared with HEAD ${why}`;
+      const blocked = unanswered ? `git status could not be read ${why}; ${compared}` : compared;
+      expect(output).toBe(`Owner checkpoints are already enabled.\n\n${noCommand(root, `${compared}, ${ATTRIBUTES} differs from HEAD`, blocked, look)}`);
+    });
+  });
+
+  describe("whether HEAD holds the files could not be seen: one line says so and why, and no command", () => {
+    /** The second call on a board without a team, which asks git nothing before that. */
+    async function second(change: (root: string) => void): Promise<{ root: string; md: string; json: Record<string, unknown> }> {
+      const { root } = await makeProjectRepo();
+      await enable(root, { commit: false });
+      change(root);
+      const md = (await enable(root)).output;
+      return { root, md, json: (JSON.parse((await enable(root, { format: "json" })).output) as { data: Record<string, unknown> }).data };
+    }
+
+    it.each([
+      ["git refuses the repository", () => vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"), "fatal: detected dubious ownership in repository at "],
+      ["there is no git to run", () => vi.stubEnv("PATH", tempDir("empty")), "git unavailable"],
+    ])("%s", async (_, change, why) => {
+      const { md, json } = await second(change);
+      const line = `could not check whether HEAD holds ${CONFIG}: ${why}`;
+      expect(md.startsWith(`Owner checkpoints are already enabled.\n\nGit: ${line}`)).toBe(true);
+      expect(md.split("\n")).toHaveLength(3);
+      expect(md).not.toMatch(/ run: |not committed/);
+      expect(json).toEqual({ status: "already", team: false, commitNotChecked: expect.stringContaining(line) });
+    });
+
+    it("git cannot compare the one file there is", async () => {
+      const { md, json } = await second(failingFilter);
+      const line = `${CONFIG} could not be compared with HEAD (error: external filter 'false' failed`;
+      expect(md.startsWith(`Owner checkpoints are already enabled.\n\nGit: ${line}`)).toBe(true);
+      expect(md).not.toMatch(/ run: |not committed/);
+      expect(json).toEqual({ status: "already", team: false, commitNotChecked: expect.stringContaining(line) });
+    });
   });
 });

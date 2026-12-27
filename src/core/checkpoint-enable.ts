@@ -22,13 +22,14 @@ import { promisify } from "node:util";
 import type { Config } from "../models/config.js";
 import { CliValidationError } from "../cli/helpers.js";
 import { CHECKPOINT_SCHEMA_VERSION, IMMUTABLE_EVIDENCE_SCHEMA_VERSION } from "./errors.js";
-import { filesNotInHead, notRegularFile, type FilesNotInHead } from "./board-git-state.js";
+import { filesNotInHead, type FilesNotInHead, type HeadNotChecked } from "./board-git-state.js";
 import { activeBoardWriteContext, recordCommittedTogether, recordPrimaryTarget } from "./board-write-recorder.js";
 import { withProjectLock, writeConfigUnlocked } from "./project-loader.js";
 import {
   CHECKPOINT_MERGE_DRIVERS,
   MERGE_DRIVER_CONTRACTS,
   MERGE_DRIVER_V5_NAME,
+  attributesFileProblem,
   effectiveMergeDriver,
   registeredMergeDriverCommand,
   writeCheckpointGitattributes,
@@ -55,6 +56,8 @@ export interface CheckpointEnableDeps {
   capabilities(gitRoot: string, protocol: number): Promise<unknown>;
   /** Test seam: runs after the unlocked decision and before the final lock that re-checks it. */
   afterDecision?(root: string): Promise<void>;
+  /** Test seam: runs when the new text of the attributes file is ready, before the last look at what is at its name. */
+  beforeAttributes?(root: string): Promise<void>;
 }
 
 export const defaultEnableDeps: CheckpointEnableDeps = {
@@ -226,7 +229,7 @@ const enableFiles = (team: boolean): string[] => ["config.json", ...(team ? [".g
  * it is on disk. An earlier enable may have been refused by git, or made
  * without the option, and "already enabled" alone would hide that.
  */
-export async function enabledNotInHead(root: string, result: CheckpointEnableResult): Promise<FilesNotInHead | null> {
+export async function enabledNotInHead(root: string, result: CheckpointEnableResult): Promise<FilesNotInHead | HeadNotChecked | null> {
   const context = activeBoardWriteContext();
   if (result.status !== "already" || context?.commit !== true) return null;
   return filesNotInHead(join(resolve(root), ".story"), enableFiles(result.team), "docs(story): config enabled", new Set(context.targets.keys()));
@@ -285,22 +288,17 @@ export async function enableCheckpoints(
             "Run `storybloq team setup` (with a storybloq that supports owner checkpoints on PATH), then `storybloq team doctor`, then enable again. Nothing was written.",
         );
       }
-      // ISS-1561: before the first write, and before the repair below. The block would go through a link into the file
-      // it points to, and a commit would hold only the link.
-      const other = notRegularFile(join(storyDir, ".gitattributes"));
-      if (other !== null && other !== "missing") {
-        throw new CliValidationError(
-          "conflict",
-          `Cannot enable ${what}: .story/.gitattributes is ${other}, and git needs the merge rules in a regular file. ` +
-            "Put one there, then enable again. Nothing was written.",
-        );
-      }
+      // ISS-1561: before the first write, and before the repair below. Git does not read an attributes file that is a
+      // link, and a commit would hold only the link. The writer looks again, for one that appears after this.
+      const problem = attributesFileProblem(storyDir);
+      if (problem !== null) throw new CliValidationError("conflict", `Cannot enable ${what}: ${problem}, then enable again. Nothing was written.`);
+      const beforeAttributes = async () => deps.beforeAttributes?.(root);
       if (done) {
         // A completed enable still repairs a tracked block someone removed or reordered.
         // ISS-1561: only that file was written, so only it is committed; the
         // config stays the record acted on, so the subject does not say the
         // attributes file was "enabled".
-        if (writeCheckpointGitattributes(storyDir)) {
+        if (await writeCheckpointGitattributes(storyDir, beforeAttributes)) {
           recordPrimaryTarget(join(storyDir, "config.json"));
           recordCommittedTogether([join(storyDir, ".gitattributes")]);
         }
@@ -309,7 +307,7 @@ export async function enableCheckpoints(
       }
       const attributes = { ...state.config, checkpointEnable: stepRecord("attributes") };
       await writeConfigUnlocked(attributes, root);
-      writeCheckpointGitattributes(storyDir);
+      await writeCheckpointGitattributes(storyDir, beforeAttributes);
       await writeConfigUnlocked({ ...attributes, schemaVersion: stamp, checkpointEnable: stepRecord("complete") }, root);
       // ISS-1561: one commit holds both or there is none. The attributes file
       // counts even when this run left it as it was: an interrupted enable may

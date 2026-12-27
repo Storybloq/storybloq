@@ -16,7 +16,7 @@ import { delimiter, dirname, join } from "node:path";
 vi.mock("node:child_process", async (actual) => (await import("../helpers/git-stub.js")).withGitStubs(await actual()));
 
 import { reportBoardWrite } from "../../src/core/board-git-state.js";
-import { recordBoardTarget, recordRequiredCommitTarget, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
+import { recordBoardTarget, recordCommittedTogether, recordRequiredCommitTarget, runWithBoardWriteContext } from "../../src/core/board-write-recorder.js";
 import { cleanupTempDirs, git, headFiles, headSha, indexEntries, installHook, isolateGit, makeProjectRepo, porcelain, tempDir } from "../mcp/board-git-fixtures.js";
 import { CLEAN, commitFile, HANG, limitWhenHookHangs, marked, REFUSE, runs, staged, theirCommit, writeAndCommit } from "../helpers/board-commit.js";
 import { expectStubsUsed, resetGitStubs, shortLimits, stubs, writingCommands, type GitStub } from "../helpers/git-stub.js";
@@ -1119,5 +1119,148 @@ describe("what the commit holds", () => {
     expect([outcome, index?.notInStep]).toEqual(["committed", hangs ? [REL] : undefined]);
     expect(report.lines).not.toContain(CLEAN);
     expect(verbs()).toEqual(["add", "commit"]);
+  });
+});
+
+/** ISS-1561: what one commit must hold together is compared in that commit, also at a file that it does not change. */
+describe("files that are only right together", () => {
+  /** A write of files that are only right together, with the commit option. */
+  async function writeTogether(root: string, files: Record<string, string>) {
+    const { context } = await runWithBoardWriteContext("checkpoint enable", true, async () => {
+      for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text);
+      recordCommittedTogether(Object.keys(files).map((rel) => join(root, rel)));
+    });
+    return reportBoardWrite(context);
+  }
+  /** Right before the commit command, or before another one, another writer commits a change of the index at the other file. */
+  const theirs = (root: string, change: readonly string[], command = COMMIT) => {
+    stubs.meanwhile = [{
+      command,
+      before: () => {
+        const env = { ...process.env, GIT_INDEX_FILE: join(root, ".git", "their-index") };
+        const run = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf-8" }).trim();
+        run("read-tree", "HEAD");
+        run("update-index", ...change);
+        run("update-ref", "refs/heads/main", run("commit-tree", "-p", "HEAD", "-m", "theirs", run("write-tree")));
+      },
+    }];
+  };
+  const [ONE, TWO, THEIRS] = ["one\n", "two\n", "theirs\n"];
+  const OTHER_CONTENT = `the commit holds other content than this call recorded at ${OTHER}`;
+  /** One of the two files is in HEAD as the call writes it, so the commit changes the first alone. */
+  async function board() {
+    const { root } = await makeProjectRepo();
+    commitFile(root, REL, "old\n");
+    commitFile(root, OTHER, TWO);
+    return root;
+  }
+
+  onEveryGit(() => {
+    it.each<readonly [string, (root: string) => string[], string]>([
+      ["other content", (root) => ["--cacheinfo", `100644,${blob(root, THEIRS)},${OTHER}`], OTHER_CONTENT],
+      ["its deletion", () => ["--force-remove", OTHER], `${OTHER} is missing there`],
+      // The blob of a link is its target as text, so the id is the right one.
+      ["a link in its place", (root) => ["--cacheinfo", `120000,${blob(root, TWO)},${OTHER}`], `${OTHER} is not a regular file there`],
+    ])("another writer commits %s at the file that this commit does not change: the commit is there, and the reply says what it does not hold", async (_, change, wrong) => {
+      const root = await board();
+      theirs(root, change(root));
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect(git(root, "log", "-2", "--format=%s", "HEAD~1").split("\n")[0]).toBe("theirs");
+      expect(headFiles(root)).toEqual([REL]);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason: wrong, paths: [REL] }]);
+      expect(report.lines).toContain(`Git: commit verification failed (${wrong})`);
+    });
+
+    it("the same where the branch's record cannot be used and HEAD is asked", async () => {
+      const root = await board();
+      // After this call has seen that the file is as HEAD holds it, and before it reads which commit HEAD is.
+      theirs(root, ["--cacheinfo", `100644,${blob(root, THEIRS)},${OTHER}`], "diff --cached --quiet");
+      stubs.list = [{ command: RECORD_AFTER, code: 128, stderr: "fatal: no\n" }];
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      const why = `git reported a commit, and it was not seen: the branch's record could not be used, and HEAD, now ${headSha(root)}, is not seen to be it (${OTHER_CONTENT})`;
+      expect(report.gitCommit).toMatchObject([{ repo: root, outcome: "verification_failed", reason: why, paths: [REL] }]);
+    });
+
+    it.each<readonly [string, Omit<GitStub, "command">, string]>([
+      ["fails", { code: 128, stderr: "fatal: bad tree\n" }, "fatal: bad tree"],
+      ["is cut", { stdout: (real) => real.slice(0, -1) }, "its answer is not whole"],
+    ])("the look into the commit %s: not verified, with the commit's id", async (_, stub, detail) => {
+      const root = await board();
+      stubs.list = [{ command: "ls-tree", ...stub }];
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      const sha = headSha(root);
+      expect(git(root, "show", `HEAD:${REL}`)).toBe(ONE);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha, reason: `what commit ${sha} holds could not be read (${detail})`, paths: [REL] }]);
+    });
+
+    it("a file is changed on disk while the commit runs: the commit holds what was written, and the reply says so", async () => {
+      const root = await board();
+      installHook(root, "pre-commit", `echo later >> ${REL}\necho later >> ${OTHER}`);
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect([git(root, "show", `HEAD:${REL}`), git(root, "show", `HEAD:${OTHER}`)]).toEqual([ONE, TWO]);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL] }]);
+      expect(report.lines).toEqual(expect.arrayContaining([`Git: ${REL} modified`, `Git: ${OTHER} modified`]));
+    });
+
+    it.each<readonly [string, (root: string) => void, string]>([
+      ["a hook amends the commit", (root) => installHook(root, "post-commit", "[ -e .git/ran ] && exit 0\necho ran > .git/ran\ngit commit -q --amend -m other"), "hooks of this repository moved the branch 1 more time during the commit"],
+      ["the branch's record cannot be used", () => { stubs.list = [{ command: RECORD_AFTER, code: 128, stderr: "fatal: no\n" }]; }, FALLBACK],
+    ])("git stores a file as it is, for HEAD's version of it holds carriage returns too, and %s: committed", async (_, change, note) => {
+      const { root } = await makeProjectRepo();
+      commitFile(root, OTHER, "a\r\n");
+      git(root, "config", "core.autocrlf", "true");
+      change(root);
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: "a\r\nb\r\n" });
+      expect(git(root, "show", `HEAD:${OTHER}`)).toBe("a\r\nb\r\n");
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL, OTHER], note }]);
+    });
+
+    it("one was staged by another hand and is on disk as HEAD holds it: the other is committed, and their entry stays", async () => {
+      const root = await board();
+      stage(root, OTHER, THEIRS);
+      const before = entry(root, OTHER);
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL] }]);
+      expect(headFiles(root)).toEqual([REL]);
+      expect(entry(root, OTHER)).toBe(before);
+    });
+
+    it("the same, and that hand commits it while this commit is made: the reply says what the commit does not hold", async () => {
+      const root = await board();
+      stage(root, OTHER, THEIRS);
+      theirs(root, ["--cacheinfo", `100644,${blob(root, THEIRS)},${OTHER}`]);
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect(git(root, "show", `HEAD:${OTHER}`)).toBe(THEIRS);
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "verification_failed", sha: headSha(root), reason: OTHER_CONTENT, paths: [REL] }]);
+    });
+
+    it("one was staged by another hand, and what HEAD holds of it cannot be read: skipped, and nothing is written", async () => {
+      const root = await board();
+      stage(root, OTHER, THEIRS);
+      // The entries and not the bytes: `git diff` itself brings the time stamps in the index up to date for a file that is on disk as HEAD holds it.
+      const before = [headSha(root), git(root, "ls-files", "-s")];
+      stubs.list = [{ command: `rev-parse --verify -q HEAD:${OTHER}`, code: 128, stderr: "fatal: no\n" }];
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect([headSha(root), git(root, "ls-files", "-s")]).toEqual(before);
+      expect(verbs()).toEqual([]);
+      expect(report.gitCommit![0]).toMatchObject({ outcome: "skipped", paths: [REL] });
+      expect(report.gitCommit![0]!.reason).toContain(`${OTHER} could not be compared with HEAD (fatal: no)`);
+    });
+
+    it("a second record of the files, without git's filters, fails: no commit starts, and the marks are taken back", async () => {
+      const { root } = await makeProjectRepo();
+      stubs.list = [{ command: "hash-object --no-filters", code: 128, stderr: "fatal: no\n" }];
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect(report.gitCommit).toEqual(skipped(root, "what is to be committed could not be recorded (fatal: no)", [REL, OTHER]));
+      expect(marked(root)).toEqual([]);
+      expect(verbs()).toEqual(["add", "apply"]);
+    });
+
+    it("the first commit of a repository holds them both", async () => {
+      const { root } = await makeProjectRepo({ commit: false });
+      const report = await writeTogether(root, { [REL]: ONE, [OTHER]: TWO });
+      expect(report.gitCommit).toEqual([{ repo: root, outcome: "committed", sha: headSha(root), paths: [REL, OTHER] }]);
+      expect(headFiles(root)).toEqual([REL, OTHER]);
+    });
   });
 });

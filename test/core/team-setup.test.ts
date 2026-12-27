@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -7,7 +7,9 @@ import {
   MERGE_DRIVER_VERSION,
   MERGE_DRIVER_NAME,
   installMergeDriver,
+  writeCheckpointGitattributes,
   writeGitattributes,
+  writeJourneyGitattributes,
   updateConfigVersion,
   teamSetup,
   checkMergeDriverSetup,
@@ -15,6 +17,7 @@ import {
   effectiveMergeDriver,
 } from "../../src/core/team-setup.js";
 import { STORY_GITIGNORE_ENTRIES } from "../../src/core/init.js";
+import { teamInit } from "../../src/core/team-init.js";
 import { RULING_LIFECYCLE_MIN_CLI_VERSION } from "../../src/core/team-capabilities.js";
 
 function createTempGitRepo(): string {
@@ -245,6 +248,64 @@ describe("ISS-754: teamSetup ensures .story/.gitignore", () => {
     for (const entry of STORY_GITIGNORE_ENTRIES) {
       expect(content).toContain(entry);
     }
+  });
+});
+
+describe("ISS-1561: an attributes file that git would not read", () => {
+  const PUT: Record<string, (at: string, elsewhere: string) => void> = {
+    "a link": (at, elsewhere) => symlinkSync(elsewhere, at),
+    "a link to a file that is not there": (at, elsewhere) => { rmSync(elsewhere); symlinkSync(elsewhere, at); },
+    "a directory": (at) => mkdirSync(at),
+  };
+
+  it.each(Object.keys(PUT).flatMap((kind) => [["team setup", kind], ["team init", kind]]))("%s refuses %s, and nothing is written", async (command, kind) => {
+    const root = createTempGitRepo();
+    writeConfig(root, baseConfig());
+    const elsewhere = join(root, "attributes-of-another");
+    writeFileSync(elsewhere, "theirs\n");
+    PUT[kind]!(join(root, ".story", ".gitattributes"), elsewhere);
+    const seen = () => ({
+      config: readFileSync(join(root, ".story", "config.json"), "utf-8"),
+      theirs: existsSync(elsewhere) ? readFileSync(elsewhere, "utf-8") : null,
+      board: readdirSync(join(root, ".story")).sort(),
+      git: readFileSync(join(root, ".git", "config"), "utf-8"),
+      local: existsSync(join(root, ".git", "info", "attributes")),
+    });
+    const before = seen();
+    const refusal = await (command === "team setup" ? teamSetup(root) : teamInit(root, {})).then(() => "done", (err: Error) => err.message);
+    expect(refusal).toBe(
+      `Cannot set up merging: .story/.gitattributes is ${kind === "a directory" ? "not a regular file" : "a link"}, and git needs the merge rules in a regular file. Put one there, then run this command again. Nothing was written.`,
+    );
+    expect(seen()).toEqual(before);
+  });
+
+  const WRITERS = { "the merge rules": writeGitattributes, "the journey block": writeJourneyGitattributes, "the checkpoint block": writeCheckpointGitattributes };
+  it.each(Object.entries(WRITERS).flatMap(([what, write]) => [{ what, write, file: "a file without them" }, { what, write, file: "a file that has them" }]))(
+    "the writer of $what neither reads nor writes through a link that is there by then, to $file",
+    async ({ write, file }) => {
+      const storyDir = createStoryDir(createTempGitRepo());
+      const at = join(storyDir, ".gitattributes");
+      const elsewhere = join(storyDir, "attributes-of-another");
+      if (file === "a file that has them") {
+        await write(storyDir);
+        renameSync(at, elsewhere);
+      } else writeFileSync(elsewhere, "theirs\n");
+      const theirs = readFileSync(elsewhere, "utf-8");
+      symlinkSync(elsewhere, at);
+      await expect((async () => write(storyDir))()).rejects.toThrow("Stopped before the merge rules were written: .story/.gitattributes is a link");
+      expect(readFileSync(elsewhere, "utf-8")).toBe(theirs);
+      expect(lstatSync(at).isSymbolicLink()).toBe(true);
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0).each(Object.entries(WRITERS))("the writer of %s stops at a file it cannot read, and leaves it as it is", async (_, write) => {
+    const storyDir = createStoryDir(createTempGitRepo());
+    const at = join(storyDir, ".gitattributes");
+    writeFileSync(at, "theirs\n");
+    chmodSync(at, 0o000);
+    await expect((async () => write(storyDir))()).rejects.toThrow(/^Stopped before the merge rules were written: \.story\/\.gitattributes could not be read \(.+\)\. Make it readable, then run this command again: it finishes what this run has begun\.$/);
+    chmodSync(at, 0o644);
+    expect(readFileSync(at, "utf-8")).toBe("theirs\n");
   });
 });
 

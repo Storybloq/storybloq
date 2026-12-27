@@ -129,8 +129,14 @@ export const BOARD_GIT_TEXT = {
   apart: (places: string) => `${places}, but one commit must hold them all`,
   unseenChange: (why: string) => `${why}, though git reports no change (a file marked assume-unchanged or skip-worktree reads so)`,
   /** ISS-1561: files of an earlier call, which the commit option of this one does not cover. */
-  notCommitted: (files: string, repo: string, command: string) =>
-    `Git: not committed: ${files}. This call commits only what it wrote. To commit by hand, in ${repo} run: ${command}`,
+  notCommitted: (files: string, repo: string, command: string, addsIgnored: string) =>
+    `Git: not committed: ${files}. This call commits only what it wrote.${addsIgnored ? ` Left out by the ignore rules, and added by the command all the same (add -f): ${addsIgnored}.` : ""} To commit by hand, in ${repo} run: ${command}`,
+  /** The same where a command would not be safe: what stands in the way, and a command that only reads. */
+  notCommittedBlocked: (files: string, repo: string, blocked: string, inspect: string) =>
+    `Git: not committed: ${files}. This call commits only what it wrote, and gives no command to commit by hand: ${blocked}. To look, in ${repo} run: ${inspect}`,
+  stagedThere: (path: string) => `a change of ${path} is already staged, and such a command would commit the file on disk in its place`,
+  statusUnread: (detail: string) => `git status could not be read (${detail})`,
+  headNotChecked: (files: string, detail: string) => `could not check whether HEAD holds ${files}: ${detail}`,
   sectionHeading: "## Board not committed",
   untrackedLine: (count: string, ids: string) => `Untracked (${count}): ${ids}`,
   modifiedLine: (count: string, ids: string) => `Modified (${count}): ${ids}`,
@@ -824,6 +830,8 @@ interface Attempt {
   readonly before: ReflogEntry | "none" | "unread";
   /** Each file of this call with its blob id right before the command, or null when the call deleted it. */
   readonly files: ReadonlyMap<string, string | null>;
+  /** ISS-1561: files that are only right together, each with the blob ids of which the commit must hold one; empty when the call has no such files. */
+  readonly together: ReadonlyMap<string, readonly string[]>;
 }
 
 /**
@@ -863,7 +871,7 @@ interface Held {
  * looked at (git decides it by `core.fileMode`); a link is never right,
  * because it has the blob id of a file with its target as text.
  */
-async function heldBy(read: GitRead, sha: string, files: ReadonlyMap<string, string | null>): Promise<Held | { readonly unread: string }> {
+async function heldBy(read: GitRead, sha: string, { files, together }: Attempt): Promise<Held | { readonly unread: string }> {
   const unread = (result: GitRawResult) => ({ unread: result.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(result) });
   const line = await read(["rev-list", "--parents", "-n", "1", sha]);
   const ids = line.stdout.trim().split(" ");
@@ -885,9 +893,35 @@ async function heldBy(read: GitRead, sha: string, files: ReadonlyMap<string, str
       if (status !== "D") wrong.push(`${path} is still there`);
     } else if (status === "D") wrong.push(`${path} is deleted there`);
     else if (newMode !== "100644" && newMode !== "100755") wrong.push(`${path} is not a regular file there`);
-    else if (newId !== id) other.push(path);
+    else if (newId !== id && !together.get(path)?.includes(newId)) other.push(path);
   }
   return { parent, wrong, other };
+}
+
+/**
+ * ISS-1561: what this commit does not hold of the files that are only right
+ * together, or null. Read in the commit itself, also for a file that it does
+ * not change: neither the files on disk nor HEAD say what it holds.
+ */
+async function notTogetherIn(read: GitRead, sha: string, together: Attempt["together"]): Promise<string | null> {
+  if (together.size === 0) return null;
+  const tree = await read(["ls-tree", "-z", sha, "--", ...together.keys()]);
+  const records = tree.stdout.split("\0");
+  if (!tree.ok || records.pop() !== "") return BOARD_GIT_TEXT.holdsUnread(sha, tree.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(tree));
+  const held = new Map(records.map((record) => {
+    const [, mode = "", id = "", path = ""] = /^(\d{6}) \w+ ([0-9a-f]+)\t([^]*)$/.exec(record) ?? [];
+    return [path, { mode, id }] as const;
+  }));
+  const out: string[] = [];
+  const other: string[] = [];
+  for (const [path, ids] of together) {
+    const entry = held.get(path);
+    if (entry === undefined) out.push(`${path} is missing there`);
+    else if (entry.mode !== "100644" && entry.mode !== "100755") out.push(`${path} is not a regular file there`);
+    else if (!ids.includes(entry.id)) other.push(path);
+  }
+  if (other.length > 0) out.push(BOARD_GIT_TEXT.otherContent(other.join(", ")));
+  return out.length > 0 ? out.join(", ") : null;
 }
 
 /** Every difference in words; none when the commit holds exactly what the call recorded. */
@@ -939,10 +973,12 @@ async function judge(read: GitRead, attempt: Attempt, commit: GitRawResult, fail
   }
   if ("unread" in head) return unclear(BOARD_GIT_TEXT.commitNotSeen(BOARD_GIT_TEXT.headNotRead(head.unread)), first);
   if (head.sha === null) return unclear(BOARD_GIT_TEXT.commitNotSeen("HEAD names no commit"), first);
-  const held = await heldBy(read, head.sha, attempt.files);
+  const held = await heldBy(read, head.sha, attempt);
   if ("unread" in held) return unclear(BOARD_GIT_TEXT.commitNotSeen(BOARD_GIT_TEXT.holdsUnread(head.sha, held.unread)));
   const why = [...(held.parent === attempt.parent ? [] : ["its first parent is not the commit that was there before"]), ...differencesOf(held)];
   if (why.length > 0) return unclear(BOARD_GIT_TEXT.commitNotSeen(BOARD_GIT_TEXT.headIsOther(head.sha, why.join(", "))));
+  const apart = await notTogetherIn(read, head.sha, attempt.together);
+  if (apart !== null) return unclear(BOARD_GIT_TEXT.commitNotSeen(BOARD_GIT_TEXT.headIsOther(head.sha, apart)));
   return { outcome: "committed", sha: head.sha, notes: [BOARD_GIT_TEXT.headTaken] };
 }
 
@@ -964,12 +1000,13 @@ async function judgeRecorded(read: GitRead, attempt: Attempt, commit: GitRawResu
     return { outcome: "verification_failed", sha, reason, notes: still, standing: { known: BOARD_GIT_TEXT.commitNotHeld, undo: "restore --staged" } };
   }
   const standing: Standing = { commit: sha };
-  const held = await heldBy(read, sha, attempt.files);
+  const held = await heldBy(read, sha, attempt);
   if ("unread" in held) return { outcome: "verification_failed", sha, reason: BOARD_GIT_TEXT.holdsUnread(sha, held.unread), notes: still, standing };
   const why = differencesOf(held).join(", ");
   // One commit with other content is still this call's: a formatting hook makes it so at every write. After a hook that moved the branch on, nothing but the exact files is.
   if (count > 1 && why !== "") return { outcome: "verification_failed", sha, reason: BOARD_GIT_TEXT.branchEndedAt(sha, `: ${why}`), notes: still, standing };
-  if (held.wrong.length > 0) return { outcome: "verification_failed", sha, reason: why, notes: still, standing };
+  const apart = held.wrong.length > 0 ? why : await notTogetherIn(read, sha, attempt.together);
+  if (apart !== null) return { outcome: "verification_failed", sha, reason: apart, notes: still, standing };
   const notes = [...(commit.ok ? [] : [BOARD_GIT_TEXT.failedAfterCommit(failed)]), ...still, ...(count > 1 ? [BOARD_GIT_TEXT.hooksMoved(count - 1)] : [])];
   return { outcome: "committed", sha, notes, standing, ...(held.other.length > 0 ? { differs: held.other } : {}) };
 }
@@ -1182,6 +1219,14 @@ async function changedMeanwhile(read: GitRead, changed: readonly Target[], isNew
   return null;
 }
 
+/** The blob ids of these files as they are on disk now, in their order; or why they cannot be said. */
+async function blobIds(read: GitRead, rels: readonly string[], ...how: string[]): Promise<string[] | string> {
+  const hashed = await read(["hash-object", ...how, "--", ...rels]);
+  const ids = hashed.stdout.split("\n");
+  const whole = hashed.ok && ids.pop() === "" && ids.length === rels.length && ids.every((id) => FULL_ID.test(id));
+  return whole ? ids : BOARD_GIT_TEXT.notRecorded(hashed.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(hashed));
+}
+
 /** What the commit is to hold: the blob id of each written file, null for a deleted one; or why that cannot be said. */
 async function recordFiles(top: string, read: GitRead, changed: readonly Target[]): Promise<Map<string, string | null> | string> {
   const wrong = wrongKind(top, changed);
@@ -1189,11 +1234,8 @@ async function recordFiles(top: string, read: GitRead, changed: readonly Target[
   const files = new Map<string, string | null>(changed.map((t) => [t.rel, null]));
   const written = changed.filter((t) => t.kind !== "delete").map((t) => t.rel);
   if (written.length === 0) return files;
-  const hashed = await read(["hash-object", "--", ...written]);
-  const ids = hashed.stdout.split("\n");
-  if (!hashed.ok || ids.pop() !== "" || ids.length !== written.length || !ids.every((id) => FULL_ID.test(id))) {
-    return BOARD_GIT_TEXT.notRecorded(hashed.ok ? BOARD_GIT_TEXT.notWhole : failureDetail(hashed));
-  }
+  const ids = await blobIds(read, written);
+  if (typeof ids === "string") return ids;
   written.forEach((rel, i) => files.set(rel, ids[i]!));
   return files;
 }
@@ -1222,7 +1264,7 @@ async function recordFiles(top: string, read: GitRead, changed: readonly Target[
  * - git 2.34 is the lowest version by git's release notes; 2.45.1 and 2.54.0
  *   were run.
  */
-async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>, primaryDeclared: boolean): Promise<CommitResult> {
+async function commitGroup(group: RepoGroup, tool: string, states: Map<string, string>, primaryDeclared: boolean, held: ReadonlyMap<string, string> | null): Promise<CommitResult> {
   const { top } = group;
   const repo = top;
   const read: GitRead = (args) => runGitRaw(top, args);
@@ -1265,6 +1307,13 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
   }
   if (changed.length === 0) return skip(BOARD_GIT_TEXT.nothingToCommit, []);
   const paths = changed.map((t) => t.rel);
+  // ISS-1561: of files that are only right together, one that this commit does not change must be as HEAD holds it.
+  const together = new Map<string, readonly string[]>([...(held ?? [])].map(([rel, id]) => [rel, [id]]));
+  for (const { rel } of held === null ? [] : group.targets.filter((t) => t.required && !held.has(t.rel) && !paths.includes(t.rel))) {
+    const seen = await heldInHead(top, rel);
+    if (!("id" in seen)) return skip(`${rel} ${BOARD_GIT_TEXT.unseenChange(seen.reason)}`, paths);
+    together.set(rel, [seen.id]);
+  }
 
   // Step 2: never ship or clobber a staged change that is not ours.
   for (const path of paths) {
@@ -1300,6 +1349,13 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
   // The last step before the commit, so that what it holds can be compared.
   const files = await recordFiles(top, read, changed);
   if (typeof files === "string") return refuse(files);
+  const set = held === null ? [] : changed.filter((t) => t.required).map((t) => t.rel);
+  if (set.length > 0) {
+    // Where HEAD's version of a file holds carriage returns, git stores the file as it is, although its settings convert line endings.
+    const asItIs = await blobIds(read, set, "--no-filters");
+    if (typeof asItIs === "string") return refuse(asItIs);
+    set.forEach((rel, i) => together.set(rel, [files.get(rel) ?? "", asItIs[i]!]));
+  }
 
   const label = `commit (storybloq ${randomBytes(8).toString("hex")})`;
   const commit = await writes.run(["commit", "--only", "-m", subject, "--", ...paths], BOARD_GIT_TEXT.commitNotEnded, {
@@ -1310,7 +1366,7 @@ async function commitGroup(group: RepoGroup, tool: string, states: Map<string, s
   // ISS-1544: only the caller sees the excerpt (a scanner may print what it matched); it is never stored.
   const { reason, output, blankEnd } = commit.timedOut ? { reason: BOARD_GIT_TEXT.timedOut, output: null, blankEnd: false } : refusedCommitOutput(commit);
   const after = readsWithin(top, AFTER_COMMIT_MS);
-  const verdict = await judge(after, { branch, parent, label, before: newest === null ? "unread" : newest[0] ?? "none", files }, commit, reason);
+  const verdict = await judge(after, { branch, parent, label, before: newest === null ? "unread" : newest[0] ?? "none", files, together }, commit, reason);
   if (verdict.outcome !== "skipped") {
     const { sha, standing, notes = [] } = verdict;
     const differs = verdict.outcome === "committed" ? verdict.differs : undefined;
@@ -1387,32 +1443,41 @@ export function notRegularFile(path: string): "missing" | "a link" | "not a regu
   }
 }
 
+interface NotInHead {
+  /** What is at the path is no regular file, HEAD has other content or none, or git could not compare the two. */
+  readonly because: "file" | "content" | "unknown";
+  readonly reason: string;
+}
+
 /**
- * ISS-1561: why HEAD does not hold this file as it is on disk, or null when it
- * does. By content: git's own report passes over a file that the index marks
- * assume-unchanged or skip-worktree.
+ * ISS-1561: the blob id under which HEAD holds this file as it is on disk, or
+ * why it does not. By content: git's own report passes over a file that the
+ * index marks assume-unchanged or skip-worktree.
  */
-async function notInHead(top: string, rel: string): Promise<string | null> {
+async function heldInHead(top: string, rel: string): Promise<{ readonly id: string } | NotInHead> {
   const other = notRegularFile(join(top, rel));
-  if (other !== null) return `is ${other}`;
+  if (other !== null) return { because: "file", reason: `is ${other}` };
+  const unknown = (result: GitRawResult): NotInHead => ({ because: "unknown", reason: `could not be compared with HEAD (${failureDetail(result)})` });
   const held = await runGitRaw(top, ["rev-parse", "--verify", "-q", `HEAD:${rel}`]);
-  if (!held.ok) return held.code === 1 ? "is not in HEAD" : `could not be compared with HEAD (${failureDetail(held)})`;
+  if (!held.ok) return held.code === 1 ? { because: "content", reason: "is not in HEAD" } : unknown(held);
   // Byte for byte, or as git would store it (line endings, filters): a file is in HEAD either way.
   for (const how of [["--no-filters"], []]) {
     const disk = await runGitRaw(top, ["hash-object", ...how, "--", rel]);
-    if (!disk.ok) return `could not be compared with HEAD (${failureDetail(disk)})`;
-    if (disk.stdout === held.stdout) return null;
+    if (!disk.ok) return unknown(disk);
+    if (disk.stdout === held.stdout) return { id: held.stdout.trim() };
   }
-  return "differs from HEAD";
+  return { because: "content", reason: "differs from HEAD" };
 }
 
 /**
  * ISS-1561: what keeps files that are only right together out of one commit,
- * read before anything is staged. A missing file would be committed as
+ * read before the commit is prepared. A missing file would be committed as
  * deleted, and an ignored one, or one that only reads as committed, would be
- * left out silently.
+ * left out silently. When nothing does: the files of the set that HEAD holds
+ * as they are, with the blob ids that the commit must then hold for them too.
  */
-async function togetherBlocked(group: RepoGroup, states: ReadonlyMap<string, string>): Promise<string | null> {
+async function togetherBefore(group: RepoGroup, states: ReadonlyMap<string, string>): Promise<{ readonly blocked: string } | { readonly held: ReadonlyMap<string, string> }> {
+  const held = new Map<string, string>();
   const out: string[] = [];
   for (const { rel } of group.targets.filter((t) => t.required)) {
     const state = states.get(rel) ?? "unknown";
@@ -1420,60 +1485,109 @@ async function togetherBlocked(group: RepoGroup, states: ReadonlyMap<string, str
     if (other !== null) out.push(`${rel} is ${other}`);
     else if (state === "ignored" || state.startsWith("unknown")) out.push(`${rel} is ${state}`);
     else if (state === "committed") {
-      const why = await notInHead(group.top, rel);
-      if (why !== null) out.push(`${rel} ${BOARD_GIT_TEXT.unseenChange(why)}`);
+      const seen = await heldInHead(group.top, rel);
+      if ("id" in seen) held.set(rel, seen.id);
+      else out.push(`${rel} ${BOARD_GIT_TEXT.unseenChange(seen.reason)}`);
     }
   }
-  return out.length > 0 ? out.join(", ") : null;
+  return out.length > 0 ? { blocked: out.join(", ") } : { held };
 }
 
-/** ISS-1561: the same after the commit, as a check of its result: HEAD holds every file of the set as it is on disk. */
-async function verifyTogether(group: RepoGroup, result: CommitResult): Promise<CommitResult> {
-  const out: string[] = [];
-  for (const { rel } of group.targets.filter((t) => t.required)) {
-    const why = await notInHead(group.top, rel);
-    if (why !== null) out.push(`${rel} ${why}`);
-  }
-  if (out.length === 0) return result;
-  const reason = out.join(", ");
-  return {
-    outcome: { ...result.outcome, outcome: "verification_failed", reason },
-    lines: [BOARD_GIT_TEXT.verificationFailedReason(reason), ...result.lines.slice(1)],
-  };
-}
+/** ISS-1561: a command that commits a set of files by hand, or what stands in its way. */
+type CommitByHand =
+  /** `addsIgnored`: files of the set that the ignore rules leave out and the command adds all the same. */
+  | { readonly command: string; readonly addsIgnored?: readonly string[] }
+  /** No command. `inspect` only reads. */
+  | { readonly blocked: string; readonly inspect: string };
 
-/** ISS-1561: files that HEAD does not hold as they are on disk, and the command that commits the whole set they belong to. */
-export interface FilesNotInHead {
+/** ISS-1561: files that HEAD does not hold as they are on disk, and how to commit the whole set they belong to. */
+export type FilesNotInHead = {
   readonly repo: string;
   readonly files: readonly { readonly path: string; readonly reason: string }[];
-  readonly command: string;
+} & CommitByHand;
+
+/** ISS-1561: whether HEAD holds the files could not be seen: a sentence that says so and why. */
+export interface HeadNotChecked {
+  readonly notChecked: string;
 }
 
 /**
  * ISS-1561: for a set of files in one folder. Null when HEAD holds all of
- * them, or when there is no repository. `written` are the files of the current
- * call: its own report tells about those.
+ * them, or when git says that there is no repository; a git that could not say
+ * is not that. `written` are the files of the current call: its own report
+ * tells about those, but a command for the whole set names them too.
  */
-export async function filesNotInHead(dir: string, names: readonly string[], message: string, written: ReadonlySet<string>): Promise<FilesNotInHead | null> {
+export async function filesNotInHead(dir: string, names: readonly string[], message: string, written: ReadonlySet<string>): Promise<FilesNotInHead | HeadNotChecked | null> {
   const found = await runGitRaw(dir, ["rev-parse", "--show-toplevel"]);
-  if (!found.ok) return null;
-  const repo = found.stdout.replace(/\n$/, "");
-  const rel = (name: string) => relative(repo, realPathOf(join(dir, name))).split(sep).join("/");
-  const files: { path: string; reason: string }[] = [];
-  for (const name of names) {
-    if (written.has(join(dir, name))) continue;
-    const reason = await notInHead(repo, rel(name));
-    if (reason !== null) files.push({ path: rel(name), reason });
+  if (!found.ok) {
+    if (isNotARepository(found)) return null;
+    return { notChecked: BOARD_GIT_TEXT.headNotChecked(names.map((name) => projectRelative(join(dir, name))).join(", "), failureDetail(found)) };
   }
-  if (files.length === 0) return null;
-  // `add` too, because a commit by path does not take a file that git does not know yet, and `-f`, because an ignored one is wanted here.
-  const { git, words } = forShell(names.map(rel));
-  return { repo, files, command: `${git} add -f -- ${words} && ${git} commit -m ${shellWord(message)} -- ${words}` };
+  const repo = found.stdout.replace(/\n$/, "");
+  const set: { path: string; why: NotInHead | null }[] = [];
+  const left: { path: string; why: NotInHead }[] = [];
+  for (const name of names) {
+    const path = relative(repo, realPathOf(join(dir, name))).split(sep).join("/");
+    const seen = await heldInHead(repo, path);
+    const why = "id" in seen ? null : seen;
+    set.push({ path, why });
+    if (why !== null && !written.has(join(dir, name))) left.push({ path, why });
+  }
+  if (left.length === 0) return null;
+  const files = left.map(({ path, why }) => ({ path, reason: why.reason }));
+  if (left.every(({ why }) => why.because === "unknown")) return { notChecked: files.map((f) => `${f.path} ${f.reason}`).join(", ") };
+  return { repo, files, ...(await commitByHand(repo, set, message)) };
+}
+
+/**
+ * ISS-1561: such a command takes every file as it is on disk. So there is none
+ * while the index holds another change of one of them, which would be gone,
+ * while one is no regular file or could not be compared, or while git was told
+ * to pass over one and would not take it.
+ */
+async function commitByHand(repo: string, set: readonly { readonly path: string; readonly why: NotInHead | null }[], message: string): Promise<CommitByHand> {
+  const all = forShell(set.map((f) => f.path));
+  const status = await runGitRaw(repo, ["status", "--porcelain=v1", "-z", "--no-renames", "-uall", "--ignored=matching", "--", ...set.map((f) => f.path)]);
+  const { entries } = parseStatusZ(status.stdout, status.truncated);
+  const blocked = status.ok ? [] : [BOARD_GIT_TEXT.statusUnread(failureDetail(status))];
+  let passedOver = 0;
+  const untracked: string[] = [];
+  const ignored: string[] = [];
+  for (const { path, why } of set) {
+    // More than one row can tell about a file: a staged deletion and the file that is there again; and an ignored folder is one row for all in it.
+    const rows = entries.filter((e) => e.path === path || (e.path.endsWith("/") && path.startsWith(e.path))).map((e) => e.xy);
+    if (why !== null && why.because !== "content") blocked.push(`${path} ${why.reason}`);
+    else if (rows.some((xy) => !" ?!".includes(xy[0]!))) blocked.push(BOARD_GIT_TEXT.stagedThere(path));
+    else if (rows.includes("!!")) ignored.push(path);
+    else if (rows.includes("??")) untracked.push(path);
+    else if (why !== null && status.ok && rows.length === 0) {
+      blocked.push(`${path} ${BOARD_GIT_TEXT.unseenChange(why.reason)}`);
+      passedOver += 1;
+    }
+  }
+  if (blocked.length > 0) {
+    // `git status` is silent about a file that git passes over; the list of the index shows the mark.
+    const look = passedOver === blocked.length ? "ls-files -v" : "status --short";
+    return { blocked: blocked.join("; "), inspect: `${all.git} ${look} -- ${all.words}` };
+  }
+  // A commit by path takes a tracked file as it is, and does not know a file that was never added.
+  const add = (option: string, paths: readonly string[]) => {
+    const { git, words } = forShell(paths);
+    return paths.length === 0 ? "" : `${git} add ${option}-- ${words} && `;
+  };
+  return {
+    command: `${add("", untracked)}${add("-f ", ignored)}${all.git} commit -m ${shellWord(message)} -- ${all.words}`,
+    ...(ignored.length > 0 ? { addsIgnored: ignored } : {}),
+  };
 }
 
 /** The line for it, in a reply that is not JSON. */
-export function filesNotInHeadLine({ repo, files, command }: FilesNotInHead): string {
-  return BOARD_GIT_TEXT.notCommitted(files.map((f) => `${f.path} ${f.reason}`).join(", "), repo, command);
+export function filesNotInHeadLine(look: FilesNotInHead | HeadNotChecked): string {
+  if ("notChecked" in look) return `Git: ${look.notChecked}`;
+  const files = look.files.map((f) => `${f.path} ${f.reason}`).join(", ");
+  return "command" in look
+    ? BOARD_GIT_TEXT.notCommitted(files, look.repo, look.command, look.addsIgnored?.join(", ") ?? "")
+    : BOARD_GIT_TEXT.notCommittedBlocked(files, look.repo, look.blocked, look.inspect);
 }
 
 /**
@@ -1537,23 +1651,22 @@ async function reportBoardWriteInner(context: BoardWriteContext): Promise<BoardW
   for (const group of groups) {
     let states = await readStates(group.top, group.targets);
     let commitLines: string[] = [];
-    const blocked = context.commit && split === null && context.requiredTogether === true ? await togetherBlocked(group, states) : null;
+    const together = context.commit && split === null && context.requiredTogether === true ? await togetherBefore(group, states) : null;
     if (context.commit && split !== null) {
       gitCommit.push({ repo: group.top, outcome: "incomplete", reason: split, paths: group.targets.map((t) => t.rel) });
       if (group === groups[0]) commitLines = [BOARD_GIT_TEXT.splitIncomplete(split)];
-    } else if (context.commit && blocked !== null) {
-      gitCommit.push({ repo: group.top, outcome: "incomplete", reason: blocked, paths: group.targets.map((t) => t.rel) });
-      commitLines = [BOARD_GIT_TEXT.splitIncomplete(blocked)];
+    } else if (together !== null && "blocked" in together) {
+      gitCommit.push({ repo: group.top, outcome: "incomplete", reason: together.blocked, paths: group.targets.map((t) => t.rel) });
+      commitLines = [BOARD_GIT_TEXT.splitIncomplete(together.blocked)];
     } else if (context.commit) {
-      let result = await commitGroup(group, context.tool, states, context.primary !== undefined);
+      let result = await commitGroup(group, context.tool, states, context.primary !== undefined, together?.held ?? null);
       states = await readStates(group.top, group.targets);
       // A required file that is ignored, or otherwise not in HEAD now, leaves
-      // the ledger naming something a fresh clone does not have.
+      // the ledger naming something a fresh clone does not have. Files that are
+      // only right together were looked for in the commit itself.
       const missing = group.targets.filter((t) => t.required && states.get(t.rel) !== "committed").map((t) => `${t.rel} (${states.get(t.rel) ?? "unknown"})`);
-      const whole = result.outcome.outcome === "committed" || (result.outcome.outcome === "skipped" && result.outcome.reason === BOARD_GIT_TEXT.nothingToCommit);
-      if (context.requiredTogether === true && result.outcome.outcome === "committed") {
-        result = await verifyTogether(group, result);
-      } else if (missing.length > 0 && whole) {
+      const whole = (result.outcome.outcome === "committed" && together === null) || (result.outcome.outcome === "skipped" && result.outcome.reason === BOARD_GIT_TEXT.nothingToCommit);
+      if (missing.length > 0 && whole) {
         const list = missing.join(", ");
         result = {
           outcome: { ...result.outcome, outcome: "incomplete", reason: `${list} not committed` },

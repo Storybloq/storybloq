@@ -87,10 +87,13 @@ export function expectedCheckpoint(input: { generation?: number; revision?: numb
 export async function handleCheckpointEnable(format: OutputFormat, root: string, opts: { immutableEvidence?: boolean } = {}): Promise<CommandResult> {
   const immutable = opts.immutableEvidence === true;
   const result = immutable ? await enableCheckpoints(root, undefined, { immutableEvidence: true }) : await enableCheckpoints(root);
-  const notCommitted = await enabledNotInHead(root, result);
-  if (format === "json") return { output: JSON.stringify(successEnvelope({ ...result, ...(notCommitted ? { notCommitted } : {}) }), null, 2) };
+  const look = await enabledNotInHead(root, result);
+  if (format === "json") {
+    const inHead = look === null ? {} : "notChecked" in look ? { commitNotChecked: look.notChecked } : { notCommitted: look };
+    return { output: JSON.stringify(successEnvelope({ ...result, ...inHead }), null, 2) };
+  }
   const what = immutable ? "Owner checkpoints with immutable evidence" : "Owner checkpoints";
-  if (result.status === "already") return { output: `${what} are already enabled.${notCommitted ? `\n\n${filesNotInHeadLine(notCommitted)}` : ""}` };
+  if (result.status === "already") return { output: `${what} are already enabled.${look ? `\n\n${filesNotInHeadLine(look)}` : ""}` };
   return { output: result.team ? `${what} enabled; .story/config.json and .story/.gitattributes belong in one commit.` : `${what} enabled.` };
 }
 

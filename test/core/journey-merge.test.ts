@@ -187,7 +187,7 @@ describe("journeys through git", () => {
 
   it("no registration (only the tracked block): divergent edits record a conflict, the file is never text-merged", async () => {
     const r = await repo();
-    writeJourneyGitattributes(join(r.repo, ".story"));
+    await writeJourneyGitattributes(join(r.repo, ".story"));
     expect(effectiveMergeDriver(r.repo, rel)).toBe("binary");
     const m = diverge(r, journey([T(1), T(2)]), journey([T(1), T(3)]));
     expect(m.status).not.toBe(0);
@@ -221,7 +221,7 @@ describe("journeys through git", () => {
 
   it("setup keeps the checkpoint block last and the journey block whole, however often it runs", async () => {
     const r = await repo();
-    writeCheckpointGitattributes(join(r.repo, ".story"));
+    await writeCheckpointGitattributes(join(r.repo, ".story"));
     await teamSetup(r.repo);
     await teamSetup(r.repo);
     const story = join(r.repo, ".story");
@@ -234,7 +234,7 @@ describe("journeys through git", () => {
 
   old("published 1.16.0 setup keeps the tracked journey block, and its clone records a conflict on divergent journeys", async () => {
     const r = await repo();
-    writeJourneyGitattributes(join(r.repo, ".story"));
+    await writeJourneyGitattributes(join(r.repo, ".story"));
     const s = runOld(r.repo, "team", "setup");
     expect(s.status, s.stderr + s.stdout).toBe(0);
     expect(hasJourneyGitattributes(join(r.repo, ".story"))).toBe(true);

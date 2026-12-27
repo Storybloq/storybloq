@@ -3,7 +3,10 @@ import { join, dirname, basename, relative, resolve, sep } from "node:path";
 import { MAX_SUPPORTED_SCHEMA_VERSION } from "./errors.js";
 import { ConfigSchema } from "../models/config.js";
 import { ensureGitignoreEntries, STORY_GITIGNORE_ENTRIES } from "./init.js";
-import { withProjectLock, writeConfigUnlocked } from "./project-loader.js";
+import { atomicWrite, withProjectLock, writeConfigUnlocked } from "./project-loader.js";
+import { notRegularFile } from "./board-git-state.js";
+import { CliValidationError } from "./cli-validation-error.js";
+import { readBoundedRegularFile } from "./pin-utils.js";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -142,17 +145,53 @@ export const JOURNEY_BLOCK_BEGIN = "# storybloq-journey-begin";
 export const JOURNEY_BLOCK_END = "# storybloq-journey-end";
 export const JOURNEY_TRACKED_LINES: readonly string[] = ["journeys/*.json merge=binary"];
 
+/** The largest attributes file git reads; it leaves out one that is larger. */
+const ATTRIBUTES_MAX_BYTES = 100 * 1024 * 1024;
+
+/**
+ * ISS-1561: why the merge rules cannot go into `.story/.gitattributes`, and
+ * what to do, or null when they can. Git does not read an attributes file that
+ * is a link: rules written through one would protect nothing, and change a
+ * file that is not the board's.
+ */
+export function attributesFileProblem(storyDir: string): string | null {
+  const other = notRegularFile(join(storyDir, ".gitattributes"));
+  if (other === null || other === "missing") return null;
+  return `.story/.gitattributes is ${other}, and git needs the merge rules in a regular file. Put one there`;
+}
+
+/**
+ * ISS-1561: gives the tracked `.story/.gitattributes` the text that `next`
+ * makes of it. Every caller has refused a link before its first write; one
+ * that appears since then stops this. It is read without following a link and
+ * published as the other board files are (`atomicWrite`: a new file beside it,
+ * renamed over the name), so what a link points to is neither read nor
+ * written. Returns whether the file changed. `beforeLastLook` is a test seam.
+ */
+async function rewriteAttributes(storyDir: string, next: (existing: string) => string, beforeLastLook?: () => Promise<void>): Promise<boolean> {
+  const filePath = join(storyDir, ".gitattributes");
+  const stop = (problem: string) =>
+    new CliValidationError("conflict", `Stopped before the merge rules were written: ${problem}, then run this command again: it finishes what this run has begun.`);
+  const held = readBoundedRegularFile(filePath, ATTRIBUTES_MAX_BYTES);
+  if (held.status === "unreadable") throw stop(attributesFileProblem(storyDir) ?? `.story/.gitattributes could not be read (${held.reason}). Make it readable`);
+  const existing = held.status === "ok" ? held.bytes.toString("utf-8") : "";
+  const text = next(existing);
+  if (text === existing) return false;
+  await beforeLastLook?.();
+  const problem = attributesFileProblem(storyDir);
+  if (problem !== null) throw stop(problem);
+  await atomicWrite(filePath, text);
+  return true;
+}
+
 /**
  * T-572: writes `journeys/*.json merge=binary` in the tracked
  * `.story/.gitattributes`, unconditionally, in its own block. Every clone
  * then records a conflict on a two-sided journey change unless its own
  * `info/attributes` selects the journey driver.
  */
-export function writeJourneyGitattributes(storyDir: string): void {
-  const filePath = join(storyDir, ".gitattributes");
-  const existing = existsSync(filePath) ? readFileSync(filePath, "utf-8") : "";
-  const next = withBlockLast(existing, JOURNEY_BLOCK_BEGIN, JOURNEY_BLOCK_END, JOURNEY_TRACKED_LINES);
-  if (next !== existing) writeFileSync(filePath, next, "utf-8");
+export async function writeJourneyGitattributes(storyDir: string): Promise<void> {
+  await rewriteAttributes(storyDir, (existing) => withBlockLast(existing, JOURNEY_BLOCK_BEGIN, JOURNEY_BLOCK_END, JOURNEY_TRACKED_LINES));
 }
 
 /** Whether the tracked file carries the journey block exactly once and whole (its position does not matter: no other line names journeys). */
@@ -171,13 +210,8 @@ export function hasJourneyGitattributes(storyDir: string): boolean {
  * `team setup` rewrites only its own block and keeps this one. Returns whether
  * the file changed.
  */
-export function writeCheckpointGitattributes(storyDir: string): boolean {
-  const filePath = join(storyDir, ".gitattributes");
-  const existing = existsSync(filePath) ? readFileSync(filePath, "utf-8") : "";
-  const next = withBlockLast(existing, CHECKPOINT_BLOCK_BEGIN, CHECKPOINT_BLOCK_END, CHECKPOINT_LINES());
-  if (next === existing) return false;
-  writeFileSync(filePath, next, "utf-8");
-  return true;
+export function writeCheckpointGitattributes(storyDir: string, beforeLastLook?: () => Promise<void>): Promise<boolean> {
+  return rewriteAttributes(storyDir, (existing) => withBlockLast(existing, CHECKPOINT_BLOCK_BEGIN, CHECKPOINT_BLOCK_END, CHECKPOINT_LINES()), beforeLastLook);
 }
 
 /**
@@ -351,12 +385,11 @@ export function lastConfigRecord(out: string): ConfigRecord {
 }
 
 export async function writeGitattributes(storyDir: string): Promise<void> {
-  const filePath = join(storyDir, ".gitattributes");
-  let existing = "";
-  if (existsSync(filePath)) {
-    existing = readFileSync(filePath, "utf-8");
-  }
+  await rewriteAttributes(storyDir, withManagedBlock);
+}
 
+/** `existing` with the managed block in its place, or at the end where it has none. */
+function withManagedBlock(existing: string): string {
   const blockContent = [BLOCK_BEGIN, ...GITATTRIBUTES_PATTERNS, BLOCK_END].join("\n");
 
   const beginIdx = existing.indexOf(BLOCK_BEGIN);
@@ -378,8 +411,7 @@ export async function writeGitattributes(storyDir: string): Promise<void> {
     }
     result = cleaned + blockContent + "\n";
   }
-
-  writeFileSync(filePath, result, "utf-8");
+  return result;
 }
 
 /** T-522: what `team setup` did about the 1.16 rulings fence. */
@@ -470,6 +502,9 @@ export async function teamSetup(root: string): Promise<SetupResult> {
   if (schemaVersion !== undefined && schemaVersion > MAX_SUPPORTED_SCHEMA_VERSION) {
     throw new Error(`.story/config.json is schemaVersion ${schemaVersion}; this build supports up to ${MAX_SUPPORTED_SCHEMA_VERSION}. Update storybloq before running team setup.`);
   }
+  // ISS-1561: the same for an attributes file that git would not read.
+  const attributes = attributesFileProblem(storyDir);
+  if (attributes !== null) throw new Error(`Cannot set up merging: ${attributes}, then run this command again. Nothing was written.`);
 
   const gitRoot = await findGitRoot(root);
 
@@ -478,8 +513,8 @@ export async function teamSetup(root: string): Promise<SetupResult> {
   // A rewritten managed block must not end up after the checkpoint block:
   // a ledger that has one keeps it last.
   // T-572: the journey safety block, unconditionally, BEFORE the checkpoint block, which must stay last.
-  writeJourneyGitattributes(storyDir);
-  if (mentionsCheckpointBlock(storyDir)) writeCheckpointGitattributes(storyDir);
+  await writeJourneyGitattributes(storyDir);
+  if (mentionsCheckpointBlock(storyDir)) await writeCheckpointGitattributes(storyDir);
   await writeLocalCheckpointAttributes(gitRoot, storyDir);
   const overrides = registrationOverrides(gitRoot);
   if (overrides.length > 0) {

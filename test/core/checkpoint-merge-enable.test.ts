@@ -176,7 +176,7 @@ describe("team setup registers v4 and v5 for this clone and selects v5", () => {
     expect(effectiveMergeDriver(repo, ".story/tickets/t-1.json")).toBe(MERGE_DRIVER_V5_NAME);
     expect(effectiveMergeDriver(repo, ".story/config.json")).toBe(MERGE_DRIVER_V5_NAME);
     // The tracked block does not outrank the clone's own override.
-    writeCheckpointGitattributes(join(root, ".story"));
+    await writeCheckpointGitattributes(join(root, ".story"));
     expect(effectiveMergeDriver(repo, ".story/issues/i-1.json")).toBe(MERGE_DRIVER_V5_NAME);
     // Readiness checks accept the v5 name and its registration.
     const readiness = rulingLifecycleReadiness(join(root, ".story"), "1.16.0");
@@ -303,7 +303,7 @@ describe("the tracked -merge block", () => {
     const { repo, root } = await project({ git: true, team: true });
     const storyDir = join(root, ".story");
     await writeGitattributes(storyDir);
-    writeCheckpointGitattributes(storyDir);
+    await writeCheckpointGitattributes(storyDir);
     const text = readFileSync(join(storyDir, ".gitattributes"), "utf-8");
     expect(text.indexOf(CHECKPOINT_BLOCK_BEGIN)).toBeGreaterThan(text.indexOf("# storybloq-merge-end"));
     expect(git(repo, "check-attr", "merge", "--", ".story/tickets/t-1.json")).toBe(".story/tickets/t-1.json: merge: unset");
@@ -313,7 +313,7 @@ describe("the tracked -merge block", () => {
     const { root } = await project({ git: true, team: true });
     const storyDir = join(root, ".story");
     await writeGitattributes(storyDir);
-    writeCheckpointGitattributes(storyDir);
+    await writeCheckpointGitattributes(storyDir);
     const once = readFileSync(join(storyDir, ".gitattributes"), "utf-8");
     // The managed-block rewrite alone leaves the checkpoint block as it was.
     await writeGitattributes(storyDir);
@@ -326,9 +326,9 @@ describe("the tracked -merge block", () => {
     const { root } = await project({ git: true, team: true });
     const storyDir = join(root, ".story");
     await writeGitattributes(storyDir);
-    writeCheckpointGitattributes(storyDir);
+    await writeCheckpointGitattributes(storyDir);
     const once = readFileSync(join(storyDir, ".gitattributes"), "utf-8");
-    writeCheckpointGitattributes(storyDir);
+    await writeCheckpointGitattributes(storyDir);
     expect(readFileSync(join(storyDir, ".gitattributes"), "utf-8")).toBe(once);
   });
 
@@ -336,12 +336,12 @@ describe("the tracked -merge block", () => {
     const { repo, root } = await project({ git: true, team: true });
     const storyDir = join(root, ".story");
     await writeGitattributes(storyDir);
-    writeCheckpointGitattributes(storyDir);
+    await writeCheckpointGitattributes(storyDir);
     const path = join(storyDir, ".gitattributes");
     writeFileSync(path, readFileSync(path, "utf-8") + "tickets/*.json merge=storybloq-json\n");
     expect(git(repo, "check-attr", "merge", "--", ".story/tickets/t-1.json")).toBe(".story/tickets/t-1.json: merge: storybloq-json");
     expect(hasCheckpointGitattributes(storyDir)).toBe(false);
-    writeCheckpointGitattributes(storyDir);
+    await writeCheckpointGitattributes(storyDir);
     expect(hasCheckpointGitattributes(storyDir)).toBe(true);
     expect(git(repo, "check-attr", "merge", "--", ".story/tickets/t-1.json")).toBe(".story/tickets/t-1.json: merge: unset");
     expect(readFileSync(path, "utf-8").split(CHECKPOINT_BLOCK_BEGIN).length - 1).toBe(1);
@@ -351,7 +351,7 @@ describe("the tracked -merge block", () => {
     const { root } = await project({ git: true, team: true });
     const storyDir = join(root, ".story");
     // No managed block yet: setup appends one, which would land after the checkpoint block.
-    writeCheckpointGitattributes(storyDir);
+    await writeCheckpointGitattributes(storyDir);
     await teamSetup(root);
     const text = readFileSync(join(storyDir, ".gitattributes"), "utf-8");
     expect(text.indexOf(CHECKPOINT_BLOCK_BEGIN)).toBeGreaterThan(text.indexOf("# storybloq-merge-end"));
